@@ -11,18 +11,24 @@
  * DEVIATION from the design brief's "16-bit sRGB-encoded / 32-bit linear
  * float" TIFF spec: this ships 8-BIT TIFF for BOTH modes. Every attempt at a
  * true 16-bit or float round trip through the bundled sharp v0.35.3 +
- * libvips (typed-array input matching sharp's own `rawDepth` inference,
- * `.toColourspace('rgb16')`/`'scrgb'`, `.pipelineColourspace(...)`, PNG as an
- * alternative container) either silently collapsed back to 8-bit or produced
- * garbled/zeroed samples — reproducible, not a one-off fluke (spiked
- * extensively before landing here). The raw *input* depth is honored
- * correctly (confirmed via a pure raw→raw round trip with NO file codec in
- * between), so the bug is specifically in this build's TIFF/PNG *encoders*
- * when writing a synthetically-constructed (not decoded-from-file) high-bit
- * image — a genuine environment limitation, not a usage mistake, but not
- * provably fixable in the time available either. The 8-bit path is fully
- * reliable (proven the same way imageExport.ts's export pipeline already
- * relies on sharp for 8-bit RGBA). `encoded` and `linear` modes still differ
+ * libvips was recorded here as silently collapsing back to 8-bit or
+ * producing garbled/zeroed samples, blamed on this build's TIFF/PNG
+ * encoders. CORRECTION (G0, docs/spec/features-next-2.md §G, measured
+ * inside Electron 43 main with the same sharp 0.35.3): the 16-bit TIFF
+ * round trip IS exact — every value 0..65535 and a 7008×4672 random image
+ * come back unchanged — provided the call chain is
+ *   write: sharp(Uint16Array, { raw }) .toColourspace('rgb16')
+ *          .tiff({ compression: 'deflate', predictor: 'horizontal' })
+ *   read:  sharp(file).toColourspace('rgb16').raw({ depth: 'ushort' }),
+ *          viewed as a Uint16Array (not a byte view).
+ * Each step that is left out fails silently, which is what the earlier
+ * attempts hit: without toColourspace('rgb16') on the write the file is
+ * 8-bit; sharp's default TIFF compression is JPEG, which also forces 8-bit;
+ * without toColourspace('rgb16') on the read the ushort samples are wrong.
+ * Float TIFF was not re-measured. The behaviour below is unchanged (8-bit
+ * wire format, non-uchar tool output rejected) until someone moves it onto
+ * the chain above; see docs/learnings.md (2026-12-23). `encoded` and
+ * `linear` modes still differ
  * meaningfully: `encoded` gets the GPU's WORK_TO_SRGB + exact sRGB OETF
  * applied before quantizing (identical semantics to a normal export's
  * pixels); `linear` gets the raw linear Rec.2020 value CLAMPED to [0,1]
@@ -36,18 +42,15 @@
  * FOLLOW-UP FINDING (hand-test round with real gmic, task #41 remaining
  * item): an external TOOL's *output* can still legitimately come back at a
  * higher bit depth than the 8-bit input we sent it (gmic's `-o {out}`
- * defaults to a FLOAT TIFF regardless of input depth). Empirically, in this
- * build, reading pixels back out of such a file is simply broken, even
- * though the file itself is fine: `sharp(out).stats()` reports correct
- * min/max, but `sharp(out).raw({depth:'float'})` returns 255.0 for EVERY
- * sample (a uniform-white image — this was the actual bug a user hit), and
- * `sharp(out).raw({depth:'ushort'})` against a 16-bit TIFF returns all
- * ZEROS. Only `sharp(out).raw()` against a genuine 8-bit ('uchar') TIFF
- * round-trips correctly (proven the same way the file-level deviation above
- * was — pixels 40-146 survive `-o out.tiff,uint8` exactly). So: the
- * extraction layer, not the file, is what's broken for anything above 8-bit
- * here. Rather than keep provably-garbage read paths around, this file now
- * REJECTS any non-uchar tool output outright with an actionable reason
+ * defaults to a FLOAT TIFF regardless of input depth). Reading such files
+ * back was observed to return garbage: `sharp(out).raw({depth:'float'})`
+ * returned 255.0 for EVERY sample (a uniform-white image — this was the
+ * actual bug a user hit), and `sharp(out).raw({depth:'ushort'})` against a
+ * 16-bit TIFF returned wrong samples. For 16-bit, G0 (above) shows that the
+ * read needs `.toColourspace('rgb16')` before `.raw({ depth: 'ushort' })`;
+ * it is not a broken build. The float read was not re-measured. Rather
+ * than keep those read paths, this file REJECTS any non-uchar tool output
+ * outright with an actionable reason
  * (`meta.depth` other than 'uchar'/undefined) instead of silently reading
  * zeros or a blown-out white frame — see the depth check in
  * `runExternalTool` below and `fromRawChannels`' doc comment. The fix for
@@ -141,13 +144,12 @@ function toRawChannels(data: ArrayBuffer, width: number, height: number): Buffer
  * — callers must reject any other `meta.depth` before reaching here (see
  * runExternalTool's depth check). This used to also handle 'ushort'/'float'
  * inputs, normalizing against each depth's own max; DELETED after hand-
- * testing with real gmic output proved both paths read garbage in this
- * build: a 'ushort' TIFF's raw({depth:'ushort'}) buffer came back all
- * ZEROS, and a 'float' TIFF's raw({depth:'float'}) buffer came back all
- * 255.0 (uniform white) — even though `sharp(...).stats()` reads the same
- * files' real min/max correctly, so the file itself is fine and the bug is
- * specifically in this build's typed raw-pixel extraction for non-8-bit
- * TIFF. Keeping a "supported" path that silently returns wrong pixels is
+ * testing with real gmic output read garbage: a 'ushort' TIFF's
+ * raw({depth:'ushort'}) buffer came back wrong, and a 'float' TIFF's
+ * raw({depth:'float'}) buffer came back all 255.0 (uniform white). For
+ * 'ushort' the cause is the missing `.toColourspace('rgb16')` before
+ * `.raw()` (G0, see the file comment), not this build of sharp; 'float'
+ * was not re-measured. Keeping a "supported" path that silently returns wrong pixels is
  * worse than the caller's existing "pass through + badge" failure contract,
  * so those depths are now rejected before this function is ever called.
  */
