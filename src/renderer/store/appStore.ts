@@ -13,6 +13,17 @@ import {
   type BatchExportSummary,
 } from './batchExport';
 import {
+  addNodeAtPort,
+  createNode,
+  graphError,
+  moveNodesInGraph,
+  removeNodeFromGraph,
+  removeSelection,
+  toggleBypass,
+  type PortRef,
+  type SelectionRemoval,
+} from './nodeEdits';
+import {
   emptyUndoStackState,
   moveTopToRedo,
   moveTopToUndo,
@@ -164,6 +175,9 @@ import {
 } from '../../../shared/ipc';
 
 export type ImageStatus = 'idle' | 'loading' | 'ready' | 'error';
+
+/** removeNodesAndEdges' result: nodeEdits.ts's SelectionRemoval without the graph. */
+export type SelectionRemovalReport = Omit<SelectionRemoval, 'graph'>;
 
 /** NG2 fix pack — see raiseNotice's doc comment: how long a 'success'-kind dismissable notice stays visible before auto-clearing. */
 const NOTICE_AUTO_EXPIRE_MS = 8000;
@@ -1357,6 +1371,42 @@ interface AppState {
   connectEdge(source: string, target: string, targetHandle?: 'a' | 'b' | 'mask'): void;
   /** Delete an edge (allowed to break the path — the preview passes through). */
   removeEdge(edgeId: string): void;
+  /**
+   * Group move (spec D2): writes every node position in `positions` that
+   * actually changed, as ONE undo entry ('Move node' / 'Move nodes'); no
+   * entry and `false` when nothing moved. Unknown ids are ignored. Unlike
+   * moveNode there is no coalescing: each call is one gesture (a drag end).
+   * Returns whether the graph changed (false while a batch export runs).
+   */
+  moveNodes(positions: Record<string, { x: number; y: number }>): boolean;
+  /**
+   * Delete a selection of nodes and edges as ONE undo entry (spec D2), with
+   * nodeEdits.ts's removeSelection rules: the input and the last output are
+   * skipped (the active output is the one kept when every output is
+   * selected), each deleted node is bypassed exactly like removeOpNode, and
+   * a selected edge touching a deleted node goes with that node. No entry
+   * when nothing is deleted. Returns what happened so the editor can update
+   * its selection, or null while a batch export runs (nothing changed).
+   */
+  removeNodesAndEdges(nodeIds: string[], edgeIds: string[]): SelectionRemovalReport | null;
+  /**
+   * Bypass (`m`) over a selection, ONE 'Toggle bypass' undo entry: if any
+   * selected bypassable node is active, all become bypassed; otherwise all
+   * are re-enabled (nodeEdits.ts's toggleBypass). Kinds that cannot be
+   * bypassed are ignored. Returns whether the graph changed.
+   */
+  toggleNodesDisabled(nodeIds: string[]): boolean;
+  /**
+   * Drag-from-port quick add (spec D4): adds a `kind` node at `position`
+   * and connects it to `port` in ONE undo entry (nodeEdits.ts's
+   * addNodeAtPort — from an output port the new node's input is connected;
+   * from an input port its output replaces the edge there). Selects the new
+   * node and returns its id. On a kind the port does not offer or an
+   * invalid result nothing changes, connectNotice reports why (same 4s
+   * notice as connectEdge) and null is returned; null too while a batch
+   * export runs. The menu's list comes from addableKindsForPort.
+   */
+  addNodeFromPort(kind: AddableKind, port: PortRef, position: { x: number; y: number }): string | null;
   /** Selected output node id when the doc has more than one (named outputs); null = the doc's first. */
   activeOutputId: string | null;
   setActiveOutputId(id: string | null): void;
@@ -2419,6 +2469,35 @@ function pushHistory(
   return { undoStack: pushUndoEntry(s.undoStack, entry) };
 }
 
+/**
+ * Per-node UI state to drop when `removed` nodes leave the graph (shared by
+ * removeOpNode and removeNodesAndEdges): selection, active/compare output
+ * (null falls back to the doc's first output / Mode A everywhere they are
+ * consumed), inspect mode, and each node's own thumbnail (revoking its blob:
+ * URL now rather than at the next debounced refresh) and missing-file badge
+ * state, rather than waiting for the next sync pass to notice.
+ */
+function pruneRemovedNodeState(s: AppState, removed: readonly string[]): Partial<AppState> {
+  const gone = new Set(removed);
+  const dropKeys = <T,>(rec: Record<string, T>): Record<string, T> => {
+    if (!removed.some((id) => id in rec)) return rec;
+    return Object.fromEntries(Object.entries(rec).filter(([id]) => !gone.has(id)));
+  };
+  let nodeThumbs = s.nodeThumbs;
+  for (const id of removed) nodeThumbs = pruneNodeThumb(nodeThumbs, id);
+  const keep = (id: string | null) => (id !== null && gone.has(id) ? null : id);
+  return {
+    selectedNodeId: keep(s.selectedNodeId),
+    activeOutputId: keep(s.activeOutputId),
+    compareOutputId: keep(s.compareOutputId),
+    inspectNodeId: keep(s.inspectNodeId),
+    nodeThumbs,
+    imageNodeMissing: dropKeys(s.imageNodeMissing),
+    imageNodeSourceThumbs: dropKeys(s.imageNodeSourceThumbs),
+    lutNodeMissing: dropKeys(s.lutNodeMissing),
+  };
+}
+
 export function isJpegFileName(name: string): boolean {
   return /\.(jpg|jpeg)$/i.test(name);
 }
@@ -3355,6 +3434,13 @@ export const useAppStore = create<AppState>((rawSet, get) => {
     if (isBlockedBatchUpdate(prev, next)) return;
     rawSet(next);
   }) as typeof rawSet;
+  /** Show a refused connection's reason in the toolbar for 4s (connectEdge, addNodeFromPort). */
+  const showConnectNotice = (message: string): void => {
+    set({ connectNotice: message });
+    setTimeout(() => {
+      if (get().connectNotice === message) set({ connectNotice: null });
+    }, 4000);
+  };
   /** Supersede stale validations: per-node sequence + a global epoch bumped on open/undo/redo. */
   const validationSeq = new Map<string, number>();
   let shaderEpoch = 0;
@@ -5307,18 +5393,24 @@ export const useAppStore = create<AppState>((rawSet, get) => {
   },
 
   toggleNodeDisabled(nodeId) {
+    // A one-node selection: nodeEdits.ts's mixed-state rule is a plain toggle here.
     set((s) => {
-      const node = s.graph.nodes.find((n) => n.id === nodeId);
-      if (!node || !isBypassableNodeKind(node.kind)) return {};
-      return {
-        ...pushHistory(s, null, { label: 'Toggle bypass' }),
-        graph: {
-          ...s.graph,
-          nodes: s.graph.nodes.map((n) => (n.id === nodeId ? { ...n, disabled: n.disabled ? undefined : true } : n)),
-        },
-        graphDirty: true,
-      };
+      const graph = toggleBypass(s.graph, [nodeId]);
+      if (!graph) return {};
+      return { ...pushHistory(s, null, { label: 'Toggle bypass' }), graph, graphDirty: true };
     });
+  },
+
+  toggleNodesDisabled(nodeIds) {
+    if (batchExportBlocks()) return false;
+    let changed = false;
+    set((s) => {
+      const graph = toggleBypass(s.graph, nodeIds);
+      if (!graph) return {};
+      changed = true;
+      return { ...pushHistory(s, null, { label: 'Toggle bypass' }), graph, graphDirty: true };
+    });
+    return changed;
   },
 
   moveNode(nodeId, position) {
@@ -5330,6 +5422,19 @@ export const useAppStore = create<AppState>((rawSet, get) => {
       },
       graphDirty: true,
     }));
+  },
+
+  moveNodes(positions) {
+    if (batchExportBlocks()) return false;
+    let moved = false;
+    set((s) => {
+      const graph = moveNodesInGraph(s.graph, positions);
+      if (!graph) return {};
+      moved = true;
+      const count = graph.nodes.filter((n, i) => n !== s.graph.nodes[i]).length;
+      return { ...pushHistory(s, null, { label: count === 1 ? 'Move node' : 'Move nodes' }), graph, graphDirty: true };
+    });
+    return moved;
   },
 
   arrangeNodes(positions) {
@@ -5388,7 +5493,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
 
       if (kind === 'output') {
         const id = nextId(g, 'output');
-        const node: GraphNode = { id, kind: 'output', position: { x: out.position.x, y: out.position.y + 140 } };
+        const node = createNode('output', id, { x: out.position.x, y: out.position.y + 140 }, { wbAsShot: s.wbModel.asShot });
         return {
           ...pushHistory(s, null, { label: 'Add output node' }),
           graph: { ...g, nodes: [...g.nodes, node] },
@@ -5405,12 +5510,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
         // blend's 'b'/'mask' port). Lands disconnected instead, same "wire
         // it up freely afterwards" treatment 'output' gets above.
         const id = nextId(g, 'image');
-        const node: GraphNode = {
-          id,
-          kind: IMAGE_KIND,
-          position: { x: out.position.x, y: out.position.y + 200 },
-          image: defaultImageParams(),
-        };
+        const node = createNode(IMAGE_KIND, id, { x: out.position.x, y: out.position.y + 200 }, { wbAsShot: s.wbModel.asShot });
         return {
           ...pushHistory(s, null, { label: 'Add image node' }),
           graph: { ...g, nodes: [...g.nodes, node] },
@@ -5425,48 +5525,12 @@ export const useAppStore = create<AppState>((rawSet, get) => {
       // Fresh custom nodes are seeded with the engine-authored identity
       // artifact — known valid, no async validation round-trip needed.
       if (kind === CUSTOM_KIND) mirrorShaderArtifactSet(id, seedDefaultCustomShaderArtifact(id));
-      let node: GraphNode;
-      if (kind === CUSTOM_KIND) {
-        node = { id, kind, position: { ...out.position }, shader: createDefaultCustomShaderParams() };
-      } else if (kind === MASK_KIND) {
-        node = { id, kind, position: { ...out.position }, mask: defaultMaskParams() };
-      } else if (kind === SPOTS_KIND) {
-        node = { id, kind, position: { ...out.position }, spots: defaultSpotsParams() };
-      } else if (kind === EXTERNAL_KIND) {
-        // Spliced into the chain like every other 1-in-1-out kind above (NOT
-        // the disconnected-source treatment IMAGE_KIND gets) — an empty
-        // command is identity (bit-exact pass-through), so adding one never
-        // changes the render until the user actually types a command.
-        node = { id, kind, position: { ...out.position }, external: defaultExternalParams() };
-      } else if (kind === DENOISE_KIND) {
-        // Spliced into the chain like every other 1-in-1-out kind (NOT the
-        // disconnected-source treatment IMAGE_KIND gets) — strength 0 is
-        // identity (bit-exact pass-through), so adding one never changes the
-        // render until the user raises the strength slider.
-        node = { id, kind, position: { ...out.position }, denoise: defaultDenoiseParams() };
-      } else if (kind === LUT_KIND) {
-        // Spliced into the chain like every other 1-in-1-out kind above (NOT
-        // the disconnected-source treatment IMAGE_KIND gets — a LUT is a
-        // color TRANSFORM, not a composite source). No path chosen yet ⇒
-        // identity (bit-exact pass-through, buildPlan's own "no file / no
-        // table loaded" fallback), so adding one never changes the render
-        // until a .cube is actually picked (Inspector's "Choose…", or the
-        // "+ LUT…" control's addLutNodeFromDialog, which skips this path
-        // entirely and sets `lut.path` directly from the dialog result).
-        node = { id, kind, position: { ...out.position }, lut: defaultLutParams() };
-      } else if (kind === LOCALTONE_KIND) {
-        // Local-adaptive tone node (docs/research/local-adaptive-tone.md,
-        // stage 1): spliced into the chain like every other 1-in-1-out kind
-        // above. Default params (shadows=highlights=0) are identity
-        // (isIdentityLocalTone), so adding one never changes the render
-        // until the user raises a slider.
-        node = { id, kind, position: { ...out.position }, localtone: defaultLocalToneParams() };
-      } else {
-        // fresh WB atomics start at the image's as-shot values (= identity)
-        const params =
-          kind === 'whitebalance' ? { temp: s.wbModel.asShot.temp, tint: s.wbModel.asShot.tint } : defaultParams(kind);
-        node = { id, kind, position: { ...out.position }, params };
-      }
+      // Every 1-in-1-out kind is spliced into the chain with its identity
+      // defaults (bit-exact pass-through until the user edits it: strength 0,
+      // no command, no LUT file, shadows=highlights=0, whitebalance at the
+      // image's as-shot values — see nodeEdits.ts's createNode). A LUT picked
+      // through "+ LUT…" skips this path (addLutNodeFromDialog).
+      const node = createNode(kind, id, out.position, { wbAsShot: s.wbModel.asShot });
       const nodes = g.nodes
         .map((n) => (n.id === out.id ? { ...n, position: { x: n.position.x + 180, y: n.position.y } } : n))
         .concat(node);
@@ -5492,88 +5556,52 @@ export const useAppStore = create<AppState>((rawSet, get) => {
   },
 
   removeOpNode(nodeId) {
+    // Rules (input never; an output only while another remains; bypass
+    // rewiring with mask ports dropped) live in nodeEdits.ts's
+    // removeNodeFromGraph, shared with the multi-node removeNodesAndEdges.
     set((s) => {
-      const g = s.graph;
-      const node = g.nodes.find((n) => n.id === nodeId);
-      if (!node || node.kind === 'input') return {};
-      if (node.kind === 'output') {
-        // Named outputs (spec §6): deleting an output is legal while at least
-        // one output REMAINS — a doc whose last output is gone couldn't
-        // render or export anything. Outputs have no outgoing edges, so
-        // there's nothing to bypass: drop the node and its feeding edge(s).
-        const outputs = g.nodes.filter((n) => n.kind === 'output');
-        if (outputs.length < 2) return {};
-        return {
-          ...pushHistory(s, null, { label: 'Remove output node' }),
-          graph: {
-            ...g,
-            nodes: g.nodes.filter((n) => n.id !== nodeId),
-            edges: g.edges.filter((e) => e.target !== nodeId),
-          },
-          graphDirty: true,
-          selectedNodeId: s.selectedNodeId === nodeId ? null : s.selectedNodeId,
-          // null falls back to the doc's first output everywhere activeOutputId is consumed
-          activeOutputId: s.activeOutputId === nodeId ? null : s.activeOutputId,
-          // null falls back to Mode A (before) — the compare strip's dropdown
-          // just loses this option, same "graceful fallback" as activeOutputId
-          compareOutputId: s.compareOutputId === nodeId ? null : s.compareOutputId,
-          // Per-node-preview pack: prune this node's own thumbnail (revoking
-          // its blob: URL) immediately rather than waiting for the next
-          // debounced refresh, and exit inspect mode if it was targeting
-          // exactly this node.
-          nodeThumbs: pruneNodeThumb(s.nodeThumbs, nodeId),
-          inspectNodeId: s.inspectNodeId === nodeId ? null : s.inspectNodeId,
-        };
-      }
-      // bypass: route the node's input (blend: its 'a' input) to every target
-      // it fed, preserving handles — EXCEPT a target's 'mask' port (masks
-      // milestone): rewiring raw color into a blend's mask input would silently
-      // reinterpret arbitrary color as a mask value, which is never what the
-      // user wants. Deleting the node that fed a mask port instead just DROPS
-      // that edge, so the blend falls back to its uniform factor (same as an
-      // unmasked blend) — see graphDoc.ts's buildPlan blend branch.
-      const incoming = g.edges.filter((e) => e.target === nodeId);
-      const outgoing = g.edges.filter((e) => e.source === nodeId);
-      const bypass =
-        node.kind === BLEND_KIND ? incoming.find((e) => e.targetHandle === 'a')?.source : incoming[0]?.source;
-      let scratch: GraphDoc = {
-        ...g,
-        nodes: g.nodes.filter((n) => n.id !== nodeId),
-        edges: g.edges.filter((e) => e.source !== nodeId && e.target !== nodeId),
-      };
-      if (bypass) {
-        for (const e of outgoing) {
-          if (e.targetHandle === 'mask') continue; // drop, don't rewire
-          const edge = {
-            id: nextId(scratch, 'e'),
-            source: bypass,
-            target: e.target,
-            ...(e.targetHandle ? { targetHandle: e.targetHandle } : {}),
-          };
-          scratch = { ...scratch, edges: [...scratch.edges, edge] };
-        }
-      }
-      // Prune this node's own missing-file badge state (image node feature)
-      // the same immediate way nodeThumbs is pruned above it, rather than
-      // waiting for the next syncImageNodeSources pass to notice it's gone.
-      const { [nodeId]: _pruned, ...imageNodeMissing } = s.imageNodeMissing;
-      // Round-11 fix pack item 4: same immediate prune for the source-file
-      // thumbnail fallback, in case a removed node was kind 'image'.
-      const { [nodeId]: _prunedThumb, ...imageNodeSourceThumbs } = s.imageNodeSourceThumbs;
-      // Same immediate prune for a removed LUT node's own missing-file badge.
-      const { [nodeId]: _prunedLut, ...lutNodeMissing } = s.lutNodeMissing;
+      const node = s.graph.nodes.find((n) => n.id === nodeId);
+      const graph = removeNodeFromGraph(s.graph, nodeId);
+      if (!node || !graph) return {};
       return {
         ...pushHistory(s, null, { label: `Remove ${node.kind} node` }),
-        graph: scratch,
+        graph,
         graphDirty: true,
-        selectedNodeId: s.selectedNodeId === nodeId ? null : s.selectedNodeId,
-        nodeThumbs: pruneNodeThumb(s.nodeThumbs, nodeId),
-        imageNodeMissing,
-        imageNodeSourceThumbs,
-        lutNodeMissing,
-        inspectNodeId: s.inspectNodeId === nodeId ? null : s.inspectNodeId,
+        ...pruneRemovedNodeState(s, [nodeId]),
       };
     });
+  },
+
+  removeNodesAndEdges(nodeIds, edgeIds) {
+    if (batchExportBlocks()) return null;
+    let report: SelectionRemovalReport = { removedNodeIds: [], removedEdgeIds: [], skippedNodeIds: [] };
+    set((s) => {
+      const keep = activeOutputNode(s.graph, s.activeOutputId)?.id ?? null;
+      const { graph, ...rest } = removeSelection(s.graph, nodeIds, edgeIds, keep);
+      report = rest;
+      if (graph === s.graph) return {};
+      const nodes = rest.removedNodeIds.length;
+      const edges = rest.removedEdgeIds.length;
+      const only = nodes === 1 ? s.graph.nodes.find((n) => n.id === rest.removedNodeIds[0]) : undefined;
+      // A one-item selection keeps the single-item actions' labels.
+      const label =
+        edges === 0
+          ? only
+            ? `Remove ${only.kind} node`
+            : `Remove ${nodes} nodes`
+          : nodes === 0
+            ? edges === 1
+              ? 'Disconnect nodes'
+              : `Disconnect ${edges} edges`
+            : 'Delete selection';
+      return {
+        ...pushHistory(s, null, { label }),
+        graph,
+        graphDirty: true,
+        ...pruneRemovedNodeState(s, rest.removedNodeIds),
+      };
+    });
+    return report;
   },
 
   duplicateOutput() {
@@ -5677,20 +5705,37 @@ export const useAppStore = create<AppState>((rawSet, get) => {
         ...(targetHandle ? { targetHandle } : {}),
       };
       const graph = { ...g, edges: [...edges, edge] };
-      try {
-        buildPlan(graph); // reject cycles / invalid wiring outright
-      } catch (err) {
-        rejected = err instanceof Error ? err.message : String(err);
-        return {};
-      }
+      rejected = graphError(graph); // reject cycles / invalid wiring outright
+      if (rejected !== null) return {};
       return { ...pushHistory(s, null, { label: 'Connect nodes' }), graph, graphDirty: true, connectNotice: null };
     });
-    if (rejected) {
-      set({ connectNotice: rejected });
-      setTimeout(() => {
-        if (get().connectNotice === rejected) set({ connectNotice: null });
-      }, 4000);
-    }
+    if (rejected) showConnectNotice(rejected);
+  },
+
+  addNodeFromPort(kind, port, position) {
+    if (batchExportBlocks()) return null;
+    let added: string | null = null;
+    let rejected: string | null = null;
+    set((s) => {
+      const result = addNodeAtPort(s.graph, kind, port, position, { wbAsShot: s.wbModel.asShot });
+      if ('error' in result) {
+        rejected = result.error;
+        return {};
+      }
+      added = result.nodeId;
+      // Same seeding addOpNode does: a fresh custom node renders its
+      // engine-authored identity artifact without a validation round-trip.
+      if (kind === CUSTOM_KIND) mirrorShaderArtifactSet(result.nodeId, seedDefaultCustomShaderArtifact(result.nodeId));
+      return {
+        ...pushHistory(s, null, { label: `Add ${kind} node` }),
+        graph: result.graph,
+        graphDirty: true,
+        selectedNodeId: result.nodeId,
+        connectNotice: null,
+      };
+    });
+    if (rejected) showConnectNotice(rejected);
+    return added;
   },
 
   removeEdge(edgeId) {
