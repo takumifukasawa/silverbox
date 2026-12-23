@@ -172,6 +172,7 @@ const ALL_SCRIPTS = [
   { name: 'linkedlooks3', file: 'verify-linkedlooks3.mjs' },
   { name: 'linkedlooks-forkbug', file: 'verify-linkedlooks-forkbug.mjs' },
   { name: 'snapshots', file: 'verify-snapshots.mjs' },
+  { name: 'snapshots-ui', file: 'verify-snapshots-ui.mjs' },
   { name: 'library', file: 'verify-library.mjs' },
   { name: 'repairsheet', file: 'verify-repairsheet.mjs' },
   { name: 'develop-thumbnails', file: 'verify-develop-thumbnails.mjs' },
