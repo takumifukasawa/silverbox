@@ -45,7 +45,7 @@ import {
 } from './localToneNode';
 import { REROUTE_KIND } from './rerouteNode';
 import { maskShapeAnchorToOutput, maskShapeOutputToAnchor, spotAnchorToOutput, spotOutputToAnchor } from './anchorSpace';
-import type { ExportColorSpace, ExportMetadataPolicy, PhotoFlag } from '../../../../shared/ipc';
+import { isExportSharpen, type ExportColorSpace, type ExportMetadataPolicy, type ExportSharpen, type PhotoFlag } from '../../../../shared/ipc';
 // Type-only — presetFamilies.ts imports runtime symbols (DEVELOP_KIND etc.)
 // FROM this module, so a value-level import back here would be circular;
 // `import type` is erased at compile time and carries no runtime edge.
@@ -294,7 +294,7 @@ export function isBypassableNodeKind(kind: GraphNodeKind): boolean {
 //
 // A "main" full-res output and a "web" 2048px/q80 output are often the SAME
 // doc — this lets each output node carry its own export quality/maxDim/
-// metadata/colorSpace, with the export dialog's/CLI's own controls as the
+// metadata/colorSpace/sharpen, with the export dialog's/CLI's own controls as the
 // fallback for whatever a given output doesn't override. Node-resident (not
 // a dialog-side map keyed by output id) because the sidecar IS the document:
 // "this output is the 2048px web export" is intent that should travel with
@@ -312,14 +312,17 @@ export interface ExportOverrides {
   maxDim?: number | null;
   metadata?: ExportMetadataPolicy;
   colorSpace?: ExportColorSpace;
+  /** Output sharpening (docs/spec/features-next-2.md F). */
+  sharpen?: ExportSharpen;
 }
 
 /**
  * Effective export settings for one output node: each field of `node.export`
  * wins when PRESENT (independently — quality can be overridden while maxDim/
  * metadata/colorSpace still inherit); otherwise `fallbacks` (the export
- * dialog's controls, or the CLI's --quality/--max-dim/--metadata/--colorspace)
- * applies. This is the ONE place effective settings are computed — appStore's
+ * dialog's controls, or the CLI's --quality/--max-dim/--metadata/--colorspace/
+ * --sharpen) applies. Only these known fields are returned — an unknown key
+ * sanitizeExportOverrides kept on the node never reaches the encoder. This is the ONE place effective settings are computed — appStore's
  * exportOnePath calls it, which every export path (UI's exportImage/
  * exportSelectedOutputs, and the headless CLI's runCliRender) funnels through.
  */
@@ -331,6 +334,7 @@ export function resolveExportSettings(node: GraphNode | undefined, fallbacks: Ex
     maxDim: has('maxDim') ? ov!.maxDim : fallbacks.maxDim,
     metadata: has('metadata') ? ov!.metadata : fallbacks.metadata,
     colorSpace: has('colorSpace') ? ov!.colorSpace : fallbacks.colorSpace,
+    sharpen: has('sharpen') ? ov!.sharpen : fallbacks.sharpen,
   };
 }
 
@@ -350,6 +354,7 @@ export function describeExportOverridesRaw(e: ExportOverrides | null | undefined
   if ('maxDim' in e) parts.push(e.maxDim === null ? 'full-res' : `${e.maxDim}px`);
   if (e.metadata !== undefined) parts.push(`exif:${e.metadata}`);
   if (e.colorSpace !== undefined) parts.push(e.colorSpace);
+  if (e.sharpen !== undefined) parts.push(`sharpen:${e.sharpen}`);
   return parts.length > 0 ? parts.join(' · ') : null;
 }
 
@@ -362,18 +367,28 @@ export function describeExportOverrides(node: GraphNode | undefined): string | n
   return describeExportOverridesRaw(node?.export);
 }
 
+const KNOWN_EXPORT_OVERRIDE_KEYS: ReadonlySet<string> = new Set(['quality', 'maxDim', 'metadata', 'colorSpace', 'sharpen']);
+
 /**
  * Normalize an untrusted export-overrides payload; absent/empty → `{}` (the
  * caller — parseGraphDoc — normalizes an all-empty result back to `undefined`
  * on the node, same as `name`). Throws on structural garbage, sanitizeLens
  * style. `maxDim` alone distinguishes "absent" (`in`) from `null` (explicit
  * full-res override) — see ExportOverrides's doc comment.
+ *
+ * Keys this build does not know ride through unchanged (spec F4), so a newer
+ * build's override survives this build's load→save; the known keys are
+ * validated as before. Builds before output sharpening dropped every unknown
+ * key here, `sharpen` included (docs/sidecar-spec.md).
  */
 export function sanitizeExportOverrides(raw: unknown, nodeId: string): ExportOverrides {
   if (raw === undefined) return {};
   if (typeof raw !== 'object' || raw === null) throw new Error(`${nodeId}.export must be an object`);
   const src = raw as Record<string, unknown>;
-  const out: ExportOverrides = {};
+  const out: ExportOverrides & Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(src)) {
+    if (!KNOWN_EXPORT_OVERRIDE_KEYS.has(k) && k !== '__proto__' && v !== undefined) out[k] = v;
+  }
   if (src.quality !== undefined) {
     const q = src.quality;
     if (typeof q !== 'number' || !Number.isFinite(q)) throw new Error(`${nodeId}.export.quality must be a finite number`);
@@ -397,6 +412,10 @@ export function sanitizeExportOverrides(raw: unknown, nodeId: string): ExportOve
       throw new Error(`${nodeId}.export.colorSpace must be srgb|p3`);
     }
     out.colorSpace = src.colorSpace;
+  }
+  if (src.sharpen !== undefined) {
+    if (!isExportSharpen(src.sharpen)) throw new Error(`${nodeId}.export.sharpen must be none|low|standard|high`);
+    out.sharpen = src.sharpen;
   }
   return out;
 }
