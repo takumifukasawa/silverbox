@@ -102,12 +102,18 @@ export async function isChecked(locator) {
   return native ? el.isChecked() : (await el.getAttribute('aria-checked')) === 'true';
 }
 
-/** Clicks the toggle when it is not already `checked`. */
+/** Clicks the toggle when it is not already `checked`; throws when the click did not change it. */
 export async function setChecked(locator, checked) {
   if ((await isChecked(locator)) === checked) return;
   const el = toggle(locator);
   await el.scrollIntoViewIfNeeded();
   await el.click();
+  // the state may follow a store update, a moment after the click
+  const deadline = Date.now() + 5_000;
+  while ((await isChecked(locator)) !== checked) {
+    if (Date.now() > deadline) throw new Error(`setChecked: the toggle did not become ${checked ? 'checked' : 'unchecked'}`);
+    await locator.page().waitForTimeout(50);
+  }
 }
 
 /** The chosen item's value of a kit Segmented (`locator` = its data-testid), or null. */
