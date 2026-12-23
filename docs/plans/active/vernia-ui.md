@@ -31,3 +31,4 @@ T02〜T06 は worktree で並列に進め、1 つずつマージする。その�
 
 - 2026-12-23: ガイドライン、決定、spec、この計画を作成。
 - 2026-12-23: T01 完了。kit（`src/renderer/ui/kit/`）、テーマ、Geist、`styles/` への分割、`check-ui-kit.mjs`（画面ごとの残りは `PENDING`）、`scripts/lib/ui.mjs`、Inspector の `ParamRow`。
+- 2026-12-23: 残り（T02〜T07）は `features-next` を進めるセッションが引き継いだ（ユーザー了承）。作業は統合ブランチ `features-next-spec` で行い、`feat/vernia-ui`（`26330c6`）はそこへ merge 済み。T02〜T06 の後に、同じブランチで `features-next.md` の画面のタスクを進める。

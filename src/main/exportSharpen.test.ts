@@ -187,7 +187,8 @@ describe('encodeExport output sharpening', () => {
         }
       }
     }
-  });
+    // About 3.5 s of encodes on an idle machine; the default 5 s limit fails under load.
+  }, 30_000);
 
   it('sharpens after the resize: the output has the resized size, and JPEG encodes too', async () => {
     for (const colorSpace of ['srgb', 'p3'] as const) {
