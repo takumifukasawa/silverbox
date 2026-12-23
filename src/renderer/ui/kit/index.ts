@@ -11,5 +11,6 @@ export { NumberField, type NumberChange, type NumberFieldProps } from './NumberF
 export { Select, type SelectProps } from './Select';
 export { ParamRow, type ParamDef, type ParamRowProps } from './ParamRow';
 export { Section, type SectionProps } from './Section';
+export { Dialog, DialogRow, type DialogProps, type DialogRowProps } from './Dialog';
 export { controlOwnsKey } from './keys';
 export { applySilverboxTheme } from './theme';

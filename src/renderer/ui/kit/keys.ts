@@ -19,6 +19,9 @@
  * - Range input: arrows, PageUp / PageDown, Home / End. Select: arrows, Space, Enter. Any other
  *   input: ← → (as before the kit), and Space on a native checkbox or radio.
  * - A button, radio or tab: Space and Enter (activation).
+ * - In a dialog (role=dialog, kit/Dialog.tsx) the photo behind must not change under a field: a
+ *   NumberField keeps every unmodified key but Escape (which closes the dialog), and a Segmented
+ *   item keeps the arrows, as the number input and the select they replaced did.
  */
 import { checkboxKey, keyId } from 'vernia-ui';
 
@@ -45,6 +48,7 @@ const NUMBER_FIELD_KEYS = new Set(['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown',
 const DESTRUCTIVE_KEYS = new Set(['Backspace', 'Delete']);
 const RANGE_KEYS = new Set(['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'PageUp', 'PageDown', 'Home', 'End']);
 const SELECT_KEYS = new Set(['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', ' ', 'Enter']);
+const DIALOG = '[role="dialog"]';
 const ACTIVATION_KEYS = new Set([' ', 'Enter']);
 
 const asTarget = (t: KeyEventLike['target']): KeyTarget | null => {
@@ -64,6 +68,7 @@ export function controlOwnsKey(ev: KeyEventLike): boolean {
   if (numberField) {
     if (tag === 'INPUT') return !command; // typing: the text input owns the keyboard
     if (command) return !ev.altKey && keyId(ev) === '=';
+    if (ev.key !== 'Escape' && el.closest(DIALOG)) return true;
     if (NUMBER_FIELD_KEYS.has(ev.key) || DESTRUCTIVE_KEYS.has(ev.key) || keyId(ev) === 'q') return true;
     return ev.key === 'Escape' && numberField.hasAttribute('data-dragging');
   }
@@ -81,6 +86,7 @@ export function controlOwnsKey(ev: KeyEventLike): boolean {
     return ev.key === 'ArrowLeft' || ev.key === 'ArrowRight';
   }
   if (tag === 'SELECT') return SELECT_KEYS.has(ev.key);
+  if (role === 'radio' && RANGE_KEYS.has(ev.key) && el.closest(DIALOG)) return true;
   if (tag === 'BUTTON' || role === 'button' || role === 'radio' || role === 'tab') return ACTIVATION_KEYS.has(ev.key);
   return false;
 }

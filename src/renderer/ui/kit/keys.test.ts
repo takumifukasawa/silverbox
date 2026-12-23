@@ -132,3 +132,25 @@ describe('controlOwnsKey: native controls (as before the kit)', () => {
     expect(controlOwnsKey(key(null, 'm'))).toBe(false);
   });
 });
+
+describe('controlOwnsKey: inside a dialog', () => {
+  const dialog = el('DIV', { role: 'dialog' });
+  const inDialog = (dragging = false) =>
+    el('DIV', { role: 'spinbutton' }, { '.vn-num': numRoot(dragging), '[role="dialog"]': dialog });
+
+  it('a number field keeps every unmodified key from the photo behind, except Escape', () => {
+    for (const k of [...APP_LETTERS, 'ArrowLeft', 'ArrowRight', ' ', 'Backspace']) {
+      expect(controlOwnsKey(key(inDialog(), k)), k).toBe(true);
+    }
+    expect(controlOwnsKey(key(inDialog(), 'Escape'))).toBe(false);
+    expect(controlOwnsKey(key(inDialog(true), 'Escape'))).toBe(true);
+    expect(controlOwnsKey(key(inDialog(), 's', { metaKey: true }))).toBe(false);
+  });
+
+  it('a segmented item keeps the arrows; outside a dialog they still step the filmstrip', () => {
+    const radio = el('BUTTON', { role: 'radio' }, { '[role="dialog"]': dialog });
+    expect(controlOwnsKey(key(radio, 'ArrowRight'))).toBe(true);
+    expect(controlOwnsKey(key(radio, 'Escape'))).toBe(false);
+    expect(controlOwnsKey(key(el('BUTTON', { role: 'radio' }), 'ArrowRight'))).toBe(false);
+  });
+});
