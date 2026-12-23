@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useAppStore } from '../store/appStore';
 import { FamilyScopeDialog } from './FamilyScopeDialog';
+import { Button, TextField } from './kit';
 import { isDevelopFamily, isKnownFamilyId, PRESET_FAMILY_DEFS, type PresetFamilyId } from '../engine/graph/presetFamilies';
 import { parsePresetFile } from '../engine/graph/presetDoc';
 
@@ -94,14 +95,14 @@ export function SharedLookMenu() {
 
   return (
     <span className="shared-look-menu">
-      <button
+      <Button
         data-testid="shared-look-button"
         disabled={!project}
-        title="共通ルック — a shared develop look, followed by 1+ photos in this project (linked-looks-stage-b.md)"
+        tip="共通ルック — a shared develop look, followed by 1+ photos in this project (linked-looks-stage-b.md)"
         onClick={() => setOpen(!open)}
       >
         共通ルック ▾
-      </button>
+      </Button>
       {open && (
         <>
           <div className="add-node-menu-backdrop" onClick={() => setOpen(false)} />
@@ -123,8 +124,7 @@ export function SharedLookMenu() {
               ))}
             </div>
             <div className="presets-menu-row">
-              <button
-                type="button"
+              <Button
                 data-testid="shared-look-link"
                 disabled={!ready || !selected}
                 onClick={() => {
@@ -132,12 +132,12 @@ export function SharedLookMenu() {
                   setOpen(false);
                   void linkPhotosToLook(linkTargets, slug);
                 }}
-                title="共通ルックを使う — link the open photo (+ any other filmstrip selection) to the selected shared look; one undo entry"
+                tip="共通ルックを使う — link the open photo (+ any other filmstrip selection) to the selected shared look; one undo entry"
               >
                 共通ルックを使う
-              </button>
-              <button
-                type="button"
+              </Button>
+              <Button
+                variant="danger"
                 data-testid="shared-look-delete"
                 disabled={!selected}
                 onClick={() => {
@@ -146,53 +146,50 @@ export function SharedLookMenu() {
                   setOpen(false);
                   void deleteSharedLook(slug);
                 }}
-                title="Delete this shared look's file — every follower loses its link (values unchanged); undo restores the link fields, not the file"
+                tip="Delete this shared look's file — every follower loses its link (values unchanged); undo restores the link fields, not the file"
               >
                 Delete
-              </button>
+              </Button>
               {/* Publish to library (linked-looks-stage-e.md semantic 5,
                   parent §6) — distinct from the "publish" button below
                   (which pushes THIS PHOTO's adjustments into the look this
                   photo follows): this one copies the SELECTED row's file
                   out to the visible library, overwriting the template. */}
-              <button
-                type="button"
+              <Button
                 data-testid="shared-look-publish-to-library"
                 disabled={!selected}
                 onClick={() => void publishSharedLookToLibrary(selected)}
-                title="ライブラリに反映 — copy this project's shared look out to the library, overwriting the template if it already exists there"
+                tip="ライブラリに反映 — copy this project's shared look out to the library, overwriting the template if it already exists there"
               >
                 ライブラリに反映
-              </button>
+              </Button>
             </div>
             <div className="presets-menu-row">
-              <button
-                type="button"
+              <Button
                 data-testid="shared-look-publish"
                 disabled={!linkedDevNode}
                 onClick={() => void openPublishDialog()}
-                title="この写真の調整を共通ルックに反映 — write checked develop families from THIS photo's linked Develop node into the shared look, then re-materialize every follower; one undo entry"
+                tip="この写真の調整を共通ルックに反映 — write checked develop families from THIS photo's linked Develop node into the shared look, then re-materialize every follower; one undo entry"
               >
                 この写真の調整を共通ルックに反映
-              </button>
+              </Button>
             </div>
             <div className="presets-menu-row">
-              <input
-                type="text"
+              <TextField
+                aria-label="Shared look name"
                 placeholder="shared look name"
                 value={createName}
                 data-testid="shared-look-create-name"
                 onChange={(ev) => setCreateName(ev.target.value)}
               />
-              <button
-                type="button"
+              <Button
                 data-testid="shared-look-create"
                 disabled={!ready || createName.trim() === ''}
                 onClick={() => setCreateScopeOpen(true)}
-                title="Create a new 共通ルック from this photo's checked develop families, then link this photo to it"
+                tip="Create a new 共通ルック from this photo's checked develop families, then link this photo to it"
               >
                 Create
-              </button>
+              </Button>
             </div>
             <FamilyScopeDialog
               open={createScopeOpen}

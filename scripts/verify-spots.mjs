@@ -950,7 +950,7 @@ try {
   console.log('verify-spots (modal tools are mutually exclusive — one canvas tool at a time):');
   // spot mode is currently ON (cap section above); activating crop must turn it off
   const isActive = (testid) =>
-    page.locator(`[data-testid="${testid}"]`).evaluate((el) => el.classList.contains('active'));
+    page.locator(`[data-testid="${testid}"]`).evaluate((el) => el.getAttribute('aria-pressed') === 'true');
   await page.locator('[data-testid="crop-toggle"]').click();
   check('activating crop deactivates spot mode', !(await spotState()).mode && (await isActive('crop-toggle')), {
     spotMode: (await spotState()).mode,

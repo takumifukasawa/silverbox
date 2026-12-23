@@ -392,7 +392,7 @@ try {
   console.log('verify-masks (6b. toolbar mask-overlay-toggle button — discoverable without the shortcut):');
   const overlayToggleBtn = page.locator('[data-testid="mask-overlay-toggle"]');
   check('toggle is enabled while a mask node is selected', await overlayToggleBtn.isEnabled(), await overlayToggleBtn.isEnabled());
-  const toggleActive = (btn) => btn.evaluate((el) => el.classList.contains('active'));
+  const toggleActive = (btn) => btn.evaluate((el) => el.getAttribute('aria-pressed') === 'true');
   check('toggle starts inactive (overlay off)', (await toggleActive(overlayToggleBtn)) === false, await toggleActive(overlayToggleBtn));
   await overlayToggleBtn.click();
   check('clicking the toolbar toggle marks it active', (await toggleActive(overlayToggleBtn)) === true, await toggleActive(overlayToggleBtn));

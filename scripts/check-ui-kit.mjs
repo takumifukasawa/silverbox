@@ -27,7 +27,6 @@ export const PENDING = {
   'src/renderer/styles/filmstrip.css': { elements: 0, imports: 0, colors: 28 },
   'src/renderer/styles/inspector.css': { elements: 0, imports: 0, colors: 91 },
   'src/renderer/styles/node-editor.css': { elements: 0, imports: 0, colors: 39 },
-  'src/renderer/styles/toolbar.css': { elements: 0, imports: 0, colors: 38 },
   'src/renderer/ui/CanvasView.tsx': { elements: 5, imports: 0, colors: 2 },
   'src/renderer/ui/ColorWheel.tsx': { elements: 1, imports: 0, colors: 0 },
   'src/renderer/ui/CropOverlay.tsx': { elements: 7, imports: 0, colors: 4 },
@@ -40,13 +39,10 @@ export const PENDING = {
   'src/renderer/ui/NodeEditorPanel.tsx': { elements: 3, imports: 0, colors: 0 },
   'src/renderer/ui/PanelSplitters.tsx': { elements: 1, imports: 0, colors: 0 },
   'src/renderer/ui/PixelLoupe.tsx': { elements: 0, imports: 0, colors: 4 },
-  'src/renderer/ui/PresetsMenu.tsx': { elements: 11, imports: 0, colors: 0 },
   'src/renderer/ui/SettingsDialog.tsx': { elements: 7, imports: 0, colors: 0 },
-  'src/renderer/ui/SharedLookMenu.tsx': { elements: 7, imports: 0, colors: 0 },
   'src/renderer/ui/SidecarDiffDialog.tsx': { elements: 4, imports: 0, colors: 0 },
   'src/renderer/ui/SpotOverlay.tsx': { elements: 1, imports: 0, colors: 0 },
   'src/renderer/ui/ToneCurveEditor.tsx': { elements: 2, imports: 0, colors: 8 },
-  'src/renderer/ui/Toolbar.tsx': { elements: 37, imports: 0, colors: 5 },
 };
 
 const root = fileURLToPath(new URL('..', import.meta.url));
