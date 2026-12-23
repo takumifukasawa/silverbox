@@ -1,7 +1,8 @@
 /** What the batch export dialog says, apart from its fixed labels (BatchExportDialog.tsx). */
 import type { BatchExportPhotoResult, BatchExportPrecondition, BatchExportSummary } from '../store/batchExport';
-
-export const photosText = (n: number) => `${n} photo${n === 1 ? '' : 's'}`;
+import { reasonText } from '../store/reasonText';
+import { text } from '../i18n';
+import { notices } from '../i18n/notices';
 
 export const fileName = (path: string) => path.slice(path.lastIndexOf('/') + 1);
 const folderOf = (path: string) => path.slice(0, Math.max(path.lastIndexOf('/'), 1));
@@ -18,34 +19,35 @@ export type StartProblem = { reason: string; dirs: { dir: string; error: string 
 /** Node's "EACCES: permission denied, open '<probe file>'" without the probe file, which no longer exists. */
 const withoutProbe = (error: string) => error.replace(/, \w+ '.*'$/, '');
 
+/** The store words these in the language shown, so both are looked for. */
+const SAYS_TO_RETRY = new Set([notices.en, notices.ja].flatMap((n) => [n.selectionKeptChanging, n.editedWhileSaving]));
+
 export function startProblem(p: Exclude<BatchExportPrecondition, { kind: 'ready' | 'will-autosave' | 'needs-save-confirmation' }>): StartProblem {
+  const t = text('exportDialogs');
   if (p.kind === 'destination-unwritable') {
     return {
-      reason: p.dirs.length === 1 ? 'This folder does not take new files:' : 'These folders do not take new files:',
+      reason: t.unwritable(p.dirs.length),
       dirs: p.dirs.map((d) => ({ dir: d.dir, error: withoutProbe(d.error) })),
-      help: 'Choose another destination, or allow writing there, then export again.',
+      help: t.unwritableHelp,
     };
   }
-  const reason = sentence(p.reason);
-  if (p.kind === 'blocked') return { reason, dirs: [], help: 'Export again when this no longer applies.' };
+  const reason = sentence(reasonText(p.reason));
+  if (p.kind === 'blocked') return { reason, dirs: [], help: t.blockedHelp };
   // some of the engine's reasons already say what to do
-  if (/try again$/.test(p.reason)) return { reason, dirs: [], help: 'The edits are still in the open photo.' };
-  return {
-    reason,
-    dirs: [],
-    help: 'The edits are still in the open photo. Export again once it can be saved, or open another photo first.',
-  };
+  if (/try again$/.test(p.reason) || SAYS_TO_RETRY.has(p.reason)) return { reason, dirs: [], help: t.editsKept };
+  return { reason, dirs: [], help: t.cannotSaveHelp };
 }
 
 /** "3 exported · 1 exported with warnings · 1 failed · 2 not exported": the counts that are not 0. */
 export function summaryCounts(s: BatchExportSummary): { status: BatchExportPhotoResult['status']; text: string }[] {
+  const t = text('exportDialogs').counts;
   const counts = [
-    { status: 'ok' as const, n: s.succeeded, text: 'exported' },
-    { status: 'warning' as const, n: s.warned, text: 'exported with warnings' },
-    { status: 'failed' as const, n: s.failed, text: 'failed' },
-    { status: 'skipped' as const, n: s.skipped, text: 'not exported' },
+    { status: 'ok' as const, n: s.succeeded },
+    { status: 'warning' as const, n: s.warned },
+    { status: 'failed' as const, n: s.failed },
+    { status: 'skipped' as const, n: s.skipped },
   ];
-  return counts.filter((c) => c.n > 0).map((c) => ({ status: c.status, text: `${c.n} ${c.text}` }));
+  return counts.filter((c) => c.n > 0).map(({ status, n }) => ({ status, text: t[status](n) }));
 }
 
 export type ResultRow = {
@@ -70,7 +72,7 @@ export function resultRows(results: readonly BatchExportPhotoResult[]): ResultRo
       name: names[i]!,
       folder: names.filter((n) => n === names[i]).length > 1 ? folderOf(r.input) : null,
       status: r.status,
-      reasons: [...(r.error !== null ? [r.error] : []), ...r.warnings].map(sentence),
+      reasons: [...(r.error !== null ? [r.error] : []), ...r.warnings].map((reason) => sentence(reasonText(reason))),
       files: r.outputs.map(fileName),
     }))
     .sort((a, b) => ORDER[a.status] - ORDER[b.status]);

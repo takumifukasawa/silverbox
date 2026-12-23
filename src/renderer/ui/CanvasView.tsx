@@ -29,7 +29,6 @@ import {
   defaultLensParams,
   DEVELOP_KIND,
   isIdentityGeometry,
-  nodeLabel,
   orientedDims,
   outputName,
   planHasCpuReference,
@@ -86,6 +85,8 @@ import { cpuRgb2hsl } from '../engine/graph/developOps';
 import { isDevelopFamily, isKnownFamilyId, type PresetFamilyId } from '../engine/graph/presetFamilies';
 import { parsePresetFile } from '../engine/graph/presetDoc';
 import { isTextEntry } from './textEntry';
+import { nodeName } from './nodeText';
+import { useText } from '../i18n';
 import { Button, controlOwnsKey, IconButton, modalBlocksShortcut } from './kit';
 import { PixelLoupe, type LoupePoint } from './PixelLoupe';
 import { localToImagePixel } from './loupeGeometry';
@@ -569,6 +570,7 @@ function workToSrgb(rgb: readonly [number, number, number]): [number, number, nu
  * implementations and the same exit transform.
  */
 export function CanvasView() {
+  const t = useText('canvas');
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const clientRef = useRef<RenderWorkerClient | null>(null);
@@ -764,7 +766,7 @@ export function CanvasView() {
   const maskOverlay = useAppStore((s) => s.maskOverlay);
   const selectedNode = graph.nodes.find((n) => n.id === selectedNodeId);
   const selectedMaskNode = selectedNode?.kind === MASK_KIND ? selectedNode : undefined;
-  // Inspect mode (per-node-preview pack, tier 2) badge label — nodeLabel is
+  // Inspect mode (per-node-preview pack, tier 2) badge label — nodeName is
   // the SAME helper NodeEditorPanel's node bodies use, so the two never say
   // different things about the same node.
   const inspectedNode = inspectNodeId ? graph.nodes.find((n) => n.id === inspectNodeId) : undefined;
@@ -2848,7 +2850,7 @@ export function CanvasView() {
               style={wipe ? { left: `calc(${wipePosition * 100}% + 10px)` } : undefined}
               data-testid="compare-pane-badge-main"
             >
-              Current
+              {t.current}
             </div>
           )}
         </div>
@@ -2884,7 +2886,7 @@ export function CanvasView() {
             />
             {!overlayVisible && compareMode && (
               <div className="compare-pane-badge" data-testid="compare-pane-badge">
-                {compareDocOverride ? 'Disk (sidecar diff)' : compareModeBNode ? outputName(compareModeBNode) : 'Before'}
+                {compareDocOverride ? t.diskDiff : compareModeBNode ? outputName(compareModeBNode) : t.before}
               </div>
             )}
           </div>
@@ -2930,7 +2932,7 @@ export function CanvasView() {
       {!overlayVisible && <HistogramPanel />}
       {!overlayVisible && showBefore && (
         <div className="before-badge" data-testid="before-badge">
-          Before
+          {t.before}
         </div>
       )}
       {/* Inspect mode (per-node-preview pack, tier 2): App.tsx's Escape chain
@@ -2939,10 +2941,10 @@ export function CanvasView() {
           of truth (setInspectNode(null)), three ways to reach it. */}
       {!overlayVisible && inspectedNode && (
         <div className="canvas-inspect-badge" data-testid="inspect-badge">
-          <span>Inspecting: {nodeLabel(inspectedNode, fileName)}</span>
+          <span>{t.inspecting(nodeName(inspectedNode, fileName))}</span>
           <IconButton
             variant="ghost"
-            label="Stop inspecting (Esc)"
+            label={t.stopInspecting}
             data-testid="inspect-exit"
             onClick={() => setInspectNode(null)}
           >
@@ -2958,20 +2960,20 @@ export function CanvasView() {
             onClick={toggleBefore}
             data-testid="view-before"
             aria-pressed={showBefore}
-            tip="Show the unedited image (\)"
+            tip={t.beforeTip}
           >
-            A/B
+            {t.beforeButton}
           </Button>
           <Button
             onClick={toggleGrayscaleView}
             data-testid="view-grayscale"
             aria-pressed={grayscaleView}
-            tip="Grayscale check view (G)"
+            tip={t.grayscaleTip}
           >
-            BW
+            {t.grayscale}
           </Button>
           <Button onClick={fit} data-testid="view-fit">
-            Fit
+            {t.fit}
           </Button>
           <Button onClick={() => oneToOne()} data-testid="view-100">
             100%
@@ -2996,7 +2998,7 @@ export function CanvasView() {
       {showOpeningPreview && frozenPreview && (
         <img
           src={frozenPreview.url}
-          alt="Camera preview"
+          alt={t.cameraPreview}
           className="opening-preview-overlay"
           data-testid="opening-preview-overlay"
           style={previewImgStyle}
@@ -3004,16 +3006,16 @@ export function CanvasView() {
       )}
       {showOpeningPreview && frozenPreview && (
         <div className="preview-badge" data-testid="preview-badge">
-          Preview
+          {t.preview}
         </div>
       )}
       {overlayVisible && (
         <div className="canvas-overlay">
           {gpuError !== null ? (
-            <span className="canvas-error">Render failed: {gpuError}</span>
+            <span className="canvas-error">{t.renderFailed(gpuError)}</span>
           ) : (
             <>
-              {imageStatus === 'idle' && <span>Open a RAW or JPEG file to start (⌘O / Open button)</span>}
+              {imageStatus === 'idle' && <span>{t.openHint}</span>}
               {imageStatus === 'loading' && (
                 // Round-10 fix pack item 4 ("decode… is easy to miss"): a
                 // pill with a spinner, not a bare word lost in the empty
@@ -3025,10 +3027,10 @@ export function CanvasView() {
                 // space of its own).
                 <div className="canvas-loading-chip" data-testid="canvas-loading-chip">
                   <span className="canvas-loading-spinner" aria-hidden="true" />
-                  {fileName && isRawFileName(fileName) ? 'Decoding RAW…' : 'Loading…'}
+                  {fileName && isRawFileName(fileName) ? t.decodingRaw : t.loading}
                 </div>
               )}
-              {imageStatus === 'error' && <span className="canvas-error">Decode failed: {imageError}</span>}
+              {imageStatus === 'error' && <span className="canvas-error">{t.decodeFailed(imageError ?? '')}</span>}
             </>
           )}
         </div>
@@ -3045,7 +3047,7 @@ export function CanvasView() {
         <div className="canvas-overlay">
           <div className="canvas-loading-chip" data-testid="canvas-loading-chip">
             <span className="canvas-loading-spinner" aria-hidden="true" />
-            Decoding RAW…
+            {t.decodingRaw}
           </div>
         </div>
       )}

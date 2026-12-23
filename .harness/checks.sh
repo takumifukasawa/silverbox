@@ -29,3 +29,4 @@ check      on "src/ shared/ scripts/ package.json package-lock.json" "verify sui
 check fast "verify scripts: wait options are not ignored" "node scripts/check-verify-waits.mjs"
 check fast "design guidelines are portable" "node scripts/check-design-portable.mjs"
 check fast "UI kit: no raw controls, vernia-ui imports or colour literals outside the kit" "node scripts/check-ui-kit.mjs || { echo 'Each FAIL line above says what to use instead (kit part, --vn-* / --sb-* variable). Rules: docs/spec/vernia-ui.md 共通 1-2, docs/design/silverbox.md. A deliberate exception goes in EXCEPTIONS in scripts/check-ui-kit.mjs with its reason.'; exit 1; }"
+check fast "i18n: no Japanese text in the UI's code outside the dictionaries" "node scripts/check-i18n.mjs || { echo 'Each FAIL line above says where the text goes (src/renderer/i18n/<area>.ts, en and ja). Rules: docs/spec/i18n.md L5, docs/design/silverbox.md 文言.'; exit 1; }"

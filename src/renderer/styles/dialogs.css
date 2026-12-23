@@ -12,6 +12,12 @@
   margin-top: calc(var(--vn-gap-related) - var(--vn-gap-control));
 }
 
+/* ---- SettingsDialog: the longest labels (Japanese) beside the language choice, and folder paths ---- */
+
+.settings-dialog {
+  width: 440px;
+}
+
 /* ---- ExportDialog: wider than the default frame, so an override note fits beside its field; it
    wraps below the field in a narrow window ---- */
 

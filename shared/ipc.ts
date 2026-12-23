@@ -7,6 +7,7 @@
  */
 import type { DeltaEStats } from './color/deltaE';
 import type { ExportFormat } from './exportFormat';
+import type { LanguageSetting } from './language';
 import { DEFAULT_PANEL_LAYOUT, type PanelLayout } from './panelLayout';
 
 export const IPC = {
@@ -1164,6 +1165,8 @@ export const SETTINGS_VERSION = 1;
  */
 export interface Settings {
   settingsVersion: typeof SETTINGS_VERSION;
+  /** The UI language (docs/spec/i18n.md); `system` follows the OS, and is English in test mode. */
+  language: LanguageSetting;
   /** Debounced (1s after the last change) sidecar autosave while an image is open. */
   autosaveSidecar: boolean;
   /** Long-edge cap (px) for the interactive decode preview; export always decodes full-res. */
@@ -1307,6 +1310,7 @@ export interface Settings {
 /** Defaults for a fresh install / a settings.json that fails to parse. */
 export const DEFAULT_SETTINGS: Settings = {
   settingsVersion: SETTINGS_VERSION,
+  language: 'system',
   autosaveSidecar: true,
   previewLongEdge: 2560,
   baselineExposureEV: 0.5,

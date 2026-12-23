@@ -2,10 +2,11 @@
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { expect, it } from 'vitest';
+import { DEFAULT_SETTINGS } from '../../../shared/ipc';
 import type { PreparedImage } from '../engine/decoder/decodeWorker';
 
 (globalThis as unknown as { window: unknown }).window = {
-  silverbox: new Proxy({ testFlags: {} } as Record<string, unknown>, { get: (t, k: string) => (k in t ? t[k] : async () => undefined) }),
+  silverbox: new Proxy({ testFlags: {}, settingsGet: async () => DEFAULT_SETTINGS } as Record<string, unknown>, { get: (t, k: string) => (k in t ? t[k] : async () => undefined) }),
 };
 // imported after the stub: the store reads window.silverbox when it loads
 const { useAppStore } = await import('../store/appStore');

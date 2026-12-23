@@ -16,6 +16,7 @@ import { SharedLookMenu } from './SharedLookMenu';
 import { SnapshotsMenu } from './SnapshotsMenu';
 import { keepInWindow } from './keepInWindow';
 import { addKindLabel } from './labels';
+import { useText } from '../i18n';
 import { isRemovableNode } from '../store/nodeEdits';
 import { useNodeSelection } from './nodeSelectionStore';
 import { Button, IconButton, Segmented, Select } from './kit';
@@ -37,6 +38,7 @@ import { CaretIcon, CrossIcon, FlagIcon, RedoIcon, StarClearIcon, StarIcon, Undo
  * itself to create its second.
  */
 function AddNodeMenu() {
+  const t = useText('toolbar');
   const addOpNode = useAppStore((s) => s.addOpNode);
   const duplicateOutput = useAppStore((s) => s.duplicateOutput);
   const addLutNodeFromDialog = useAppStore((s) => s.addLutNodeFromDialog);
@@ -58,26 +60,25 @@ function AddNodeMenu() {
     <span className="add-node-menu">
       <Button
         data-testid="add-node-button"
-        tip="Insert a node right before output (rewire freely afterwards)"
+        tip={t.addNodeTip}
         onClick={() => setOpen(!open)}
       >
-        Add node
+        {t.addNode}
         <CaretIcon />
       </Button>
       {/* LUT import node (docs/brief-bank/lut-import-node.md): the "+ LUT…"
           one-click picker — opens the native .cube dialog and, on a real
           pick, creates the node ALREADY pointed at the chosen file, spliced
           into the active output's chain (see appStore.ts's
-          addLutNodeFromDialog). Japanese label per this feature's UI
-          convention; sits next to "Add node ▾" (the generic dropdown ALSO
-          offers a bare 'lut' entry — kinds above — for the "add empty, wire
-          the file later via the Inspector" path). */}
+          addLutNodeFromDialog). Sits next to "Add node ▾" (the generic
+          dropdown ALSO offers a bare 'lut' entry — kinds above — for the
+          "add empty, wire the file later via the Inspector" path). */}
       <Button
         data-testid="add-lut-button"
-        tip="LUT を選んでノードを追加（アクティブな出力に接続）"
+        tip={t.addLutTip}
         onClick={() => void addLutNodeFromDialog()}
       >
-        + LUT…
+        {t.addLut}
       </Button>
       {open && (
         <>
@@ -97,13 +98,13 @@ function AddNodeMenu() {
             ))}
             <Button
               data-testid="add-node-duplicate-output"
-              tip="Clone the active output's own chain into a new, independently-editable output (virtual copy)"
+              tip={t.duplicateOutputTip}
               onClick={() => {
                 duplicateOutput();
                 setOpen(false);
               }}
             >
-              Duplicate output
+              {t.duplicateOutput}
             </Button>
           </div>
         </>
@@ -126,6 +127,7 @@ function AddNodeMenu() {
  * further behind instead of permanently widening the row.
  */
 function OpenMenu() {
+  const t = useText('toolbar');
   const imageStatus = useAppStore((s) => s.imageStatus);
   const openImageViaDialog = useAppStore((s) => s.openImageViaDialog);
   const openFolder = useAppStore((s) => s.openFolder);
@@ -150,13 +152,13 @@ function OpenMenu() {
   return (
     <span className="open-menu">
       <Button onClick={() => void openImageViaDialog()} disabled={busy} data-testid="open-button">
-        Open…
+        {t.open}
       </Button>
       <IconButton
         onClick={() => setOpen(!open)}
         disabled={busy}
         data-testid="open-menu-toggle"
-        label="More open options"
+        label={t.moreOpen}
       >
         <CaretIcon />
       </IconButton>
@@ -166,7 +168,7 @@ function OpenMenu() {
           <div ref={keepInWindow} className="add-node-menu-list" data-testid="open-menu">
             <Button
               data-testid="open-folder-button"
-              tip="Open a folder — thumbnail strip, click to switch images (no database, nothing persisted)"
+              tip={t.openFolderTip}
               onClick={() => {
                 setOpen(false);
                 void (async () => {
@@ -175,11 +177,11 @@ function OpenMenu() {
                 })();
               }}
             >
-              Open folder…
+              {t.openFolder}
             </Button>
             <Button
               data-testid="import-sidecars-folder-button"
-              tip="Copy every adjacent *.silverbox.json in a folder into this project's looks/ (originals left untouched)"
+              tip={t.importSidecarsTip}
               onClick={() => {
                 setOpen(false);
                 void (async () => {
@@ -188,16 +190,12 @@ function OpenMenu() {
                 })();
               }}
             >
-              Import sidecars from folder…
+              {t.importSidecars}
             </Button>
             <Button
               data-testid="save-as-project-button"
               disabled={!isQuickProject}
-              tip={
-                isQuickProject
-                  ? "Move the Quick project's current photos + looks into a new project folder"
-                  : 'Only the Quick project can be saved as a new project'
-              }
+              tip={isQuickProject ? t.saveAsProjectTip : t.saveAsProjectDisabledTip}
               onClick={() => {
                 setOpen(false);
                 void (async () => {
@@ -206,17 +204,17 @@ function OpenMenu() {
                 })();
               }}
             >
-              Save as project…
+              {t.saveAsProject}
             </Button>
             <Button
               data-testid="new-project-button"
-              tip="Close the current project/photo and start a fresh quick-project session"
+              tip={t.newProjectTip}
               onClick={() => {
                 setOpen(false);
                 void newProject();
               }}
             >
-              New project
+              {t.newProject}
             </Button>
           </div>
         </>
@@ -234,6 +232,7 @@ function OpenMenu() {
  * Mode B against THAT output.
  */
 function CompareStrip() {
+  const t = useText('toolbar');
   const compareMode = useAppStore((s) => s.compareMode);
   const graph = useAppStore((s) => s.graph);
   const activeOutputId = useAppStore((s) => s.activeOutputId);
@@ -244,11 +243,11 @@ function CompareStrip() {
   if (!compareMode) return null;
   const layoutSwitch = (
     <Segmented
-      aria-label="Compare layout"
+      aria-label={t.compareLayout}
       data-testid="compare-layout"
       items={[
-        { id: 'split', label: 'Split' },
-        { id: 'wipe', label: 'Wipe' },
+        { id: 'split', label: t.compareSplit },
+        { id: 'wipe', label: t.compareWipe },
       ]}
       value={layout}
       onChange={(id) => setLayout(id === 'wipe' ? 'wipe' : 'split')}
@@ -262,14 +261,14 @@ function CompareStrip() {
   return (
     <>
       {layoutSwitch}
-      <label className="toolbar-output-select" title="Compare the active output against Before or a second output">
-        Compare vs
+      <label className="toolbar-output-select" title={t.compareVsTip}>
+        {t.compareVs}
         <Select
           data-testid="compare-output-selector"
           value={current}
           onChange={(ev) => setCompareOutputId(ev.target.value || null)}
         >
-          <option value="">Before</option>
+          <option value="">{t.before}</option>
           {candidates.map((n) => (
             <option key={n.id} value={n.id}>
               {outputName(n)}
@@ -297,6 +296,7 @@ function useRatingDisabled(): boolean {
  * before the stars themselves, since it acts on all of them at once).
  */
 function ClearRatingButton() {
+  const t = useText('toolbar');
   const setRating = useAppStore((s) => s.setRating);
   const disabled = useRatingDisabled();
   return (
@@ -304,7 +304,7 @@ function ClearRatingButton() {
       className="toolbar-star-clear"
       disabled={disabled}
       data-testid="toolbar-star-clear"
-      label="Clear rating (0)"
+      label={t.clearRating}
       onClick={() => setRating(0)}
     >
       <StarClearIcon />
@@ -325,10 +325,11 @@ function ClearRatingButton() {
  * renders FIRST, left of the 5 stars.
  */
 function RatingStars({ rating }: { rating: number }) {
+  const t = useText('toolbar');
   const setRating = useAppStore((s) => s.setRating);
   const disabled = useRatingDisabled();
   return (
-    <span className="toolbar-rating" data-testid="toolbar-rating" data-rating={rating} title={`Rating: ${rating}/5 (click a star, or keys 1-5, 0 clears)`}>
+    <span className="toolbar-rating" data-testid="toolbar-rating" data-rating={rating} title={t.ratingTip(rating)}>
       <ClearRatingButton />
       {Array.from({ length: 5 }, (_, i) => {
         const n = i + 1;
@@ -338,7 +339,7 @@ function RatingStars({ rating }: { rating: number }) {
             className={i < rating ? 'star--filled' : 'star--empty'}
             data-testid={`toolbar-star-${n}`}
             disabled={disabled}
-            label={`Rate ${n}/5${n === rating ? ' (click again to clear)' : ''}`}
+            label={n === rating ? t.rateAgain(n) : t.rate(n)}
             onClick={() => setRating(n === rating ? 0 : n)}
           >
             <StarIcon />
@@ -364,6 +365,7 @@ function RatingStars({ rating }: { rating: number }) {
  * (`currentLookPath` is null before anything has ever been opened).
  */
 function FlagButton({ flag }: { flag: PhotoFlag | null }) {
+  const t = useText('toolbar');
   const currentLookPath = useAppStore((s) => s.currentLookPath);
   const setFlag = useAppStore((s) => s.setFlag);
   const disabled = useRatingDisabled();
@@ -372,14 +374,13 @@ function FlagButton({ flag }: { flag: PhotoFlag | null }) {
     const next: PhotoFlag | null = flag === null ? 'pick' : flag === 'pick' ? 'reject' : null;
     void setFlag(currentLookPath, next);
   };
-  const label = flag === 'pick' ? 'Picked' : flag === 'reject' ? 'Rejected' : 'Unflagged';
   return (
     <IconButton
       className={`flag-glyph--${flag ?? 'none'}`}
       data-testid="toolbar-flag"
       disabled={disabled}
       data-flag={flag ?? 'none'}
-      label={`${label} — click to cycle (keys: p=pick, x=reject, u=unflag)`}
+      label={flag === 'pick' ? t.picked : flag === 'reject' ? t.rejected : t.unflagged}
       onClick={cycle}
     >
       {flag === 'reject' ? <CrossIcon /> : <FlagIcon filled={flag === 'pick'} />}
@@ -389,6 +390,7 @@ function FlagButton({ flag }: { flag: PhotoFlag | null }) {
 
 /** Output selector (spec §6): appears only when the doc has more than one output node. */
 function OutputSelector() {
+  const t = useText('toolbar');
   const graph = useAppStore((s) => s.graph);
   const activeOutputId = useAppStore((s) => s.activeOutputId);
   const setActiveOutputId = useAppStore((s) => s.setActiveOutputId);
@@ -396,8 +398,8 @@ function OutputSelector() {
   if (outputs.length <= 1) return null;
   const current = activeOutputId && outputs.some((n) => n.id === activeOutputId) ? activeOutputId : outputs[0]!.id;
   return (
-    <label className="toolbar-output-select" title="Which output the preview renders and export uses">
-      Output
+    <label className="toolbar-output-select" title={t.outputTip}>
+      {t.output}
       <Select
         data-testid="output-selector"
         value={current}
@@ -414,6 +416,7 @@ function OutputSelector() {
 }
 
 export function Toolbar() {
+  const t = useText('toolbar');
   const imageStatus = useAppStore((s) => s.imageStatus);
   const image = useAppStore((s) => s.image);
   const fileName = useAppStore((s) => s.fileName);
@@ -476,15 +479,11 @@ export function Toolbar() {
         onClick={() => void saveGraph()}
         disabled={imageStatus !== 'ready' || sidecarUnreadable}
         data-testid="save-button"
-        tip={
-          sidecarUnreadable
-            ? 'Saving is disabled — the sidecar on disk could not be read by this build'
-            : 'Save the graph to the sidecar (⌘S)'
-        }
+        tip={sidecarUnreadable ? t.saveDisabledTip : t.saveTip}
       >
-        Save
+        {t.save}
         {graphDirty && (
-          <span className="toolbar-dirty" data-testid="dirty-indicator" title="unsaved graph changes" />
+          <span className="toolbar-dirty" data-testid="dirty-indicator" title={t.unsaved} />
         )}
       </Button>
       <IconButton
@@ -496,7 +495,7 @@ export function Toolbar() {
           // native Edit-menu on this app (see src/main/index.ts — the default
           // Electron menu is used, no custom Menu.setApplicationMenu) to hang
           // "Undo <label>" off of, so the tooltip is the surface instead.
-          undoStack.undo.length > 0 ? `Undo ${undoStack.undo[undoStack.undo.length - 1]!.label} (⌘Z)` : 'Undo (⌘Z)'
+          undoStack.undo.length > 0 ? t.undoLabel(undoStack.undo[undoStack.undo.length - 1]!.label) : t.undo
         }
       >
         <UndoIcon />
@@ -505,7 +504,7 @@ export function Toolbar() {
         onClick={() => void redo()}
         disabled={undoStack.redo.length === 0}
         data-testid="redo-button"
-        label={undoStack.redo.length > 0 ? `Redo ${undoStack.redo[0]!.label} (⌘⇧Z)` : 'Redo (⌘⇧Z)'}
+        label={undoStack.redo.length > 0 ? t.redoLabel(undoStack.redo[0]!.label) : t.redo}
       >
         <RedoIcon />
       </IconButton>
@@ -518,44 +517,44 @@ export function Toolbar() {
         onClick={resetAllEdits}
         disabled={imageStatus !== 'ready'}
         data-testid="toolbar-reset-all"
-        tip="Reset all edits — back to a fresh open of this photo (one undo entry, ⇧⌘R)"
+        tip={t.resetTip}
       >
-        Reset
+        {t.reset}
       </Button>
       <Button
         onClick={autoTone}
         disabled={imageStatus !== 'ready'}
         data-testid="toolbar-auto-tone"
-        tip="自動トーン — set the basic-tone sliders from this photo's own histogram (one undo entry; keep refining by hand afterward)"
+        tip={t.autoToneTip}
       >
-        自動トーン
+        {t.autoTone}
       </Button>
       <Button
         onClick={toggleCropMode}
         disabled={imageStatus !== 'ready'}
         data-testid="crop-toggle"
         aria-pressed={cropMode}
-        tip="Crop & straighten (C)"
+        tip={t.cropTip}
       >
-        Crop
+        {t.crop}
       </Button>
       <Button
         onClick={() => setSpotMode(!spotMode)}
         disabled={imageStatus !== 'ready'}
         data-testid="spots-toggle"
         aria-pressed={spotMode}
-        tip="Spot removal: drag from a blemish to a clean source area; Escape exits"
+        tip={t.spotsTip}
       >
-        Spots
+        {t.spots}
       </Button>
       <Button
         onClick={() => setCompareMode(!compareMode)}
         disabled={imageStatus !== 'ready'}
         data-testid="compare-toggle"
         aria-pressed={compareMode}
-        tip="Compare view: current vs before, or a second output (Y); Escape exits"
+        tip={t.compareTip}
       >
-        Compare
+        {t.compare}
       </Button>
       <CompareStrip />
       <AddNodeMenu />
@@ -565,18 +564,18 @@ export function Toolbar() {
           disabled={imageStatus !== 'ready'}
           data-testid="add-local-adjustment-radial"
           aria-pressed={maskDrawMode === 'radial'}
-          tip="Draw a radial local adjustment: drag on the canvas to set center + radius (click alone = default radius); Escape cancels"
+          tip={t.addRadialTip}
         >
-          + Radial
+          {t.addRadial}
         </Button>
         <Button
           onClick={() => setMaskDrawMode(maskDrawMode === 'linear' ? null : 'linear')}
           disabled={imageStatus !== 'ready'}
           data-testid="add-local-adjustment-linear"
           aria-pressed={maskDrawMode === 'linear'}
-          tip="Draw a linear (graduated) local adjustment: drag on the canvas to set the gradient axis; Escape cancels"
+          tip={t.addLinearTip}
         >
-          + Linear
+          {t.addLinear}
         </Button>
       </span>
       <PresetsMenu />
@@ -590,17 +589,17 @@ export function Toolbar() {
         disabled={!selectedIsMask && !maskOverlay}
         data-testid="mask-overlay-toggle"
         aria-pressed={maskOverlay}
-        tip="Show the selected mask as a red overlay (O) — enabled while a mask node is selected, or to turn an active overlay off"
+        tip={t.maskOverlayTip}
       >
-        Mask overlay
+        {t.maskOverlay}
       </Button>
       <Button
         onClick={() => removeNodesAndEdges([...selection.nodeIds], [...selection.edgeIds])}
         disabled={!deletable}
         data-testid="delete-node-button"
-        tip="Delete what is selected in the node editor (⌫)"
+        tip={t.deleteNodeTip}
       >
-        Delete node
+        {t.deleteNode}
       </Button>
       <OutputSelector />
       <span className="toolbar-group">
@@ -608,17 +607,17 @@ export function Toolbar() {
           onClick={() => setExportDialogOpen(true)}
           disabled={imageStatus !== 'ready'}
           data-testid="export-button"
-          tip={exportCount > 1 ? `Export the ${exportCount} selected photos (⌘E)` : 'Choose quality/output(s) and export (⌘E)'}
+          tip={exportCount > 1 ? t.exportManyTip(exportCount) : t.exportTip}
         >
-          Export…
+          {t.export}
         </Button>
       </span>
       <Button
         onClick={() => setSettingsDialogOpen(true)}
         data-testid="settings-button"
-        tip="App settings (autosave, baseline exposure, preview size)"
+        tip={t.settingsTip}
       >
-        Settings…
+        {t.settings}
       </Button>
       <div className="toolbar-info">
         {sidecarHotReloadNotice && (
@@ -641,10 +640,10 @@ export function Toolbar() {
                     right now — 'reloaded' already applied, 'malformed' can't
                     be parsed to diff against). */}
                 <Button onClick={() => void showSidecarDiff()} data-testid="hotreload-diff-button">
-                  Show diff
+                  {t.showDiff}
                 </Button>
                 <Button onClick={() => void reloadSidecarNow()} data-testid="hotreload-reload-button">
-                  Reload
+                  {t.reload}
                 </Button>
               </>
             )}
@@ -662,7 +661,7 @@ export function Toolbar() {
             </span>
             {sharedLookHotReloadNotice.kind === 'pending' && (
               <Button onClick={() => void reflectPendingSharedLook()} data-testid="sharedlook-reflect-button">
-                反映
+                {t.reflect}
               </Button>
             )}
           </span>
@@ -679,16 +678,16 @@ export function Toolbar() {
           // other notice in this group — via the shared `dismissNotice`
           // action, not a one-off local clear.
           <span className="toolbar-hotreload-notice">
-            <span className="toolbar-warn" data-testid="legacy-sidecar-notice" title="An old adjacent sidecar exists for this photo but is not the active project's look">
-              legacy sidecar found — not applied
+            <span className="toolbar-warn" data-testid="legacy-sidecar-notice" title={t.legacySidecarTip}>
+              {t.legacySidecar}
             </span>
             <Button onClick={() => void importLegacySidecar()} data-testid="import-legacy-sidecar-button">
-              Import sidecar
+              {t.importSidecar}
             </Button>
             <IconButton
               onClick={() => dismissNotice('legacySidecarImportNotice')}
               data-testid="legacy-sidecar-notice-dismiss"
-              label="Dismiss"
+              label={t.dismiss}
             >
               <CrossIcon />
             </IconButton>
@@ -708,12 +707,12 @@ export function Toolbar() {
               onClick={() => void relinkPhoto(relinkMismatchNotice.playlistIndex, relinkMismatchNotice.newPath, true)}
               data-testid="relink-anyway-button"
             >
-              Relink anyway
+              {t.relinkAnyway}
             </Button>
             <IconButton
               onClick={() => dismissNotice('relinkMismatchNotice')}
               data-testid="relink-mismatch-notice-dismiss"
-              label="Dismiss"
+              label={t.dismiss}
             >
               <CrossIcon />
             </IconButton>
@@ -734,7 +733,7 @@ export function Toolbar() {
             <IconButton
               onClick={() => dismissNotice('projectNotice')}
               data-testid="project-notice-dismiss"
-              label="Dismiss"
+              label={t.dismiss}
             >
               <CrossIcon />
             </IconButton>
@@ -763,9 +762,9 @@ export function Toolbar() {
           <span
             className="toolbar-warn"
             data-testid="sidecar-guard-notice"
-            title="This image's sidecar file could not be parsed by this build; saving is disabled so it is never overwritten."
+            title={t.sidecarUnreadableTip}
           >
-            Sidecar could not be read — saving is disabled to protect it
+            {t.sidecarUnreadable}
           </span>
         )}
         {image && fileName ? (
@@ -776,9 +775,7 @@ export function Toolbar() {
             <span>
               {image.fullWidth}×{image.fullHeight}
             </span>
-            <span className="toolbar-dim">
-              preview {image.width}×{image.height}
-            </span>
+            <span className="toolbar-dim">{t.preview(image.width, image.height)}</span>
             {cap && (
               <span>
                 {cap.cameraMake} {cap.cameraModel}
@@ -790,11 +787,11 @@ export function Toolbar() {
               </span>
             )}
             {cap && cap.isoSpeed > 0 && <span>ISO {cap.isoSpeed}</span>}
-            <span className="toolbar-dim">{(image.decodeMs / 1000).toFixed(1)}s</span>
+            <span className="toolbar-dim">{t.decodeSeconds((image.decodeMs / 1000).toFixed(1))}</span>
           </>
         ) : (
           <span data-testid="ipc-status">
-            {ping ? `no image — electron ${ping.versions.electron}` : 'connecting…'}
+            {ping ? t.noImage(ping.versions.electron) : t.connecting}
           </span>
         )}
       </div>

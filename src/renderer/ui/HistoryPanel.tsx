@@ -6,18 +6,20 @@
  * entries alone could not reach. Session only, never saved.
  */
 import { useEffect, useRef } from 'react';
+import { useText, type Texts } from '../i18n';
 import { useAppStore } from '../store/appStore';
 import type { UndoEntry } from '../store/undoStack';
 import { Button, Section } from './kit';
 
 /** What an entry changed, when that is not the open photo. */
-function subject(entry: UndoEntry, openPath: string | null): string {
-  if ('targets' in entry) return `${entry.targets.length} photos`;
-  if (entry.kind === 'remove-photos') return `${entry.removed.length} photos`;
+function subject(entry: UndoEntry, openPath: string | null, t: Texts<'inspector'>): string {
+  if ('targets' in entry) return t.historyPhotos(entry.targets.length);
+  if (entry.kind === 'remove-photos') return t.historyPhotos(entry.removed.length);
   return entry.target === openPath ? '' : (entry.target.split('/').pop() ?? entry.target);
 }
 
 function HistoryRows() {
+  const t = useText('inspector');
   const { undo, redo } = useAppStore((s) => s.undoStack);
   const jumping = useAppStore((s) => s.historyJumping);
   const imagePath = useAppStore((s) => s.imagePath);
@@ -38,7 +40,7 @@ function HistoryRows() {
   }, [currentSeq]);
 
   const row = (entry: UndoEntry, state: 'applied' | 'current' | 'undone') => {
-    const about = subject(entry, imagePath);
+    const about = subject(entry, imagePath, t);
     return (
       <Button
         key={entry.seq}
@@ -47,7 +49,7 @@ function HistoryRows() {
         data-testid="history-item"
         data-state={state}
         aria-current={state === 'current' ? 'step' : undefined}
-        tip={about ? `${entry.label} (${about})` : entry.label}
+        tip={about ? t.historyRowTip(entry.label, about) : entry.label}
         disabled={jumping}
         onClick={() => void jumpToHistory(entry.seq)}
       >
@@ -66,19 +68,20 @@ function HistoryRows() {
         className="history-row"
         data-testid="history-start"
         aria-current={currentSeq === null ? 'step' : undefined}
-        tip="Before the oldest entry"
+        tip={t.historyStartTip}
         disabled={jumping}
         onClick={() => void jumpToHistory(null)}
       >
-        <span className="history-label">Start</span>
+        <span className="history-label">{t.historyStart}</span>
       </Button>
     </div>
   );
 }
 
 export function HistoryPanel() {
+  const t = useText('inspector');
   return (
-    <Section title="History" defaultOpen={false}>
+    <Section title={t.history} defaultOpen={false}>
       <HistoryRows />
     </Section>
   );

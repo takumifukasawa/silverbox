@@ -51,6 +51,7 @@ import {
   type UndoEntry,
   type UndoStackState,
 } from './undoStack';
+import { reasonText, errorText } from './reasonText';
 import { loadImage } from '../engine/decoder/imageLoader';
 import { isRawFileName } from '../engine/decoder/librawDecoder';
 import { extractSonyEmbeddedPreview } from '../engine/lens/sonyLensProfile';
@@ -166,6 +167,8 @@ import {
 } from '../engine/graph/presetFamilies';
 import { diffLook } from '../engine/look/diffLook';
 import { computeLookConsensus, formatConsensusReport } from '../engine/look/consensus';
+import { setLanguageSetting, text as uiText } from '../i18n'; // `text` is what the actions below call a file's content
+import { notices } from '../i18n/notices';
 import { aggregateSignature } from '../engine/look/signature';
 import { PLACEHOLDER_BASELINE_SIGNATURE, formatToneSolveReport, solveToneCurve } from '../engine/look/solve';
 import {
@@ -215,7 +218,7 @@ interface ActiveProject {
   unknown: Record<string, unknown> | null;
 }
 
-/** What a snapshot action did; `reason` is ready to show to the user. */
+/** What a snapshot action did; `reason` is ready to show to the user, in the language shown now. */
 export type SnapshotActionResult = { ok: true } | { ok: false; reason: string };
 
 interface AppState {
@@ -2073,7 +2076,7 @@ export function notePreviewRendererFailed(message: string | null): void {
 }
 
 function rendererFailedError(message: string): Error {
-  return new Error(`the renderer failed (${message}) — nothing was written for it`);
+  return new Error(uiText('notices').rendererFailed(reasonText(message)));
 }
 
 /**
@@ -2107,7 +2110,7 @@ async function previewImageDelivered(image: PreparedImage): Promise<boolean> {
     if (previewRendererFailure !== null) throw rendererFailedError(previewRendererFailure);
     if (previewImagePosted === image) return true;
     if (previewImageFailure?.image === image) {
-      throw new Error(`the preview could not take this photo (${previewImageFailure.message}) — nothing was written for it`);
+      throw new Error(uiText('notices').previewRefused(reasonText(previewImageFailure.message)));
     }
     if (useAppStore.getState().image !== image) return false;
     await new Promise<void>((wake) => previewImageWaiters.push(wake));
@@ -2339,17 +2342,25 @@ function savedDocIsCurrent(state: AppState, saved: GraphSaveSnapshot): boolean {
  * `cannot-save` precondition (docs/spec/features-next.md A3). null = it can save.
  */
 function batchSaveBlockedReason(state: AppState): string | null {
-  if (!documentPhoto(state)) return 'no photo is open';
-  if (state.sidecarUnreadable) return "this photo's look file could not be read, so saving would overwrite it — resolve the look file first";
-  if (!state.currentLookPath) return 'this photo has no look file to save to';
+  if (!documentPhoto(state)) return uiText('notices').saveNoPhoto;
+  if (state.sidecarUnreadable) return uiText('notices').saveUnreadable;
+  if (!state.currentLookPath) return uiText('notices').saveNoLookFile;
   return null;
 }
 
-/** Start of the notice an open sets when a look file exists but could not be read or parsed (the open then uses the default look). */
-const SIDECAR_IGNORED_NOTICE = 'sidecar ignored:';
+/**
+ * Whether `notice` is the one an open sets when a look file exists but could not be read or parsed
+ * (the open then uses the default look). In either language: it stays in the one it was made in.
+ */
+export function lookWasIgnored(notice: string | null): boolean {
+  return notice !== null && [notices.en, notices.ja].some((t) => notice.startsWith(t.sidecarIgnored('')));
+}
 
-/** A9: what a photo whose external node was skipped reports (it still exports, as a success with a warning). */
-const BATCH_EXTERNAL_WARNING = 'external node(s) skipped — external commands never run in a batch export';
+/** The undo label of a flag change. */
+function flagUndoLabel(next: PhotoFlag | null): string {
+  const { pick, reject, unflag } = uiText('notices').undo;
+  return next === 'pick' ? pick : next === 'reject' ? reject : unflag;
+}
 
 /**
  * Write step — serializes `snapshot` and writes it to disk. Reads nothing
@@ -2728,7 +2739,7 @@ function pushHistory(
   const target = documentPhoto(s)?.imagePath;
   if (!target) return { undoStack: s.undoStack };
   const kind = opts?.kind ?? 'photo-edit';
-  const label = opts?.label ?? 'Edit';
+  const label = opts?.label ?? uiText('notices').undo.edit;
   const top = peekUndo(s.undoStack);
   const coalesce = key !== null && top?.kind === kind && top.target === target && top.coalesceKey === key;
   if (coalesce) return { undoStack: { ...s.undoStack, redo: [] } };
@@ -3033,7 +3044,7 @@ function buildLocalAdjustmentPatch(s: AppState, shape?: MaskShape): Partial<AppS
   addEdge(blendId, activeOutput.id);
 
   return {
-    ...pushHistory(s, null, { label: 'Add local adjustment' }),
+    ...pushHistory(s, null, { label: uiText('notices').undo.addLocalAdjustment }),
     graph: scratch,
     graphDirty: true,
     selectedNodeId: maskId,
@@ -3577,7 +3588,7 @@ function mergeLookWithCurrentGeometry(currentGraph: GraphDoc, look: GraphDoc): G
 function applyLook(
   s: AppState,
   look: GraphDoc,
-  opts: { kind?: GraphEntryKind; label: string } = { label: 'Paste develop settings' }
+  opts: { kind?: GraphEntryKind; label: string } = { label: uiText('notices').undo.pasteSettings }
 ): Partial<AppState> & { graph: GraphDoc } {
   const outputs = s.graph.nodes.filter((n) => n.kind === 'output');
   const graph =
@@ -3604,7 +3615,7 @@ function applyLook(
  * a generic photo-edit).
  */
 function applyParsedPreset(s: AppState, parsed: ParsedPreset): Partial<AppState> & { graph: GraphDoc } {
-  const opts: { kind: GraphEntryKind; label: string } = { kind: 'preset-apply', label: 'Apply preset' };
+  const opts: { kind: GraphEntryKind; label: string } = { kind: 'preset-apply', label: uiText('notices').undo.applyPreset };
   if (!parsed.includes) return applyLook(s, parsed.look, opts);
   const families = new Set(parsed.includes.filter(isKnownFamilyId));
   const scope = chainScope(s.graph, s.activeOutputId);
@@ -3644,32 +3655,32 @@ async function readAndParseSidecar(
 ): Promise<{ ok: true; text: string; parsed: SidecarDoc } | { ok: false; notice: string }> {
   const unreadable = (detail: string): { ok: false; notice: string } => ({
     ok: false,
-    notice: `sidecar on disk is unreadable — keeping the in-app state (${detail})`,
+    notice: uiText('notices').sidecarUnreadable(detail),
   });
   let text: string | null;
   try {
     text = await window.silverbox.readSidecar(sidecarPath);
   } catch (err) {
-    return unreadable(err instanceof Error ? err.message : String(err));
+    return unreadable(errorText(err));
   }
   if (text === null) {
     // Deleted externally (`rm`, or a `git checkout` of a commit predating
     // the sidecar) — same "keep the good in-app copy" policy as malformed
     // content: there is nothing valid on disk to load.
-    return { ok: false, notice: 'sidecar removed from disk — keeping the in-app state' };
+    return { ok: false, notice: uiText('notices').sidecarRemoved };
   }
   try {
     const parsed = parseGraphDoc(text, { width: image.width, height: image.height });
     return { ok: true, text, parsed };
   } catch (err) {
-    return unreadable(err instanceof Error ? err.message : String(err));
+    return unreadable(errorText(err));
   }
 }
 
 function applyExternalGraph(s: AppState, parsed: SidecarDoc, rawText: string): Partial<AppState> & { graph: GraphDoc } {
   const graph = parsed.graph;
   return {
-    ...pushHistory(s, null, { label: 'Reload from disk' }),
+    ...pushHistory(s, null, { label: uiText('notices').undo.reloadFromDisk }),
     graph,
     graphDirty: false,
     selectedNodeId: graph.nodes.some((n) => n.id === s.selectedNodeId) ? s.selectedNodeId : null,
@@ -3755,7 +3766,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
     try {
       error = await validateWgsl(wgsl, userLineOffset);
     } catch (err) {
-      error = err instanceof Error ? err.message : String(err);
+      error = errorText(err);
     }
     if (validationSeq.get(nodeId) !== seq || shaderEpoch !== epoch) return;
     const now = getShader(get().graph, nodeId);
@@ -3767,7 +3778,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
       mirrorShaderArtifactSet(nodeId, artifact);
       if (now.code.src !== src || now.code.lastValidSrc !== src) {
         set((s) => ({
-          ...(opts.history ? pushHistory(s, null, { label: 'Edit shader source' }) : {}),
+          ...(opts.history ? pushHistory(s, null, { label: uiText('notices').undo.editShaderSource }) : {}),
           graph: withShader(s.graph, nodeId, (p) => ({ ...p, code: { src, lastValidSrc: src } })),
           graphDirty: true,
         }));
@@ -3802,7 +3813,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
         try {
           error = await validateWgsl(wgsl, userLineOffset);
         } catch (err) {
-          error = err instanceof Error ? err.message : String(err);
+          error = errorText(err);
         }
         if (validationSeq.get(nodeId) !== seq || shaderEpoch !== epoch) return;
         if (!getShader(get().graph, nodeId)) return;
@@ -3841,7 +3852,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
    */
   const prepareReferencedFiles = async (assertCurrent: () => void): Promise<string[]> => {
     const { image, imagePath, renderer } = get();
-    if (!image || !imagePath || !renderer) throw new Error('no image open');
+    if (!image || !imagePath || !renderer) throw new Error(uiText('notices').noImageOpen);
     if (!(await previewImageDelivered(image))) assertCurrent();
     assertCurrent();
     const doc = get().graph;
@@ -3856,12 +3867,12 @@ export const useAppStore = create<AppState>((rawSet, get) => {
     ]);
     assertCurrent();
     const warnings = [
-      ...badLuts.map((p) => `LUT file could not be loaded (${p}) — exported without it`),
-      ...badImages.map((p) => `image node file could not be loaded (${p}) — exported without it`),
+      ...badLuts.map((p) => uiText('notices').lutNotLoaded(p)),
+      ...badImages.map((p) => uiText('notices').imageNodeNotLoaded(p)),
     ];
     for (const node of get().graph.nodes) {
       if (node.kind === CUSTOM_KIND && !getCustomShaderArtifact(node.id)) {
-        warnings.push(`custom shader "${node.id}" did not compile — exported without it`);
+        warnings.push(uiText('notices').shaderNotCompiled(node.id));
       }
     }
     return warnings;
@@ -4031,11 +4042,11 @@ export const useAppStore = create<AppState>((rawSet, get) => {
           data: captured.data.buffer as ArrayBuffer,
         });
         if (!result.ok) {
-          const msg = result.needsConsent
-            ? `denoise node bypassed — model not downloaded (grant consent in the Inspector, then export again)`
-            : `denoise node failed during export, passing through: ${result.reason}`;
-          console.warn(`${msg} (node ${nodeId})`);
-          warnings.push(msg);
+          // the console keeps the English whatever the language is
+          const { needsConsent, reason } = result;
+          console.warn(`${needsConsent ? notices.en.denoiseNoModel : notices.en.denoiseFailed(reason)} (node ${nodeId})`);
+          const t = uiText('notices');
+          warnings.push(needsConsent ? t.denoiseNoModel : t.denoiseFailed(reasonText(reason)));
           working = bypass(working);
           continue;
         }
@@ -4067,7 +4078,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
         };
       } catch (err) {
         console.warn(`denoise node ${nodeId} failed during export, passing through:`, err);
-        warnings.push(`denoise node failed during export, passing through: ${err instanceof Error ? err.message : String(err)}`);
+        warnings.push(uiText('notices').denoiseFailed(errorText(err)));
         working = bypass(working);
       }
     }
@@ -4107,7 +4118,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
     const { imagePath, fileName, renderer } = get();
     const graph = doc ?? get().graph;
     const hashDoc = lookDoc ?? graph;
-    if (!imagePath || !fileName || !renderer) throw new Error('no image open');
+    if (!imagePath || !fileName || !renderer) throw new Error(uiText('notices').noImageOpen);
     // Resolve which output node this export actually targets — same
     // "matching id, else the doc's first output" rule buildPlan itself
     // applies (CompileContext.outputId's doc comment) — so the settings
@@ -4201,7 +4212,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
     // Main's own notes (reproduction info it could not embed) join the
     // render's warnings — the same path the CLI and the batch report.
     const { warnings: encodeWarnings, ...written } = encodeResult;
-    if (encodeWarnings && encodeWarnings.length > 0) warnings = [...(warnings ?? []), ...encodeWarnings];
+    if (encodeWarnings && encodeWarnings.length > 0) warnings = [...(warnings ?? []), ...encodeWarnings.map(reasonText)];
     return { ...written, ...(warnings ? { warnings } : {}) };
   };
 
@@ -4213,7 +4224,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
    * or the photo has none yet.
    */
   const unreadableLookReason = (s: AppState): string | null =>
-    s.sidecarUnreadable || s.sidecarNotice?.startsWith(SIDECAR_IGNORED_NOTICE) ? (s.sidecarNotice ?? 'unreadable') : null;
+    s.sidecarUnreadable || lookWasIgnored(s.sidecarNotice) ? (s.sidecarNotice ?? uiText('notices').unreadable) : null;
 
   /**
    * Warnings for what the profile refreshes and the link check at open could
@@ -4225,13 +4236,13 @@ export const useAppStore = create<AppState>((rawSet, get) => {
     const warnings: string[] = [];
     const profile = s.graph.nodes.find((n) => n.kind === DEVELOP_KIND && n.develop)?.develop?.profile;
     if (s.dcpProfileStatus === 'error') {
-      warnings.push(`DCP profile could not be loaded (${s.dcpProfileError ?? 'unknown error'}) — exported without it`);
+      warnings.push(uiText('notices').dcpNotLoaded(s.dcpProfileError ?? uiText('notices').unknownError));
     }
     if (profile && profileSource(profile) === 'acrlook' && s.acrLookStatus === 'error') {
-      warnings.push(`Adobe Color profile could not be loaded (${s.acrLookError ?? 'unknown error'}) — exported without it`);
+      warnings.push(uiText('notices').adobeColorNotLoaded(s.acrLookError ?? uiText('notices').unknownError));
     }
     if (missingSharedLook !== null) {
-      warnings.push(`shared look "${missingSharedLook}" is missing — exported with the values saved in this photo's look`);
+      warnings.push(uiText('notices').exportedWithoutSharedLook(missingSharedLook));
     }
     return warnings;
   };
@@ -4257,13 +4268,13 @@ export const useAppStore = create<AppState>((rawSet, get) => {
     try {
       await get().openImageByPath(path, { keepFolderContext: true, batchToken: token });
       const opened = get();
-      if (opened.imagePath !== path) throw new Error('a different photo was opened');
-      if (opened.imageStatus !== 'ready') throw new Error(opened.imageError ?? `failed to open ${path}`);
+      if (opened.imagePath !== path) throw new Error(uiText('notices').otherPhotoOpened);
+      if (opened.imageStatus !== 'ready') throw new Error(opened.imageError ?? uiText('notices').openFailed(path));
       // A2 covers photos WITHOUT a look; a look that exists but cannot be
       // read is not replaced by the default look — nothing is written.
       const unreadable = unreadableLookReason(opened);
       if (unreadable !== null) {
-        throw new Error(`its look file could not be read, so it was not exported with the default look instead (${unreadable})`);
+        throw new Error(uiText('notices').lookUnreadable(unreadable));
       }
       const missingSharedLook = opened.sharedLookHotReloadNotice?.kind === 'missing' ? opened.sharedLookHotReloadNotice.slug : null;
       // Spec H2: the look as opened — before the profile refreshes below can
@@ -4276,7 +4287,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
       const assertCurrent = (): void => {
         const s = get();
         if (OpenSession.currentEpoch() !== epoch || s.imagePath !== path || s.imageStatus !== 'ready') {
-          throw new Error('the open photo changed during its export — nothing was written for it');
+          throw new Error(uiText('notices').photoChanged);
         }
       };
       await get().refreshDcpProfile();
@@ -4297,7 +4308,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
           target.id,
           opts.overrides,
           false,
-          { assertCurrent, externalWarning: BATCH_EXTERNAL_WARNING },
+          { assertCurrent, externalWarning: uiText('notices').externalSkipped },
           lookDoc
         );
         result.outputs.push(written.path);
@@ -4306,7 +4317,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
       if (result.warnings.length > 0) result.status = 'warning';
     } catch (err) {
       result.status = 'failed';
-      result.error = err instanceof Error ? err.message : String(err);
+      result.error = errorText(err);
     } finally {
       cancelAutosaveTimer();
       if (get().imagePath === path && get().graphDirty) set({ graphDirty: false });
@@ -4413,7 +4424,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
       dir = override;
     } else {
       const root = get().settings.quickProjectDir;
-      if (!root) throw new Error('quick project directory is not yet known (settings still loading)');
+      if (!root) throw new Error(uiText('notices').quickProjectUnknown);
       if (quickSessionDir === null) {
         quickSessionDir = await window.silverbox.resolveQuickSessionDir(root);
         set({ quickSessionDir });
@@ -4552,7 +4563,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
   const reportMissingOpenPreset = (slug: string): void =>
     raiseNotice('projectNotice', {
       kind: 'error',
-      message: `preset "${slug}" (Settings › Preset on RAW open) was not found — opened with the neutral default`,
+      message: uiText('notices').openPresetMissing(slug),
     });
 
   /**
@@ -4580,7 +4591,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
     const name = target.split('/').pop() ?? target;
     raiseNotice('projectNotice', {
       kind: 'error',
-      message: `could not ${action} "${label}" — ${name} could not be opened (missing file? relink it from the filmstrip, then try again)`,
+      message: uiText('notices').undoBlocked(action, label, name),
     });
   };
 
@@ -4755,10 +4766,10 @@ export const useAppStore = create<AppState>((rawSet, get) => {
 
   /** flushPendingAutosave's failure, which would otherwise go unseen: `state`'s photo keeps an edit its file does not have. */
   const reportUnsavedEdit = (state: AppState, err: unknown): void => {
-    const name = documentPhoto(state)?.source.fileName ?? 'the open photo';
+    const name = documentPhoto(state)?.source.fileName ?? null;
     raiseNotice('projectNotice', {
       kind: 'error',
-      message: `could not save your edits to ${name}: ${err instanceof Error ? err.message : String(err)}`,
+      message: uiText('notices').editsNotSaved(name, errorText(err)),
     });
   };
 
@@ -4788,7 +4799,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
         });
       } else {
         // the photo before the loading one failed to open, so there is no picture to go back to
-        set({ imageStatus: 'error', imageError: 'opening this photo was interrupted' });
+        set({ imageStatus: 'error', imageError: uiText('notices').openInterrupted });
       }
       return false;
     }
@@ -4802,13 +4813,13 @@ export const useAppStore = create<AppState>((rawSet, get) => {
 
   /** Why no snapshot action can run right now, or null. */
   const snapshotRefusal = (s: AppState): string | null => {
-    if (batchExportBlocks()) return 'a batch export is running';
-    return s.imageStatus === 'ready' ? null : 'no photo is open';
+    if (batchExportBlocks()) return uiText('notices').batchRunning;
+    return s.imageStatus === 'ready' ? null : uiText('notices').saveNoPhoto;
   };
 
   /** Store a changed snapshot list (or pass the refusal on). */
   const commitSnapshotFields = (result: SnapshotFieldsResult): SnapshotActionResult => {
-    if (!result.ok) return result;
+    if (!result.ok) return { ok: false, reason: reasonText(result.reason) };
     set({ sidecarUnknownFields: result.fields, graphDirty: true });
     return { ok: true };
   };
@@ -5010,7 +5021,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
     const notice = {
       kind: 'applied' as const,
       slug,
-      message: `共通ルック「${lookName}」が変更されました — ${result.targetCount}枚に反映 (⌘Zで取り消し)`,
+      message: uiText('notices').sharedLookApplied(lookName, result.targetCount),
     };
     set({ sharedLookHotReloadNotice: notice });
     setTimeout(() => {
@@ -5041,7 +5052,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
         sharedLookHotReloadNotice: {
           kind: 'pending',
           slug,
-          message: `共通ルック「${lookName}」が変更されました — 未保存の編集があります (反映で適用)`,
+          message: uiText('notices').sharedLookPending(lookName),
           label,
           lookTextBefore,
           lookTextAfter,
@@ -5116,7 +5127,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
       }
       set((st) => ({ sharedLookTexts: { ...st.sharedLookTexts, [slug]: text! } }));
       if (!anyMismatch) continue;
-      await runSharedLookReMaterialization(slug, name, text, text, `共通ルック「${name}」のドリフトを検出 (project open)`);
+      await runSharedLookReMaterialization(slug, name, text, text, uiText('notices').undo.sharedLookChangedAtProjectOpen(name));
     }
   };
 
@@ -5197,7 +5208,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
       }
       const info = cache.get(slug) ?? null;
       if (!info) {
-        if (!missingNotice) missingNotice = { slug, message: `共通ルック「${slug}」が見つかりません — リンクは保持されます` };
+        if (!missingNotice) missingNotice = { slug, message: uiText('notices').sharedLookMissing(slug) };
         continue;
       }
       const current = working.nodes.find((n) => n.id === node.id);
@@ -5208,7 +5219,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
         working = { ...working, nodes: working.nodes.map((n) => (n.id === node.id ? forkedNode : n)) };
       }
       if (effective.link && effective.link.materializedFrom !== info.hash) {
-        void runSharedLookReMaterialization(slug, info.name, info.text, info.text, `共通ルック「${info.name}」の変更を検出 (photo open)`);
+        void runSharedLookReMaterialization(slug, info.name, info.text, info.text, uiText('notices').undo.sharedLookChangedAtPhotoOpen(info.name));
       }
     }
     return { graph: working, missingNotice };
@@ -5337,7 +5348,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
       set({
         imageStatus: 'error',
         departingPhoto,
-        imageError: `unsupported file type: ${fileName}`,
+        imageError: uiText('notices').unsupportedFile(fileName),
         // Folder filmstrip (ROADMAP "nice to have"): exit folder-browsing by
         // default, same end-state the old top-of-function clear used to
         // produce unconditionally — reproduced HERE (a terminal point)
@@ -5492,7 +5503,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
             sidecarPhotoAtOpen = parsed.photo ?? null;
             usedSidecar = true;
           } catch (err) {
-            sidecarNotice = `${SIDECAR_IGNORED_NOTICE} ${err instanceof Error ? err.message : String(err)}`;
+            sidecarNotice = uiText('notices').sidecarIgnored(errorText(err));
             sidecarUnreadable = true;
             console.warn(`ignoring unreadable sidecar for ${fileName}:`, err);
           }
@@ -5508,7 +5519,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
         // final commit with staleness unchecked — the one path where a stale
         // open could still clobber a newer one's state. Re-check explicitly.
         if (session.stale()) throw new StaleOpenError();
-        sidecarNotice = `${SIDECAR_IGNORED_NOTICE} ${err instanceof Error ? err.message : String(err)}`;
+        sidecarNotice = uiText('notices').sidecarIgnored(errorText(err));
         console.warn(`ignoring invalid sidecar for ${fileName}:`, err);
       }
       // Fresh-open default-look seeding (WB Kelvin resolution, embedded lens
@@ -5703,7 +5714,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
         ...clearOpeningPreview(get()),
         imageStatus: 'error',
         image: null,
-        imageError: err instanceof Error ? err.message : String(err),
+        imageError: errorText(err),
         // Same "exit folder-browsing" end-state the deleted top-of-function
         // clear used to produce for a failed non-keepFolderContext open (open-
         // filmstrip-jank fix — see this method's `keepFolderContext` doc
@@ -5735,7 +5746,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
     const imagePath = get().imagePath;
     const currentEntry = imagePath ? entries.find((e) => e.path === imagePath) : undefined;
     if (currentEntry?.missing) {
-      set({ currentPhotoMissingNotice: 'photo file is missing — relink from the filmstrip' });
+      set({ currentPhotoMissingNotice: uiText('notices').photoMissing });
     } else if (get().currentPhotoMissingNotice) {
       set({ currentPhotoMissingNotice: null });
     }
@@ -5823,7 +5834,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
         if (ignored > 0) {
           raiseNotice('projectNotice', {
             kind: 'success',
-            message: `Dropped project.silverbox opened — ${ignored} other dropped file${ignored === 1 ? '' : 's'} ignored.`,
+            message: uiText('notices').projectDropped(ignored),
           });
         }
       }
@@ -5859,9 +5870,8 @@ export const useAppStore = create<AppState>((rawSet, get) => {
     try {
       text = await window.silverbox.readProjectManifest(dir);
     } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
       console.warn(`openProjectByPath: could not read a project manifest at ${dir}:`, err);
-      raiseNotice('projectNotice', { kind: 'error', message: `could not open project at ${dir}: ${message}` });
+      raiseNotice('projectNotice', { kind: 'error', message: uiText('notices').projectOpenFailed(dir, errorText(err)) });
       return false;
     }
     if (text === null) return false;
@@ -5869,11 +5879,10 @@ export const useAppStore = create<AppState>((rawSet, get) => {
     try {
       manifest = parseProjectManifest(text);
     } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
       console.warn(`openProjectByPath: ignoring a malformed project manifest at ${dir}:`, err);
       raiseNotice('projectNotice', {
         kind: 'error',
-        message: `project.silverbox at ${dir} is corrupt, not opened: ${message}`,
+        message: uiText('notices').projectCorrupt(dir, errorText(err)),
       });
       return false;
     }
@@ -6032,7 +6041,9 @@ export const useAppStore = create<AppState>((rawSet, get) => {
   // sections (e.g. 'basic.ev') for Develop nodes.
   updateNodeParam(nodeId, key, value) {
     set((s) => ({
-      ...pushHistory(s, `param:${nodeId}:${key}`, { label: `Adjust ${key.split('.').pop()}` }),
+      ...pushHistory(s, `param:${nodeId}:${key}`, {
+        label: uiText('notices').undo.adjustParam(key, s.graph.nodes.find((n) => n.id === nodeId)?.kind ?? ''),
+      }),
       graph: {
         ...s.graph,
         nodes: s.graph.nodes.map((n) => {
@@ -6057,7 +6068,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
       const node = s.graph.nodes.find((n) => n.id === nodeId);
       if (!node || node.kind !== BLEND_KIND || (nodeBlendMode(node) ?? 'normal') === mode) return {};
       return {
-        ...pushHistory(s, null, { label: 'Change blend mode' }),
+        ...pushHistory(s, null, { label: uiText('notices').undo.changeBlendMode }),
         graph: {
           ...s.graph,
           nodes: s.graph.nodes.map((n) => (n.id === nodeId ? { ...n, blendMode: mode === 'normal' ? undefined : mode } : n)),
@@ -6074,7 +6085,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
       const develop = structuredClone(node.develop ?? defaultDevelopParams());
       develop.bw.enabled = enabled;
       return {
-        ...pushHistory(s, `param:${nodeId}:bw.enabled`, { label: 'Toggle black & white' }),
+        ...pushHistory(s, `param:${nodeId}:bw.enabled`, { label: uiText('notices').undo.toggleBw }),
         graph: {
           ...s.graph,
           nodes: s.graph.nodes.map((n) => (n.id === nodeId ? forkLinkedFamilies({ ...n, develop }, ['bw.enabled']) : n)),
@@ -6089,7 +6100,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
     set((s) => {
       const graph = toggleBypass(s.graph, [nodeId]);
       if (!graph) return {};
-      return { ...pushHistory(s, null, { label: 'Toggle bypass' }), graph, graphDirty: true };
+      return { ...pushHistory(s, null, { label: uiText('notices').undo.toggleBypass }), graph, graphDirty: true };
     });
   },
 
@@ -6100,14 +6111,14 @@ export const useAppStore = create<AppState>((rawSet, get) => {
       const graph = toggleBypass(s.graph, nodeIds);
       if (!graph) return {};
       changed = true;
-      return { ...pushHistory(s, null, { label: 'Toggle bypass' }), graph, graphDirty: true };
+      return { ...pushHistory(s, null, { label: uiText('notices').undo.toggleBypass }), graph, graphDirty: true };
     });
     return changed;
   },
 
   moveNode(nodeId, position) {
     set((s) => ({
-      ...pushHistory(s, `move:${nodeId}`, { label: 'Move node' }),
+      ...pushHistory(s, `move:${nodeId}`, { label: uiText('notices').undo.moveNode }),
       graph: {
         ...s.graph,
         nodes: s.graph.nodes.map((n) => (n.id === nodeId ? { ...n, position } : n)),
@@ -6124,7 +6135,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
       if (!graph) return {};
       moved = true;
       const count = graph.nodes.filter((n, i) => n !== s.graph.nodes[i]).length;
-      return { ...pushHistory(s, null, { label: count === 1 ? 'Move node' : 'Move nodes' }), graph, graphDirty: true };
+      return { ...pushHistory(s, null, { label: count === 1 ? uiText('notices').undo.moveNode : uiText('notices').undo.moveNodes }), graph, graphDirty: true };
     });
     return moved;
   },
@@ -6159,7 +6170,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
         seq: nextUndoSeq(),
         at: Date.now(),
         kind: 'arrange',
-        label: 'Arrange nodes',
+        label: uiText('notices').undo.arrangeNodes,
         target,
         before,
         after,
@@ -6187,7 +6198,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
         const id = nextId(g, 'output');
         const node = createNode('output', id, { x: out.position.x, y: out.position.y + 140 }, { wbAsShot: s.wbModel.asShot });
         return {
-          ...pushHistory(s, null, { label: 'Add output node' }),
+          ...pushHistory(s, null, { label: uiText('notices').undo.addNode('output') }),
           graph: { ...g, nodes: [...g.nodes, node] },
           graphDirty: true,
           selectedNodeId: id,
@@ -6204,7 +6215,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
         const id = nextId(g, 'image');
         const node = createNode(IMAGE_KIND, id, { x: out.position.x, y: out.position.y + 200 }, { wbAsShot: s.wbModel.asShot });
         return {
-          ...pushHistory(s, null, { label: 'Add image node' }),
+          ...pushHistory(s, null, { label: uiText('notices').undo.addNode('image') }),
           graph: { ...g, nodes: [...g.nodes, node] },
           graphDirty: true,
           selectedNodeId: id,
@@ -6239,7 +6250,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
       }
       addEdge(id, out.id);
       return {
-        ...pushHistory(s, null, { label: `Add ${kind} node` }),
+        ...pushHistory(s, null, { label: uiText('notices').undo.addNode(kind) }),
         graph: scratch,
         graphDirty: true,
         selectedNodeId: id,
@@ -6256,7 +6267,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
       const graph = removeNodeFromGraph(s.graph, nodeId);
       if (!node || !graph) return {};
       return {
-        ...pushHistory(s, null, { label: `Remove ${node.kind} node` }),
+        ...pushHistory(s, null, { label: uiText('notices').undo.removeNode(node.kind) }),
         graph,
         graphDirty: true,
         ...pruneRemovedNodeState(s, [nodeId]),
@@ -6276,16 +6287,17 @@ export const useAppStore = create<AppState>((rawSet, get) => {
       const edges = rest.removedEdgeIds.length;
       const only = nodes === 1 ? s.graph.nodes.find((n) => n.id === rest.removedNodeIds[0]) : undefined;
       // A one-item selection keeps the single-item actions' labels.
+      const names = uiText('notices').undo;
       const label =
         edges === 0
           ? only
-            ? `Remove ${only.kind} node`
-            : `Remove ${nodes} nodes`
+            ? names.removeNode(only.kind)
+            : names.removeNodes(nodes)
           : nodes === 0
             ? edges === 1
-              ? 'Disconnect nodes'
-              : `Disconnect ${edges} edges`
-            : 'Delete selection';
+              ? names.disconnectNodes
+              : names.disconnectEdges(edges)
+            : names.deleteSelection;
       return {
         ...pushHistory(s, null, { label }),
         graph,
@@ -6371,7 +6383,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
       addEdge(tailId, newOutId);
 
       return {
-        ...pushHistory(s, null, { label: 'Duplicate output' }),
+        ...pushHistory(s, null, { label: uiText('notices').undo.duplicateOutput }),
         graph: scratch,
         graphDirty: true,
         selectedNodeId: newOutId,
@@ -6399,7 +6411,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
       const graph = { ...g, edges: [...edges, edge] };
       rejected = graphError(graph); // reject cycles / invalid wiring outright
       if (rejected !== null) return {};
-      return { ...pushHistory(s, null, { label: 'Connect nodes' }), graph, graphDirty: true, connectNotice: null };
+      return { ...pushHistory(s, null, { label: uiText('notices').undo.connectNodes }), graph, graphDirty: true, connectNotice: null };
     });
     if (rejected) showConnectNotice(rejected);
   },
@@ -6419,7 +6431,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
       // engine-authored identity artifact without a validation round-trip.
       if (kind === CUSTOM_KIND) mirrorShaderArtifactSet(result.nodeId, seedDefaultCustomShaderArtifact(result.nodeId));
       return {
-        ...pushHistory(s, null, { label: `Add ${kind} node` }),
+        ...pushHistory(s, null, { label: uiText('notices').undo.addNode(kind) }),
         graph: result.graph,
         graphDirty: true,
         selectedNodeId: result.nodeId,
@@ -6437,7 +6449,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
       const result = insertRerouteOnEdge(s.graph, edgeId, position);
       if ('error' in result) return {};
       added = result.nodeId;
-      return { ...pushHistory(s, null, { label: 'Add reroute' }), graph: result.graph, graphDirty: true };
+      return { ...pushHistory(s, null, { label: uiText('notices').undo.addReroute }), graph: result.graph, graphDirty: true };
     });
     return added;
   },
@@ -6446,7 +6458,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
     set((s) => {
       if (!s.graph.edges.some((e) => e.id === edgeId)) return {};
       return {
-        ...pushHistory(s, null, { label: 'Disconnect nodes' }),
+        ...pushHistory(s, null, { label: uiText('notices').undo.disconnectNodes }),
         graph: { ...s.graph, edges: s.graph.edges.filter((e) => e.id !== edgeId) },
         graphDirty: true,
       };
@@ -6466,7 +6478,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
       const node = s.graph.nodes.find((n) => n.id === nodeId);
       if (!node || node.kind !== 'output') return {};
       return {
-        ...pushHistory(s, coalesceKey, { label: 'Rename output' }),
+        ...pushHistory(s, coalesceKey, { label: uiText('notices').undo.renameOutput }),
         graph: { ...s.graph, nodes: s.graph.nodes.map((n) => (n.id === nodeId ? { ...n, name } : n)) },
         graphDirty: true,
       };
@@ -6483,7 +6495,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
       const sanitized = sanitizeExportOverrides(overrides, nodeId);
       const nextExport = Object.keys(sanitized).length > 0 ? sanitized : undefined;
       return {
-        ...pushHistory(s, coalesceKey, { label: 'Edit export settings' }),
+        ...pushHistory(s, coalesceKey, { label: uiText('notices').undo.editExportSettings }),
         graph: {
           ...s.graph,
           nodes: s.graph.nodes.map((n) => (n.id === nodeId ? { ...n, export: nextExport } : n)),
@@ -6500,7 +6512,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
       const mask = node.mask ?? defaultMaskParams();
       const clamped = clampMaskShape(shape);
       return {
-        ...pushHistory(s, coalesceKey, { label: 'Edit mask shape' }),
+        ...pushHistory(s, coalesceKey, { label: uiText('notices').undo.editMaskShape }),
         graph: {
           ...s.graph,
           nodes: s.graph.nodes.map((n) =>
@@ -6517,7 +6529,8 @@ export const useAppStore = create<AppState>((rawSet, get) => {
   },
 
   setGpuError(message) {
-    set((s) => (s.gpuError === message ? {} : { gpuError: message }));
+    const gpuError = message === null ? null : reasonText(message);
+    set((s) => (s.gpuError === gpuError ? {} : { gpuError }));
   },
 
   // See the AppState doc comment: one undo entry builds Develop D (defaults)
@@ -6565,7 +6578,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
       }
       if (result === null) return {};
       return {
-        ...pushHistory(s, null, { label: 'Add spot' }),
+        ...pushHistory(s, null, { label: uiText('notices').undo.addSpot }),
         graph: result.graph,
         graphDirty: true,
         selectedNodeId: result.nodeId,
@@ -6573,7 +6586,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
       };
     });
     if (capped) {
-      const message = `spot cap reached (${SPOTS_CAP} max) — this spot was not added`;
+      const message = uiText('notices').spotLimit(SPOTS_CAP);
       set({ spotsCapNotice: message });
       setTimeout(() => {
         if (get().spotsCapNotice === message) set({ spotsCapNotice: null });
@@ -6590,7 +6603,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
       if (!current) return {};
       const next = clampSpot({ ...current, ...patch });
       return {
-        ...pushHistory(s, coalesceKey, { label: 'Move spot' }),
+        ...pushHistory(s, coalesceKey, { label: uiText('notices').undo.moveSpot }),
         graph: {
           ...s.graph,
           nodes: s.graph.nodes.map((n) =>
@@ -6609,7 +6622,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
       const list = node.spots?.spots ?? [];
       if (index < 0 || index >= list.length) return {};
       return {
-        ...pushHistory(s, null, { label: 'Remove spot' }),
+        ...pushHistory(s, null, { label: uiText('notices').undo.removeSpot }),
         graph: {
           ...s.graph,
           nodes: s.graph.nodes.map((n) =>
@@ -6628,7 +6641,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
       if (!node || node.kind !== SPOTS_KIND) return {};
       const clamped = spots.slice(0, SPOTS_CAP).map(clampSpot);
       return {
-        ...pushHistory(s, coalesceKey, { label: 'Edit spots' }),
+        ...pushHistory(s, coalesceKey, { label: uiText('notices').undo.editSpots }),
         graph: {
           ...s.graph,
           nodes: s.graph.nodes.map((n) => (n.id === nodeId ? { ...n, spots: { spots: clamped } } : n)),
@@ -6652,7 +6665,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
       const node = s.graph.nodes.find((n) => n.id === nodeId);
       if (!node || node.kind !== IMAGE_KIND) return {};
       return {
-        ...pushHistory(s, coalesceKey, { label: 'Set image source' }),
+        ...pushHistory(s, coalesceKey, { label: uiText('notices').undo.setImageSource }),
         graph: { ...s.graph, nodes: s.graph.nodes.map((n) => (n.id === nodeId ? { ...n, image: { path } } : n)) },
         graphDirty: true,
         // A path edit invalidates whatever "missing" verdict the OLD path
@@ -6691,7 +6704,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
       if (!node || node.kind !== EXTERNAL_KIND) return {};
       const prevEncoded = node.external?.encoded ?? defaultExternalParams().encoded;
       return {
-        ...pushHistory(s, coalesceKey, { label: 'Edit external command' }),
+        ...pushHistory(s, coalesceKey, { label: uiText('notices').undo.editExternalCommand }),
         graph: {
           ...s.graph,
           nodes: s.graph.nodes.map((n) => (n.id === nodeId ? { ...n, external: { command, encoded: prevEncoded } } : n)),
@@ -6712,7 +6725,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
       if (!node || node.kind !== EXTERNAL_KIND) return {};
       const prevCommand = node.external?.command ?? '';
       return {
-        ...pushHistory(s, null, { label: 'Edit external command' }),
+        ...pushHistory(s, null, { label: uiText('notices').undo.editExternalCommand }),
         graph: {
           ...s.graph,
           nodes: s.graph.nodes.map((n) => (n.id === nodeId ? { ...n, external: { command: prevCommand, encoded } } : n)),
@@ -6751,7 +6764,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
       },
       (settledNodeId, ok, error) => {
         get().setExternalNodeRunning(settledNodeId, false);
-        get().setExternalNodeError(settledNodeId, ok ? null : (error ?? 'unknown error'));
+        get().setExternalNodeError(settledNodeId, ok ? null : (error ?? uiText('notices').unknownError));
         get().bumpExternalNodeRev();
       }
     );
@@ -6759,10 +6772,11 @@ export const useAppStore = create<AppState>((rawSet, get) => {
 
   externalNodeErrors: {},
   setExternalNodeError(nodeId, error) {
+    const shown = error === null ? null : reasonText(error);
     set((s) =>
-      error === (s.externalNodeErrors[nodeId] ?? null)
+      shown === (s.externalNodeErrors[nodeId] ?? null)
         ? {}
-        : { externalNodeErrors: { ...s.externalNodeErrors, [nodeId]: error ?? (undefined as unknown as string) } }
+        : { externalNodeErrors: { ...s.externalNodeErrors, [nodeId]: shown ?? (undefined as unknown as string) } }
     );
   },
 
@@ -6786,7 +6800,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
       const node = s.graph.nodes.find((n) => n.id === nodeId);
       if (!node || node.kind !== DENOISE_KIND) return {};
       return {
-        ...pushHistory(s, coalesceKey, { label: 'Adjust denoise strength' }),
+        ...pushHistory(s, coalesceKey, { label: uiText('notices').undo.adjustDenoiseStrength }),
         graph: {
           ...s.graph,
           nodes: s.graph.nodes.map((n) => (n.id === nodeId ? { ...n, denoise: { strength } } : n)),
@@ -6825,7 +6839,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
       },
       (settledNodeId, ok, error) => {
         get().setDenoiseNodeRunning(settledNodeId, false);
-        get().setDenoiseNodeError(settledNodeId, ok ? null : (error ?? 'unknown error'));
+        get().setDenoiseNodeError(settledNodeId, ok ? null : (error ?? uiText('notices').unknownError));
         get().bumpDenoiseNodeRev();
       }
     );
@@ -6833,10 +6847,11 @@ export const useAppStore = create<AppState>((rawSet, get) => {
 
   denoiseNodeErrors: {},
   setDenoiseNodeError(nodeId, error) {
+    const shown = error === null ? null : reasonText(error);
     set((s) =>
-      error === (s.denoiseNodeErrors[nodeId] ?? null)
+      shown === (s.denoiseNodeErrors[nodeId] ?? null)
         ? {}
-        : { denoiseNodeErrors: { ...s.denoiseNodeErrors, [nodeId]: error ?? (undefined as unknown as string) } }
+        : { denoiseNodeErrors: { ...s.denoiseNodeErrors, [nodeId]: shown ?? (undefined as unknown as string) } }
     );
   },
 
@@ -6919,7 +6934,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
           // that is only open inside a batch.
           withBatchSetBypass(() =>
             set((s) => ({
-              ...pushHistory(s, null, { label: 'Flatten tone curve for DCP profile' }),
+              ...pushHistory(s, null, { label: uiText('notices').undo.flattenCurveForDcp }),
               graph: {
                 ...s.graph,
                 nodes: s.graph.nodes.map((n) => {
@@ -6934,14 +6949,14 @@ export const useAppStore = create<AppState>((rawSet, get) => {
           if (!batchExportBlocks()) {
             raiseNotice('projectNotice', {
               kind: 'success',
-              message: 'DCPプロファイルのトーンカーブを使用中 — 写真側のトーンカーブはフラットにしました（元に戻すには ⌘Z）',
+              message: uiText('notices').dcpCurveFlattened,
             });
           }
         }
       }
     } catch (err) {
       if (!isOpenDocument(openDoc)) return;
-      const message = err instanceof Error ? err.message : String(err);
+      const message = errorText(err);
       mirrorDcpLattice(null);
       set((s) => ({ dcpProfileStatus: 'error', dcpHasToneCurve: false, dcpProfileError: message, dcpProfileRev: s.dcpProfileRev + 1 }));
     }
@@ -6953,7 +6968,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
       const develop = structuredClone(node.develop ?? defaultDevelopParams());
       develop.profile.source = source;
       return {
-        ...pushHistory(s, `param:${nodeId}:profile.source`, { label: 'Switch profile source' }),
+        ...pushHistory(s, `param:${nodeId}:profile.source`, { label: uiText('notices').undo.switchProfileSource }),
         graph: {
           ...s.graph,
           nodes: s.graph.nodes.map((n) => (n.id === nodeId ? forkLinkedFamilies({ ...n, develop }, ['profile.source']) : n)),
@@ -6971,7 +6986,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
       const develop = structuredClone(node.develop ?? defaultDevelopParams());
       develop.profile.dcpPath = dcpPath;
       return {
-        ...pushHistory(s, `param:${nodeId}:profile.dcpPath`, { label: 'Choose DCP file' }),
+        ...pushHistory(s, `param:${nodeId}:profile.dcpPath`, { label: uiText('notices').undo.chooseDcpFile }),
         graph: {
           ...s.graph,
           nodes: s.graph.nodes.map((n) => (n.id === nodeId ? forkLinkedFamilies({ ...n, develop }, ['profile.dcpPath']) : n)),
@@ -6990,7 +7005,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
       develop.profile.baseTone = baseTone;
       return {
         // discrete choice: never coalesce (each pick is its own undo step)
-        ...pushHistory(s, null, { label: 'Change base tone' }),
+        ...pushHistory(s, null, { label: uiText('notices').undo.changeBaseTone }),
         graph: {
           ...s.graph,
           nodes: s.graph.nodes.map((n) => (n.id === nodeId ? forkLinkedFamilies({ ...n, develop }, ['profile.baseTone']) : n)),
@@ -7064,8 +7079,8 @@ export const useAppStore = create<AppState>((rawSet, get) => {
         set((s) => ({ acrLookAvailable: available, acrLookStatus: 'idle', acrLookError: null, acrLookRev: s.acrLookRev + 1 }));
         return;
       }
-      if (!dcp) throw new Error(`No local Adobe Standard DCP found for ${cameraMake} ${cameraModel}`);
-      if (!look) throw new Error('No local "Adobe Color" Look preset (Adobe Color.xmp) found, or it could not be decoded');
+      if (!dcp) throw new Error(uiText('notices').noAdobeStandard(`${cameraMake} ${cameraModel}`));
+      if (!look) throw new Error(uiText('notices').noAdobeColor);
       // Same rgb_cam/camXyz reconstruction 'dcp' mode already uses (see
       // dcp/pipeline.ts's `cameraFromWorkingMatrix` doc comment) — Adobe
       // Standard's own ForwardMatrix (illuminant-interpolated inside
@@ -7108,7 +7123,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
         // reasoning as refreshDcpProfile's flatten.
         withBatchSetBypass(() =>
           set((s) => ({
-            ...pushHistory(s, null, { label: 'Switch tone curve for Adobe Color (local)' }),
+            ...pushHistory(s, null, { label: uiText('notices').undo.switchCurveForAdobeColor }),
             graph: {
               ...s.graph,
               nodes: s.graph.nodes.map((n) => {
@@ -7123,13 +7138,13 @@ export const useAppStore = create<AppState>((rawSet, get) => {
         if (!batchExportBlocks()) {
           raiseNotice('projectNotice', {
             kind: 'success',
-            message: 'Adobe Color (local) 用のトーンカーブに切り替えました（元に戻すには ⌘Z）',
+            message: uiText('notices').adobeColorCurve,
           });
         }
       }
     } catch (err) {
       if (!isOpenDocument(openDoc)) return;
-      const message = err instanceof Error ? err.message : String(err);
+      const message = errorText(err);
       mirrorAcrLookLattice(null);
       set((s) => ({ acrLookAvailable: false, acrLookStatus: 'error', acrLookError: message, acrLookRev: s.acrLookRev + 1 }));
     }
@@ -7167,7 +7182,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
       if (!node || node.kind !== LUT_KIND) return {};
       const lut = { ...(node.lut ?? defaultLutParams()), path };
       return {
-        ...pushHistory(s, coalesceKey, { label: 'Set LUT file' }),
+        ...pushHistory(s, coalesceKey, { label: uiText('notices').undo.setLutFile }),
         graph: { ...s.graph, nodes: s.graph.nodes.map((n) => (n.id === nodeId ? { ...n, lut } : n)) },
         graphDirty: true,
         // A path edit invalidates whatever "missing" verdict the OLD path
@@ -7184,7 +7199,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
       if (!node || node.kind !== LUT_KIND) return {};
       const lut = { ...(node.lut ?? defaultLutParams()), inputSpace };
       return {
-        ...pushHistory(s, null, { label: 'Set LUT input space' }),
+        ...pushHistory(s, null, { label: uiText('notices').undo.setLutInputSpace }),
         graph: { ...s.graph, nodes: s.graph.nodes.map((n) => (n.id === nodeId ? { ...n, lut } : n)) },
         graphDirty: true,
       };
@@ -7197,7 +7212,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
       if (!node || node.kind !== LUT_KIND) return {};
       const lut = { ...(node.lut ?? defaultLutParams()), amount: Math.min(1, Math.max(0, amount)) };
       return {
-        ...pushHistory(s, coalesceKey, { label: 'Adjust LUT amount' }),
+        ...pushHistory(s, coalesceKey, { label: uiText('notices').undo.adjustLutAmount }),
         graph: { ...s.graph, nodes: s.graph.nodes.map((n) => (n.id === nodeId ? { ...n, lut } : n)) },
         graphDirty: true,
       };
@@ -7243,7 +7258,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
       addEdge(inEdge.source, id);
       addEdge(id, out.id);
       return {
-        ...pushHistory(s, null, { label: 'Add LUT node' }),
+        ...pushHistory(s, null, { label: uiText('notices').undo.addLutNode }),
         graph: scratch,
         graphDirty: true,
         selectedNodeId: id,
@@ -7259,7 +7274,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
       if (!node || node.kind !== LOCALTONE_KIND) return {};
       const current = node.localtone ?? defaultLocalToneParams();
       return {
-        ...pushHistory(s, coalesceKey, { label: 'Adjust local tone' }),
+        ...pushHistory(s, coalesceKey, { label: uiText('notices').undo.adjustLocalTone }),
         graph: {
           ...s.graph,
           nodes: s.graph.nodes.map((n) => (n.id === nodeId ? { ...n, localtone: { ...current, ...patch } } : n)),
@@ -7271,7 +7286,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
 
   updateNodeParamsBatch(nodeId, entries, coalesceKey) {
     set((s) => ({
-      ...pushHistory(s, coalesceKey, { label: 'Adjust develop' }),
+      ...pushHistory(s, coalesceKey, { label: uiText('notices').undo.adjustDevelop }),
       graph: {
         ...s.graph,
         nodes: s.graph.nodes.map((n) => {
@@ -7294,7 +7309,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
     const sanitized = sanitizeCurvePoints(points);
     if (!sanitized) return;
     set((s) => ({
-      ...pushHistory(s, `curve:${nodeId}:${channel}:${session}`, { label: `Edit tone curve (${channel})` }),
+      ...pushHistory(s, `curve:${nodeId}:${channel}:${session}`, { label: uiText('notices').undo.editToneCurve(channel) }),
       graph: {
         ...s.graph,
         nodes: s.graph.nodes.map((n) => {
@@ -7312,12 +7327,12 @@ export const useAppStore = create<AppState>((rawSet, get) => {
 
   addShaderParam(nodeId, def) {
     const shader = getShader(get().graph, nodeId);
-    if (!shader) return 'no such shader node';
-    if (!WGSL_IDENT_RE.test(def.name)) return `"${def.name}" is not a valid WGSL identifier`;
-    if (shader.params.some((p) => p.name === def.name)) return `param "${def.name}" already exists`;
-    if (![def.min, def.max, def.default].every(Number.isFinite) || def.min > def.max) return 'invalid range';
+    if (!shader) return uiText('notices').noShaderNode;
+    if (!WGSL_IDENT_RE.test(def.name)) return uiText('notices').paramNameInvalid(def.name);
+    if (shader.params.some((p) => p.name === def.name)) return uiText('notices').paramNameTaken(def.name);
+    if (![def.min, def.max, def.default].every(Number.isFinite) || def.min > def.max) return uiText('notices').paramRangeInvalid;
     set((s) => ({
-      ...pushHistory(s, null, { label: 'Add shader parameter' }),
+      ...pushHistory(s, null, { label: uiText('notices').undo.addShaderParam }),
       graph: withShader(s.graph, nodeId, (p) => ({
         ...p,
         params: [...p.params, { ...def, value: def.default }],
@@ -7333,7 +7348,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
   removeShaderParam(nodeId, name) {
     if (!getShader(get().graph, nodeId)) return;
     set((s) => ({
-      ...pushHistory(s, null, { label: 'Remove shader parameter' }),
+      ...pushHistory(s, null, { label: uiText('notices').undo.removeShaderParam }),
       graph: withShader(s.graph, nodeId, (p) => ({ ...p, params: p.params.filter((x) => x.name !== name) })),
       graphDirty: true,
     }));
@@ -7343,7 +7358,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
 
   updateShaderParam(nodeId, name, value) {
     set((s) => ({
-      ...pushHistory(s, `shaderparam:${nodeId}:${name}`, { label: `Adjust shader parameter "${name}"` }),
+      ...pushHistory(s, `shaderparam:${nodeId}:${name}`, { label: uiText('notices').undo.adjustShaderParam(name) }),
       graph: withShader(s.graph, nodeId, (p) => ({
         ...p,
         params: p.params.map((x) => (x.name === name ? { ...x, value } : x)),
@@ -7401,7 +7416,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
         if (!project || project.dir !== entry.projectDir) {
           raiseNotice('projectNotice', {
             kind: 'error',
-            message: `could not undo "${entry.label}" — the active project has changed since`,
+            message: uiText('notices').undoOtherProject('undo', entry.label),
           });
           return;
         }
@@ -7426,7 +7441,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
         if (!project || project.dir !== entry.projectDir) {
           raiseNotice('projectNotice', {
             kind: 'error',
-            message: `could not undo "${entry.label}" — the active project has changed since`,
+            message: uiText('notices').undoOtherProject('undo', entry.label),
           });
           return;
         }
@@ -7464,7 +7479,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
         if (!project || project.dir !== entry.projectDir) {
           raiseNotice('projectNotice', {
             kind: 'error',
-            message: `could not undo "${entry.label}" — the active project has changed since`,
+            message: uiText('notices').undoOtherProject('undo', entry.label),
           });
           return;
         }
@@ -7530,7 +7545,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
         if (!project || project.dir !== entry.projectDir) {
           raiseNotice('projectNotice', {
             kind: 'error',
-            message: `could not redo "${entry.label}" — the active project has changed since`,
+            message: uiText('notices').undoOtherProject('redo', entry.label),
           });
           return;
         }
@@ -7576,7 +7591,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
         if (!project || project.dir !== entry.projectDir) {
           raiseNotice('projectNotice', {
             kind: 'error',
-            message: `could not redo "${entry.label}" — the active project has changed since`,
+            message: uiText('notices').undoOtherProject('redo', entry.label),
           });
           return;
         }
@@ -7612,7 +7627,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
         if (!project || project.dir !== entry.projectDir) {
           raiseNotice('projectNotice', {
             kind: 'error',
-            message: `could not redo "${entry.label}" — the active project has changed since`,
+            message: uiText('notices').undoOtherProject('redo', entry.label),
           });
           return;
         }
@@ -7756,7 +7771,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
       nextGraph = patch.graph;
       return patch;
     });
-    if (rejected) raiseNotice('projectNotice', { kind: 'error', message: 'paste skipped: the result would not open again' });
+    if (rejected) raiseNotice('projectNotice', { kind: 'error', message: uiText('notices').pasteRejected });
     // node ids referenced by the pasted custom nodes need fresh compiled
     // artifacts in THIS session's cache (same as opening a doc with shaders)
     if (nextGraph) revalidateShaders(nextGraph);
@@ -7773,13 +7788,13 @@ export const useAppStore = create<AppState>((rawSet, get) => {
     const refusal = snapshotRefusal(get());
     if (refusal !== null) return { ok: false, reason: refusal };
     const result = snapshotGraphAt(get().sidecarUnknownFields, index);
-    if (!result.ok) return result;
+    if (!result.ok) return { ok: false, reason: reasonText(result.reason) };
     const { graph, name } = result;
     // An id the snapshot uses for another kind of node counts as removed: a
     // selection or active output must not carry over to an unrelated node.
     const kinds = new Map(graph.nodes.map((n) => [n.id, n.kind]));
     set((s) => ({
-      ...pushHistory(s, null, { label: `Apply snapshot "${name}"` }),
+      ...pushHistory(s, null, { label: uiText('notices').undo.applySnapshot(name) }),
       ...pruneRemovedNodeState(s, s.graph.nodes.filter((n) => kinds.get(n.id) !== n.kind).map((n) => n.id)),
       graph,
       graphDirty: true,
@@ -7824,7 +7839,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
     // the preset read awaited: drop the reset if another photo opened meanwhile
     if (get().imagePath !== imagePath || get().imageStatus !== 'ready') return;
     set((s2) => ({
-      ...pushHistory(s2, null, { kind: 'reset-all', label: 'Reset all edits' }),
+      ...pushHistory(s2, null, { kind: 'reset-all', label: uiText('notices').undo.resetAll }),
       graph,
       graphDirty: true,
       // Selection + modal tools, same fields deactivateOtherTools groups as
@@ -7865,7 +7880,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
     const seededDevelop = seededGraph.nodes.find((n) => n.kind === DEVELOP_KIND)?.develop;
     if (!seededDevelop) return;
     set((s2) => ({
-      ...pushHistory(s2, null, { kind: 'develop-reset', label: 'Reset develop' }),
+      ...pushHistory(s2, null, { kind: 'develop-reset', label: uiText('notices').undo.resetDevelop }),
       graph: {
         ...s2.graph,
         nodes: s2.graph.nodes.map((n) => {
@@ -7920,7 +7935,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
     if (!project) return;
     const text = await window.silverbox.presetRead(slug);
     if (text === null) {
-      raiseNotice('projectNotice', { kind: 'error', message: `"${slug}" could not be read from the library` });
+      raiseNotice('projectNotice', { kind: 'error', message: uiText('notices').libraryReadFailed(slug) });
       return;
     }
     const sourceName = get().presets.find((p) => p.slug === slug)?.name ?? slug;
@@ -7940,8 +7955,8 @@ export const useAppStore = create<AppState>((rawSet, get) => {
       kind: 'success',
       message:
         destSlug === slug
-          ? `vendored "${sourceName}" into this project`
-          : `vendored "${sourceName}" into this project as "${destSlug}" (name already used here)`,
+          ? uiText('notices').vendored(sourceName)
+          : uiText('notices').vendoredAs(sourceName, destSlug),
     });
   },
 
@@ -7950,13 +7965,13 @@ export const useAppStore = create<AppState>((rawSet, get) => {
     if (!project) return;
     const text = await window.silverbox.sharedLookRead(project.dir, slug);
     if (text === null) {
-      raiseNotice('projectNotice', { kind: 'error', message: `"${slug}" could not be read from this project's shared looks` });
+      raiseNotice('projectNotice', { kind: 'error', message: uiText('notices').projectLookReadFailed(slug) });
       return;
     }
     const name = get().sharedLooks.find((p) => p.slug === slug)?.name ?? slug;
     await window.silverbox.presetWrite(slug, text);
     await get().refreshPresets();
-    raiseNotice('projectNotice', { kind: 'success', message: `published "${name}" to the library` });
+    raiseNotice('projectNotice', { kind: 'success', message: uiText('notices').publishedToLibrary(name) });
   },
 
   async importPresetFile() {
@@ -7969,7 +7984,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
       name = parsePresetFile(text).name;
     } catch (err) {
       console.warn(`importPresetFile: "${result.fileName}" could not be parsed as a preset/look file:`, err);
-      raiseNotice('projectNotice', { kind: 'error', message: `"${result.fileName}" is not a valid preset/look file — nothing imported` });
+      raiseNotice('projectNotice', { kind: 'error', message: uiText('notices').notAPreset(result.fileName) });
       return;
     }
     const baseSlug = slugifyPresetName(result.fileName.replace(/\.json$/i, ''));
@@ -7979,7 +7994,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
     for (let n = 2; taken.has(slug); n++) slug = `${baseSlug}-${n}`;
     await window.silverbox.presetWrite(slug, text);
     await get().refreshPresets();
-    raiseNotice('projectNotice', { kind: 'success', message: `imported "${name}" into the library` });
+    raiseNotice('projectNotice', { kind: 'success', message: uiText('notices').importedToLibrary(name) });
   },
 
   sharedLooks: [],
@@ -8021,7 +8036,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
     if (!image || !image.readoutOrigin) {
       raiseNotice('projectNotice', {
         kind: 'error',
-        message: 'ゴミ取りセットは読み出し枠を持つ RAW 写真からのみ保存できます',
+        message: uiText('notices').dustSetNeedsRaw,
       });
       return;
     }
@@ -8030,7 +8045,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
     const spotsNodeId = findActiveSpotsNodeId(s.graph, s.activeOutputId);
     const anchorSpots = spotsNodeId ? (s.graph.nodes.find((n) => n.id === spotsNodeId)?.spots?.spots ?? []) : [];
     if (anchorSpots.length === 0) {
-      raiseNotice('projectNotice', { kind: 'error', message: 'この写真にはスポットがありません（先にゴミを取ってください）' });
+      raiseNotice('projectNotice', { kind: 'error', message: uiText('notices').dustSetNoSpots });
       return;
     }
 
@@ -8061,7 +8076,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
     await get().refreshRepairSheets();
     raiseNotice('projectNotice', {
       kind: 'success',
-      message: `ゴミ取りセット「${trimmed}」を保存しました（${sensorSpots.length} 点）`,
+      message: uiText('notices').dustSetSaved(trimmed, sensorSpots.length),
     });
   },
 
@@ -8081,7 +8096,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
       sheet = parseRepairSheet(text);
     } catch (err) {
       console.warn(`repair sheet "${slug}" could not be parsed:`, err);
-      raiseNotice('projectNotice', { kind: 'error', message: `ゴミ取りセット「${slug}」を読み込めませんでした` });
+      raiseNotice('projectNotice', { kind: 'error', message: uiText('notices').dustSetReadFailed(slug) });
       return;
     }
 
@@ -8138,7 +8153,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
       }
       if (!win) {
         // Semantic 5: non-RAW / no readout window — skipped loudly, never written.
-        skips.push(`${shortName}（RAW/読み出し枠なしのためスキップ）`);
+        skips.push(uiText('notices').dustSkipNoFrame(shortName));
         continue;
       }
 
@@ -8149,7 +8164,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
         if (anchorSpot) mapped.push(anchorSpot);
       }
       if (mapped.length === 0) {
-        skips.push(`${shortName}（枠内に入るスポットなし）`);
+        skips.push(uiText('notices').dustSkipOutside(shortName));
         continue;
       }
 
@@ -8159,12 +8174,12 @@ export const useAppStore = create<AppState>((rawSet, get) => {
         const existingCount = existingId ? (s.graph.nodes.find((n) => n.id === existingId)?.spots?.spots.length ?? 0) : 0;
         if (existingCount + mapped.length > SPOTS_CAP) {
           // Semantic 6: REFUSE, never truncate.
-          skips.push(`${shortName}（既存 ${existingCount} + ${mapped.length} が上限 ${SPOTS_CAP} 超過のため拒否）`);
+          skips.push(uiText('notices').dustSkipLimit(shortName, existingCount, mapped.length, SPOTS_CAP));
           continue;
         }
         const inserted = insertSpotsIntoChain(s.graph, s.activeOutputId, mapped);
         if (inserted === 'no-target' || inserted === 'capped') {
-          skips.push(`${shortName}（スポットノードに追加できませんでした）`);
+          skips.push(uiText('notices').dustSkipNoNode(shortName));
           continue;
         }
         if (unwritableLook(inserted.graph, 'applyRepairSheet', photoPath)) {
@@ -8266,12 +8281,12 @@ export const useAppStore = create<AppState>((rawSet, get) => {
       const existingId = findActiveSpotsNodeId(baseGraph, null);
       const existingCount = existingId ? (baseGraph.nodes.find((n) => n.id === existingId)?.spots?.spots.length ?? 0) : 0;
       if (existingCount + mapped.length > SPOTS_CAP) {
-        skips.push(`${shortName}（既存 ${existingCount} + ${mapped.length} が上限 ${SPOTS_CAP} 超過のため拒否）`);
+        skips.push(uiText('notices').dustSkipLimit(shortName, existingCount, mapped.length, SPOTS_CAP));
         continue;
       }
       const inserted = insertSpotsIntoChain(baseGraph, null, mapped);
       if (inserted === 'no-target' || inserted === 'capped') {
-        skips.push(`${shortName}（スポットノードに追加できませんでした）`);
+        skips.push(uiText('notices').dustSkipNoNode(shortName));
         continue;
       }
       if (unwritableLook(inserted.graph, 'applyRepairSheet', photoPath)) {
@@ -8318,7 +8333,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
         seq: nextUndoSeq(),
         at: Date.now(),
         kind: 'sync',
-        label: `Apply repair sheet "${sheet.name}" to ${writtenTargets.length} photo${writtenTargets.length === 1 ? '' : 's'}`,
+        label: uiText('notices').undo.applyDustSet(sheet.name, writtenTargets.length),
         targets: writtenTargets,
         before,
         after,
@@ -8331,11 +8346,12 @@ export const useAppStore = create<AppState>((rawSet, get) => {
       await get().refreshPlaylistStatus();
     }
 
-    const skipSuffix = skips.length > 0 ? `; スキップ: ${skips.join(', ')}` : '';
-    const errorSuffix = errorCount > 0 ? `（${errorCount} 件エラー）` : '';
+    const t = uiText('notices');
+    const skipSuffix = skips.length > 0 ? t.skipped(skips.join(t.separator)) : '';
+    const errorSuffix = errorCount > 0 ? t.errors(errorCount) : '';
     raiseNotice('projectNotice', {
       kind: errorCount > 0 || skips.length > 0 ? 'error' : 'success',
-      message: `ゴミ取りセット「${sheet.name}」を ${writtenTargets.length} 枚に適用しました${skipSuffix}${errorSuffix}`,
+      message: `${t.dustSetApplied(sheet.name, writtenTargets.length)}${skipSuffix}${errorSuffix}`,
     });
   },
 
@@ -8344,7 +8360,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
     if (!project) return;
     await window.silverbox.repairSheetDelete(project.dir, slug);
     await get().refreshRepairSheets();
-    raiseNotice('projectNotice', { kind: 'success', message: `ゴミ取りセットを削除しました` });
+    raiseNotice('projectNotice', { kind: 'success', message: uiText('notices').dustSetDeleted });
   },
 
   async savePreset(name, families) {
@@ -8442,7 +8458,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
       nextGraph = patch.graph;
       return patch;
     });
-    if (rejected) raiseNotice('projectNotice', { kind: 'error', message: `"${parsed.name}" not applied: the result would not open again` });
+    if (rejected) raiseNotice('projectNotice', { kind: 'error', message: uiText('notices').presetRejected(parsed.name) });
     if (nextGraph) revalidateShaders(nextGraph);
   },
 
@@ -8465,7 +8481,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
     // develop families only — refuse/ignore structural at create time (semantic 1).
     const developFamilies = families.filter(isDevelopFamily);
     if (developFamilies.length === 0) {
-      raiseNotice('projectNotice', { kind: 'error', message: 'a shared look needs at least one develop family checked' });
+      raiseNotice('projectNotice', { kind: 'error', message: uiText('notices').sharedLookNeedsFamily });
       return;
     }
 
@@ -8514,12 +8530,12 @@ export const useAppStore = create<AppState>((rawSet, get) => {
     if (!devNode) {
       raiseNotice('projectNotice', {
         kind: 'error',
-        message: `created shared look "${trimmed}", but this photo is not linked to it — its active output has no Develop node`,
+        message: uiText('notices').sharedLookCreatedNoDevelop(trimmed),
       });
       return;
     }
     if (devNode.link) {
-      raiseNotice('projectNotice', { kind: 'error', message: 'this photo is already linked to a shared look — unlink it first' });
+      raiseNotice('projectNotice', { kind: 'error', message: uiText('notices').alreadyLinked });
       return;
     }
     const materializedFrom = await sha256Hex(new TextEncoder().encode(content).buffer);
@@ -8529,7 +8545,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
       const name = primaryPath.split('/').pop() ?? primaryPath;
       raiseNotice('projectNotice', {
         kind: 'error',
-        message: `created shared look "${trimmed}", but ${name} is not linked to it — another photo was opened meanwhile`,
+        message: uiText('notices').sharedLookCreatedPhotoLeft(trimmed, name),
       });
       return;
     }
@@ -8545,14 +8561,14 @@ export const useAppStore = create<AppState>((rawSet, get) => {
       seq: nextUndoSeq(),
       at: Date.now(),
       kind: 'sync',
-      label: `Create shared look "${trimmed}"`,
+      label: uiText('notices').undo.createSharedLook(trimmed),
       targets: [primaryPath],
       before: { [primaryPath]: before },
       after: { [primaryPath]: after },
     };
     set((st) => ({ undoStack: pushUndoEntry(st.undoStack, entry) }));
     await get().refreshPlaylistStatus();
-    raiseNotice('projectNotice', { kind: 'success', message: `created shared look "${trimmed}" and linked this photo to it` });
+    raiseNotice('projectNotice', { kind: 'success', message: uiText('notices').sharedLookCreated(trimmed) });
   },
 
   async linkPhotosToLook(targets, slug) {
@@ -8564,7 +8580,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
 
     const lookText = await window.silverbox.sharedLookRead(project.dir, slug);
     if (!lookText) {
-      raiseNotice('projectNotice', { kind: 'error', message: `shared look "${slug}" could not be read` });
+      raiseNotice('projectNotice', { kind: 'error', message: uiText('notices').sharedLookReadFailed(slug) });
       return;
     }
     let parsed: ParsedPreset;
@@ -8572,12 +8588,12 @@ export const useAppStore = create<AppState>((rawSet, get) => {
       parsed = parsePresetFile(lookText);
     } catch (err) {
       console.warn(`shared look "${slug}" could not be parsed:`, err);
-      raiseNotice('projectNotice', { kind: 'error', message: `shared look "${slug}" is corrupt and could not be linked` });
+      raiseNotice('projectNotice', { kind: 'error', message: uiText('notices').sharedLookCorruptNotLinked(slug) });
       return;
     }
     const offeredFamilies = (parsed.includes ?? []).filter(isKnownFamilyId).filter(isDevelopFamily);
     if (offeredFamilies.length === 0) {
-      raiseNotice('projectNotice', { kind: 'error', message: `shared look "${slug}" offers no develop families to follow` });
+      raiseNotice('projectNotice', { kind: 'error', message: uiText('notices').sharedLookNoFamiliesToFollow(slug) });
       return;
     }
     const lookDevelop = parsed.look.nodes.find((n) => n.kind === DEVELOP_KIND)?.develop ?? defaultDevelopParams();
@@ -8765,7 +8781,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
         seq: nextUndoSeq(),
         at: Date.now(),
         kind: 'sync',
-        label: `Link ${writtenTargets.length} photo${writtenTargets.length === 1 ? '' : 's'} to "${parsed.name}"`,
+        label: uiText('notices').undo.linkPhotos(writtenTargets.length, parsed.name),
         targets: writtenTargets,
         before,
         after,
@@ -8776,11 +8792,12 @@ export const useAppStore = create<AppState>((rawSet, get) => {
       await get().refreshPlaylistStatus();
     }
 
-    const skipSuffix = alreadyLinkedCount > 0 ? `; ${alreadyLinkedCount} already linked, skipped` : '';
-    const errorSuffix = errorCount > 0 ? ` (${errorCount} error${errorCount === 1 ? '' : 's'})` : '';
+    const t = uiText('notices');
+    const skipSuffix = alreadyLinkedCount > 0 ? t.skippedAlreadyLinked(alreadyLinkedCount) : '';
+    const errorSuffix = errorCount > 0 ? t.errors(errorCount) : '';
     raiseNotice('projectNotice', {
       kind: errorCount > 0 ? 'error' : 'success',
-      message: `linked ${writtenTargets.length} photo${writtenTargets.length === 1 ? '' : 's'} to "${parsed.name}" — ${totalFollowed} group${totalFollowed === 1 ? '' : 's'} followed, ${totalIndividual} individual${skipSuffix}${errorSuffix}`,
+      message: `${t.linked(writtenTargets.length, parsed.name, totalFollowed, totalIndividual)}${skipSuffix}${errorSuffix}`,
     });
   },
 
@@ -8797,7 +8814,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
     const slug = node.link.look;
     const lookText = await window.silverbox.sharedLookRead(project.dir, slug);
     if (!lookText) {
-      raiseNotice('projectNotice', { kind: 'error', message: `shared look "${slug}" could not be read` });
+      raiseNotice('projectNotice', { kind: 'error', message: uiText('notices').sharedLookReadFailed(slug) });
       return;
     }
     let parsed: ParsedPreset;
@@ -8805,14 +8822,14 @@ export const useAppStore = create<AppState>((rawSet, get) => {
       parsed = parsePresetFile(lookText);
     } catch (err) {
       console.warn(`shared look "${slug}" could not be parsed:`, err);
-      raiseNotice('projectNotice', { kind: 'error', message: `shared look "${slug}" is corrupt` });
+      raiseNotice('projectNotice', { kind: 'error', message: uiText('notices').sharedLookCorrupt(slug) });
       return;
     }
     const offeredFamilies = (parsed.includes ?? []).filter(isKnownFamilyId).filter(isDevelopFamily);
     if (!offeredFamilies.includes(family)) {
       // Orphaned override (parent spec §4.2): the look body dropped this
       // family — the fork survives as local, nothing to revert to.
-      raiseNotice('projectNotice', { kind: 'error', message: `shared look "${slug}" no longer offers ${family}` });
+      raiseNotice('projectNotice', { kind: 'error', message: uiText('notices').sharedLookNoFamily(slug, family) });
       return;
     }
     const lookDevelop = parsed.look.nodes.find((n) => n.kind === DEVELOP_KIND)?.develop ?? defaultDevelopParams();
@@ -8827,7 +8844,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
       nodes: s.graph.nodes.map((n) => (n.id === nodeId ? { ...n, develop: newDevelop, link: newLink } : n)),
     };
     if (unwritableLook(after, 'shared look revert', primaryPath)) {
-      raiseNotice('projectNotice', { kind: 'error', message: 'not reverted: the result would not open again' });
+      raiseNotice('projectNotice', { kind: 'error', message: uiText('notices').revertRejected });
       return;
     }
     if (!isOpenDocument(openDoc)) return; // another photo opened meanwhile
@@ -8838,7 +8855,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
       seq: nextUndoSeq(),
       at: Date.now(),
       kind: 'sync',
-      label: `Revert ${family} to shared look`,
+      label: uiText('notices').undo.revertFamily(family),
       targets: [primaryPath],
       before: { [primaryPath]: before },
       after: { [primaryPath]: after },
@@ -8860,7 +8877,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
     const slug = node.link.look;
     const lookText = await window.silverbox.sharedLookRead(project.dir, slug);
     if (!lookText) {
-      raiseNotice('projectNotice', { kind: 'error', message: `shared look "${slug}" could not be read` });
+      raiseNotice('projectNotice', { kind: 'error', message: uiText('notices').sharedLookReadFailed(slug) });
       return;
     }
     let parsed: ParsedPreset;
@@ -8868,12 +8885,12 @@ export const useAppStore = create<AppState>((rawSet, get) => {
       parsed = parsePresetFile(lookText);
     } catch (err) {
       console.warn(`shared look "${slug}" could not be parsed:`, err);
-      raiseNotice('projectNotice', { kind: 'error', message: `shared look "${slug}" is corrupt` });
+      raiseNotice('projectNotice', { kind: 'error', message: uiText('notices').sharedLookCorrupt(slug) });
       return;
     }
     const offeredFamilies = (parsed.includes ?? []).filter(isKnownFamilyId).filter(isDevelopFamily);
     if (offeredFamilies.length === 0) {
-      raiseNotice('projectNotice', { kind: 'error', message: `shared look "${slug}" offers no develop families` });
+      raiseNotice('projectNotice', { kind: 'error', message: uiText('notices').sharedLookNoFamilies(slug) });
       return;
     }
     const lookDevelop = parsed.look.nodes.find((n) => n.kind === DEVELOP_KIND)?.develop ?? defaultDevelopParams();
@@ -8887,7 +8904,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
       nodes: s.graph.nodes.map((n) => (n.id === nodeId ? { ...n, develop: newDevelop, link: newLink } : n)),
     };
     if (unwritableLook(after, 'shared look revert', primaryPath)) {
-      raiseNotice('projectNotice', { kind: 'error', message: 'not reverted: the result would not open again' });
+      raiseNotice('projectNotice', { kind: 'error', message: uiText('notices').revertRejected });
       return;
     }
     if (!isOpenDocument(openDoc)) return; // another photo opened meanwhile
@@ -8898,7 +8915,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
       seq: nextUndoSeq(),
       at: Date.now(),
       kind: 'sync',
-      label: 'Reset all families to shared look',
+      label: uiText('notices').undo.resetToSharedLook,
       targets: [primaryPath],
       before: { [primaryPath]: before },
       after: { [primaryPath]: after },
@@ -8923,7 +8940,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
       seq: nextUndoSeq(),
       at: Date.now(),
       kind: 'sync',
-      label: 'Unlink from shared look',
+      label: uiText('notices').undo.unlink,
       targets: [primaryPath],
       before: { [primaryPath]: before },
       after: { [primaryPath]: after },
@@ -8947,7 +8964,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
     // DeleteSharedLookUndoEntry's own doc comment.
     const lookText = await window.silverbox.sharedLookRead(project.dir, slug);
     if (lookText === null) {
-      raiseNotice('projectNotice', { kind: 'error', message: `shared look "${slug}" could not be read — nothing deleted` });
+      raiseNotice('projectNotice', { kind: 'error', message: uiText('notices').sharedLookNotDeleted(slug) });
       return;
     }
 
@@ -9033,7 +9050,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
       seq: nextUndoSeq(),
       at: Date.now(),
       kind: 'delete-shared-look',
-      label: `Delete shared look (${writtenTargets.length} follower${writtenTargets.length === 1 ? '' : 's'} unlinked)`,
+      label: uiText('notices').undo.deleteSharedLook(writtenTargets.length),
       projectDir: project.dir,
       slug,
       lookText,
@@ -9049,10 +9066,11 @@ export const useAppStore = create<AppState>((rawSet, get) => {
       await get().refreshPlaylistStatus();
     }
 
-    const errorSuffix = errorCount > 0 ? ` (${errorCount} error${errorCount === 1 ? '' : 's'})` : '';
+    const t = uiText('notices');
+    const errorSuffix = errorCount > 0 ? t.errors(errorCount) : '';
     raiseNotice('projectNotice', {
       kind: errorCount > 0 ? 'error' : 'success',
-      message: `deleted shared look — ${writtenTargets.length} follower${writtenTargets.length === 1 ? '' : 's'} unlinked${errorSuffix}`,
+      message: `${t.sharedLookDeleted(writtenTargets.length)}${errorSuffix}`,
     });
   },
 
@@ -9072,7 +9090,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
     if (!primaryPath || s.imageStatus !== 'ready') return; // UI gates the button on this — silent, same posture as every sibling shared-look action
     const project = s.project;
     if (!project) {
-      raiseNotice('projectNotice', { kind: 'error', message: 'no active project — nothing to publish' });
+      raiseNotice('projectNotice', { kind: 'error', message: uiText('notices').publishNoProject });
       return;
     }
 
@@ -9081,7 +9099,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
     const scope = chainScope(s.graph, s.activeOutputId);
     const devNode = s.graph.nodes.find((n) => n.kind === DEVELOP_KIND && scope.has(n.id) && !!n.link);
     if (!devNode || !devNode.link) {
-      raiseNotice('projectNotice', { kind: 'error', message: 'no linked look on this photo — nothing to publish' });
+      raiseNotice('projectNotice', { kind: 'error', message: uiText('notices').publishNoLink });
       return;
     }
     const slug = devNode.link.look;
@@ -9089,13 +9107,13 @@ export const useAppStore = create<AppState>((rawSet, get) => {
     // develop families only — same create-time guard createSharedLook uses.
     const developFamilies = families.filter(isDevelopFamily);
     if (developFamilies.length === 0) {
-      raiseNotice('projectNotice', { kind: 'error', message: 'publish needs at least one develop family checked' });
+      raiseNotice('projectNotice', { kind: 'error', message: uiText('notices').publishNeedsFamily });
       return;
     }
 
     const lookTextBefore = await window.silverbox.sharedLookRead(project.dir, slug);
     if (lookTextBefore === null) {
-      raiseNotice('projectNotice', { kind: 'error', message: `shared look "${slug}" could not be read — nothing published` });
+      raiseNotice('projectNotice', { kind: 'error', message: uiText('notices').publishReadFailed(slug) });
       return;
     }
     let parsedBefore: ParsedPreset;
@@ -9103,7 +9121,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
       parsedBefore = parsePresetFile(lookTextBefore);
     } catch (err) {
       console.warn(`publishToSharedLook: shared look "${slug}" could not be parsed:`, err);
-      raiseNotice('projectNotice', { kind: 'error', message: `shared look "${slug}" is corrupt — nothing published` });
+      raiseNotice('projectNotice', { kind: 'error', message: uiText('notices').publishCorrupt(slug) });
       return;
     }
 
@@ -9247,7 +9265,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
       seq: nextUndoSeq(),
       at: Date.now(),
       kind: 'publish',
-      label: `Publish "${parsedBefore.name}" → ${targets.length} photo${targets.length === 1 ? '' : 's'}`,
+      label: uiText('notices').undo.publish(parsedBefore.name, targets.length),
       projectDir: project.dir,
       slug,
       lookTextBefore,
@@ -9264,10 +9282,11 @@ export const useAppStore = create<AppState>((rawSet, get) => {
     await get().refreshSharedLooks();
     await get().refreshPlaylistStatus();
 
-    const errorSuffix = errorCount > 0 ? ` (${errorCount} error${errorCount === 1 ? '' : 's'})` : '';
+    const t = uiText('notices');
+    const errorSuffix = errorCount > 0 ? t.errors(errorCount) : '';
     raiseNotice('projectNotice', {
       kind: errorCount > 0 ? 'error' : 'success',
-      message: `published "${parsedBefore.name}" — applied to ${targets.length} photo${targets.length === 1 ? '' : 's'}${errorSuffix}`,
+      message: `${t.published(parsedBefore.name, targets.length)}${errorSuffix}`,
     });
   },
 
@@ -9303,7 +9322,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
         continue;
       }
       if (text === cached) continue; // our own write's echo, or truly unchanged
-      await maybeDeferOrReMaterialize(slug, name, cached, text, `共通ルック「${name}」の外部編集`);
+      await maybeDeferOrReMaterialize(slug, name, cached, text, uiText('notices').undo.sharedLookEditedOutside(name));
     }
   },
 
@@ -9358,7 +9377,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
       if (!inputNode) return {};
       const geometry = clampGeometry(geo);
       return {
-        ...pushHistory(s, coalesceKey, { label: 'Edit crop / straighten' }),
+        ...pushHistory(s, coalesceKey, { label: uiText('notices').undo.editCrop }),
         graph: {
           ...s.graph,
           nodes: s.graph.nodes.map((n) => (n.id === inputNode.id ? { ...n, geometry } : n)),
@@ -9374,7 +9393,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
       if (!inputNode) return {};
       const lens = clampLens(lensParams);
       return {
-        ...pushHistory(s, coalesceKey, { label: 'Edit lens correction' }),
+        ...pushHistory(s, coalesceKey, { label: uiText('notices').undo.editLens }),
         graph: {
           ...s.graph,
           nodes: s.graph.nodes.map((n) => (n.id === inputNode.id ? { ...n, lens } : n)),
@@ -9420,7 +9439,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
         exportWarnings: result.warnings ?? [],
       });
     } catch (err) {
-      set({ exportStatus: 'error', exportError: err instanceof Error ? err.message : String(err) });
+      set({ exportStatus: 'error', exportError: errorText(err) });
     }
   },
 
@@ -9476,7 +9495,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
         // Every file comes from the photo and the document this export
         // started with: an undo, or an open from the Finder, can change both
         // between two files.
-        if (get().imagePath !== imagePath) throw new Error('another photo was opened during the export — the remaining outputs were not written');
+        if (get().imagePath !== imagePath) throw new Error(uiText('notices').outputsInterrupted);
         const { warnings = [], ...written } = await exportOnePath(outPath, node.id, opts, true, undefined, undefined, graph);
         last = written;
         paths.push(outPath);
@@ -9489,7 +9508,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
         exportWarnings,
       });
     } catch (err) {
-      set({ exportStatus: 'error', exportError: err instanceof Error ? err.message : String(err), exportWarnings });
+      set({ exportStatus: 'error', exportError: errorText(err), exportWarnings });
     }
   },
 
@@ -9520,7 +9539,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
       const pre = get().batchExportPrecondition();
       if (pre.kind === 'blocked' || pre.kind === 'cannot-save') return { started: false, precondition: pre };
       if (saved && pre.kind !== 'ready') {
-        return { started: false, precondition: { kind: 'cannot-save', reason: 'the open photo still has unsaved edits after saving' } };
+        return { started: false, precondition: { kind: 'cannot-save', reason: uiText('notices').stillUnsaved } };
       }
       if (pre.kind === 'needs-save-confirmation' && !opts.saveFirst) return { started: false, precondition: pre };
       // A5: a destination that takes no file fails every photo after its
@@ -9533,7 +9552,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
         if (checks >= BATCH_DESTINATION_CHECKS) {
           return {
             started: false,
-            precondition: { kind: 'cannot-save', reason: 'the selection kept changing while its folders were checked — try again' },
+            precondition: { kind: 'cannot-save', reason: uiText('notices').selectionKeptChanging },
           };
         }
         checks++;
@@ -9553,13 +9572,13 @@ export const useAppStore = create<AppState>((rawSet, get) => {
       try {
         await get().saveGraph();
       } catch (err) {
-        const reason = `saving the open photo failed: ${err instanceof Error ? err.message : String(err)}`;
+        const reason = uiText('notices').saveFailed(errorText(err));
         return { started: false, precondition: { kind: 'cannot-save', reason } };
       }
       if (get().graph !== savedGraph) {
         return {
           started: false,
-          precondition: { kind: 'cannot-save', reason: 'the open photo was edited while it was being saved — try again' },
+          precondition: { kind: 'cannot-save', reason: uiText('notices').editedWhileSaving },
         };
       }
       saved = true;
@@ -9614,14 +9633,14 @@ export const useAppStore = create<AppState>((rawSet, get) => {
               activeOutputId: restore.activeOutputId !== null && ids.has(restore.activeOutputId) ? restore.activeOutputId : null,
             });
           } else {
-            restoreError = `could not reopen ${restore.imagePath}: ${s.imageError ?? 'unknown error'}`;
+            restoreError = uiText('notices').reopenFailed(restore.imagePath, s.imageError ?? uiText('notices').unknownError);
           }
         } else {
           cancelAutosaveTimer();
           set(emptyPhotoFields());
         }
       } catch (err) {
-        restoreError = `could not reopen ${restore.imagePath}: ${err instanceof Error ? err.message : String(err)}`;
+        restoreError = uiText('notices').reopenFailed(`${restore.imagePath}`, errorText(err));
       } finally {
         // Always: the list and selection come back, and the undo stack loses
         // whatever the batch's profile-curve swaps pushed (A10, "undo は増えない").
@@ -9640,7 +9659,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
         setExternalRunsSuspended(false);
         for (let i = results.length; i < photos.length; i++) {
           // only reachable if the loop itself threw — report the rest honestly
-          results.push({ input: photos[i]!, status: 'failed', outputs: [], warnings: [], error: 'the batch export stopped unexpectedly' });
+          results.push({ input: photos[i]!, status: 'failed', outputs: [], warnings: [], error: uiText('notices').batchStopped });
         }
         const summary = summarizeBatchResults(results, results.some((r) => r.status === 'skipped'), restoreError);
         set((s) => ({ batchExport: { ...(s.batchExport ?? { total: photos.length, completed: photos.length, cancelRequested: false }), running: false, currentPath: null, summary } }));
@@ -10147,7 +10166,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
       });
       set({ exportStatus: 'idle', exportLutInfo: { count: result.paths.length, paths: result.paths, skipped } });
     } catch (err) {
-      set({ exportStatus: 'error', exportError: err instanceof Error ? err.message : String(err) });
+      set({ exportStatus: 'error', exportError: errorText(err) });
     }
   },
 
@@ -10173,7 +10192,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
         seq: nextUndoSeq(),
         at: Date.now(),
         kind: 'rating',
-        label: `Set rating to ${next}`,
+        label: uiText('notices').undo.setRating(next),
         target: photo.imagePath,
         before: s.sidecarRating,
       };
@@ -10228,7 +10247,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
         seq: nextUndoSeq(),
         at: Date.now(),
         kind: 'rating',
-        label: `Set rating to ${next}`,
+        label: uiText('notices').undo.setRating(next),
         target: ownerPhotoPath,
         before,
         after: next,
@@ -10261,7 +10280,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
         seq: nextUndoSeq(),
         at: Date.now(),
         kind: 'flag',
-        label: next === 'pick' ? 'Pick' : next === 'reject' ? 'Reject' : 'Unflag',
+        label: flagUndoLabel(next),
         target: photo.imagePath,
         before: s.sidecarFlag,
       };
@@ -10327,7 +10346,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
         seq: nextUndoSeq(),
         at: Date.now(),
         kind: 'flag',
-        label: next === 'pick' ? 'Pick' : next === 'reject' ? 'Reject' : 'Unflag',
+        label: flagUndoLabel(next),
         target: ownerPhotoPath,
         before,
         after: next,
@@ -10580,7 +10599,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
       seq: nextUndoSeq(),
       at: Date.now(),
       kind: 'sync',
-      label: `Apply "${parsed.name}" to ${writtenTargets.length} look${writtenTargets.length === 1 ? '' : 's'}`,
+      label: uiText('notices').undo.applyPresetTo(parsed.name, writtenTargets.length),
       targets: writtenTargets,
       before,
       after,
@@ -10591,12 +10610,13 @@ export const useAppStore = create<AppState>((rawSet, get) => {
     get().bumpLookVersion(writtenTargets);
     await get().refreshPlaylistStatus();
 
-    const skipParts = Object.entries(skippedByFamily).map(([fam, n]) => `${fam} on ${n} (incompatible chain)`);
-    const skipSuffix = skipParts.length > 0 ? `; skipped ${skipParts.join(', ')}` : '';
-    const errorSuffix = errorCount > 0 ? ` (${errorCount} error${errorCount === 1 ? '' : 's'})` : '';
+    const t = uiText('notices');
+    const skipParts = Object.entries(skippedByFamily).map(([fam, n]) => t.incompatibleFamily(fam, n));
+    const skipSuffix = skipParts.length > 0 ? t.skipped(skipParts.join(t.separator)) : '';
+    const errorSuffix = errorCount > 0 ? t.errors(errorCount) : '';
     raiseNotice('projectNotice', {
       kind: errorCount > 0 ? 'error' : 'success',
-      message: `applied "${parsed.name}" to ${writtenTargets.length} photo${writtenTargets.length === 1 ? '' : 's'}${skipSuffix}${errorSuffix}`,
+      message: `${t.presetApplied(parsed.name, writtenTargets.length)}${skipSuffix}${errorSuffix}`,
     });
   },
 
@@ -10618,7 +10638,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
       seq: nextUndoSeq(),
       at: Date.now(),
       kind: 'remove-photos',
-      label: `Remove ${removed.length} photo${removed.length === 1 ? '' : 's'} from project`,
+      label: uiText('notices').undo.removePhotos(removed.length),
       projectDir: project.dir,
       removed,
     };
@@ -10706,7 +10726,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
     try {
       text = await window.silverbox.readSidecar(legacySidecarImportNotice.sidecarPath);
     } catch (err) {
-      set({ sidecarNotice: `could not import legacy sidecar: ${err instanceof Error ? err.message : String(err)}` });
+      set({ sidecarNotice: uiText('notices').legacyImportFailed(errorText(err)) });
       return;
     }
     if (!isOpenDocument(openDoc)) return; // another photo opened meanwhile
@@ -10726,7 +10746,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
       // usedSidecar/seedDefaultLook semantics) instead of duplicating it.
       await get().openImageByPath(imagePath, { keepFolderContext: true });
     } catch (err) {
-      set({ sidecarNotice: `legacy sidecar is unreadable, nothing imported: ${err instanceof Error ? err.message : String(err)}` });
+      set({ sidecarNotice: uiText('notices').legacyUnreadable(errorText(err)) });
     }
   },
 
@@ -10739,7 +10759,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
     } catch (err) {
       raiseNotice('projectNotice', {
         kind: 'error',
-        message: `could not read ${dir}: ${err instanceof Error ? err.message : String(err)}`,
+        message: uiText('notices').folderReadFailed(dir, errorText(err)),
       });
       return { imported: 0, skippedExisting: 0, skippedUnreadable: 0 };
     }
@@ -10792,7 +10812,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
     // stay on screen forever.
     raiseNotice('projectNotice', {
       kind: skippedUnreadable > 0 ? 'error' : 'success',
-      message: `imported ${imported} look${imported === 1 ? '' : 's'} (${skippedExisting} skipped: already in project, ${skippedUnreadable} unreadable)`,
+      message: uiText('notices').looksImported(imported, skippedExisting, skippedUnreadable),
     });
     // NG3 fix pack: one shared refresh (folderEntries repaint + the
     // CURRENT photo's own missing check), not another one-off
@@ -10828,7 +10848,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
       raiseNotice('relinkMismatchNotice', {
         playlistIndex,
         newPath,
-        message: `${newPath.split('/').pop() ?? newPath}: fingerprint differs — relink anyway?`,
+        message: uiText('notices').relinkMismatch(newPath.split('/').pop() ?? newPath),
       });
       return 'mismatch';
     }
@@ -10880,7 +10900,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
     const basenameHint = row.path.split('/').pop() ?? row.path;
     const candidate = await window.silverbox.scanFolderForRelink(dir, basenameHint, expectedFingerprint);
     if (candidate === null) {
-      raiseNotice('projectNotice', { kind: 'error', message: `no matching photo found in ${dir}` });
+      raiseNotice('projectNotice', { kind: 'error', message: uiText('notices').relinkNotFound(dir) });
       return 'no-match';
     }
     // main already did whatever verification is possible this round trip —
@@ -10890,7 +10910,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
   },
 
   async saveQuickProjectAs(destDir) {
-    if (batchExportBlocks()) return { ok: false, message: 'a batch export is running' };
+    if (batchExportBlocks()) return { ok: false, message: uiText('notices').batchRunning };
     const project = get().project;
     // Per-launch quick project (item A): `settings.quickProjectDir` is now a
     // ROOT, never equal to any real project's own `dir` (including the
@@ -10900,11 +10920,11 @@ export const useAppStore = create<AppState>((rawSet, get) => {
     // exact-pin case.
     const quickDir = window.silverbox.testFlags.projectDirOverride ?? get().quickSessionDir;
     if (!project || !quickDir || project.dir !== quickDir) {
-      return { ok: false, message: 'only the Quick project can be saved as a new project' };
+      return { ok: false, message: uiText('notices').onlyQuickProject };
     }
     const normalize = (p: string) => p.replace(/\/+$/, '');
     if (normalize(destDir) === normalize(quickDir) || normalize(destDir).startsWith(`${normalize(quickDir)}/`)) {
-      return { ok: false, message: 'destination cannot be inside the Quick project' };
+      return { ok: false, message: uiText('notices').destinationInsideQuick };
     }
     const lookNames = project.photos.map((p) => p.look);
     const lookPrefix = `${project.dir}/looks/`;
@@ -10928,7 +10948,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
     } catch (err) {
       endMove();
       reopenStopped();
-      return { ok: false, message: `could not save the open photo first: ${err instanceof Error ? err.message : String(err)}` };
+      return { ok: false, message: uiText('notices').saveBeforeMoveFailed(errorText(err)) };
     }
     await Promise.all(lookNames.map((name) => lookSavesSettled(lookPrefix + name)));
     let moveResult: MoveProjectFilesResult;
@@ -10942,7 +10962,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
       // does mean nothing moved and nothing should be touched here.
       endMove();
       reopenStopped();
-      return { ok: false, message: `could not move project files: ${err instanceof Error ? err.message : String(err)}` };
+      return { ok: false, message: uiText('notices').moveFailed(errorText(err)) };
     }
     // NG fix pack (CRITICAL — "Save as project… fails and fails SILENTLY"):
     // a row whose look had NO file to move (`missingLook`, an opened-but-
@@ -10993,12 +11013,13 @@ export const useAppStore = create<AppState>((rawSet, get) => {
     // until dismissed. Reuses `projectNotice`, same banner every other
     // project-op completion already surfaces through (no new modal
     // framework) — this is also the fix for "surfaces nothing on failure".
-    const parts = [`moved ${moveResult.moved}`];
-    if (moveResult.missingLook > 0) parts.push(`${moveResult.missingLook} no look yet`);
-    if (moveResult.failed.length > 0) parts.push(`${moveResult.failed.length} failed`);
+    const t = uiText('notices');
+    const parts = [t.movedCount(moveResult.moved)];
+    if (moveResult.missingLook > 0) parts.push(t.noLookCount(moveResult.missingLook));
+    if (moveResult.failed.length > 0) parts.push(t.failedCount(moveResult.failed.length));
     raiseNotice('projectNotice', {
       kind: moveResult.failed.length > 0 ? 'error' : 'success',
-      message: `saved as project "${name}": ${parts.join(', ')}`,
+      message: t.savedAsProject(name, parts.join(t.separator)),
     });
     return { ok: true };
   },
@@ -11029,7 +11050,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
       set({
         sidecarHotReloadNotice: {
           kind: 'pending',
-          message: 'sidecar changed on disk — Reload (discards your unsaved edits)',
+          message: uiText('notices').sidecarChanged,
         },
       });
       return;
@@ -11042,7 +11063,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
       return patch;
     });
     if (nextGraph) revalidateShaders(nextGraph);
-    const notice = { kind: 'reloaded' as const, message: 'sidecar reloaded from disk' };
+    const notice = { kind: 'reloaded' as const, message: uiText('notices').sidecarReloaded };
     set({ sidecarHotReloadNotice: notice });
     setTimeout(() => {
       if (get().sidecarHotReloadNotice === notice) set({ sidecarHotReloadNotice: null });
@@ -11155,6 +11176,9 @@ export const useAppStore = create<AppState>((rawSet, get) => {
 // preload bridge) exists — always true in the real app; guarded for safety
 // under any non-Electron test harness that imports this module directly.
 if (typeof window !== 'undefined' && window.silverbox) {
+  // The texts follow `settings.language` whoever changes it. The language is not part of the
+  // document: nothing here touches the graph, the undo stack or the dirty flag.
+  useAppStore.subscribe((s) => setLanguageSetting(s.settings.language));
   void window.silverbox.settingsGet().then((settings) => {
     useAppStore.setState({ settings });
   });

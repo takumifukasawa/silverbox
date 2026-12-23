@@ -2,7 +2,6 @@ import { useState } from 'react';
 import { useAppStore } from '../store/appStore';
 import { batchExportPhotoPaths } from '../store/batchExport';
 import {
-  describeExportOverrides,
   hasExportOverride,
   outputName,
   resolveExportSettings,
@@ -23,11 +22,15 @@ import {
   type SettingKey,
 } from './ExportSettingsRows';
 import { Button, Dialog, DialogRow, Select } from './kit';
+import { reasonText } from '../store/reasonText';
+import { overridesBadge } from './nodeText';
+import { useText } from '../i18n';
 import { useScrollIntoView } from './useScrollIntoView';
 
 function OutputTargetRow({ outputs, value, disabled, onChange }: FieldRowProps<string> & { outputs: GraphNode[] }) {
+  const t = useText('exportDialogs');
   return (
-    <DialogRow label="Output" title="Which output(s) to render and write" htmlFor="export-output-target">
+    <DialogRow label={t.output} title={t.outputTip} htmlFor="export-output-target">
       <Select
         id="export-output-target"
         data-testid="export-output-target"
@@ -36,7 +39,7 @@ function OutputTargetRow({ outputs, value, disabled, onChange }: FieldRowProps<s
         onChange={(ev) => onChange(ev.target.value)}
       >
         {outputs.map((n) => {
-          const badge = describeExportOverrides(n);
+          const badge = overridesBadge(n.export);
           return (
             <option key={n.id} value={n.id}>
               {outputName(n)}
@@ -44,7 +47,7 @@ function OutputTargetRow({ outputs, value, disabled, onChange }: FieldRowProps<s
             </option>
           );
         })}
-        <option value="all">All outputs</option>
+        <option value="all">{t.allOutputs}</option>
       </Select>
     </DialogRow>
   );
@@ -52,16 +55,17 @@ function OutputTargetRow({ outputs, value, disabled, onChange }: FieldRowProps<s
 
 /** "All outputs": what each file will be written with; "→" marks a value the output sets itself. */
 function EffectiveSettingsTable({ outputs, defaults }: { outputs: GraphNode[]; defaults: ExportOverrides }) {
+  const t = useText('exportDialogs');
   return (
     <div className="export-effective">
       <table data-testid="export-effective-table">
-        <caption>Used for each output (→ = output setting)</caption>
+        <caption>{t.effectiveCaption}</caption>
         <thead>
           <tr>
-            <th scope="col">Output</th>
-            {SETTING_COLUMNS.map((c) => (
-              <th key={c.key} scope="col">
-                {c.label}
+            <th scope="col">{t.output}</th>
+            {SETTING_COLUMNS.map((key) => (
+              <th key={key} scope="col">
+                {t.settings[key]}
               </th>
             ))}
           </tr>
@@ -74,7 +78,7 @@ function EffectiveSettingsTable({ outputs, defaults }: { outputs: GraphNode[]; d
                 <th scope="row" title={outputName(node)}>
                   {outputName(node)}
                 </th>
-                {SETTING_COLUMNS.map(({ key }) => {
+                {SETTING_COLUMNS.map((key) => {
                   const overridden = hasExportOverride(node, key);
                   return (
                     <td key={key} data-setting={key} className={overridden ? 'overridden' : undefined}>
@@ -94,10 +98,11 @@ function EffectiveSettingsTable({ outputs, defaults }: { outputs: GraphNode[]; d
 
 /** Every warning of the last export in full, scrolled into view: in a low window it is below the fold. */
 function ExportWarnings({ warnings }: { warnings: string[] }) {
+  const t = useText('exportDialogs');
   const root = useScrollIntoView<HTMLDivElement>(warnings);
   return (
     <div ref={root} className="export-warnings" role="status" data-testid="export-warnings">
-      {warnings.length} warning{warnings.length === 1 ? '' : 's'}
+      {t.warnings(warnings.length)}
       <ul>
         {warnings.map((w, i) => (
           <li key={i}>{w}</li>
@@ -145,6 +150,7 @@ export function ExportDialog() {
 
 /** Mounted only while open, so the output target starts at the active output every time. */
 function SingleExportDialog({ form }: { form: ExportForm }) {
+  const t = useText('exportDialogs');
   const setOpen = useAppStore((s) => s.setExportDialogOpen);
   const graph = useAppStore((s) => s.graph);
   const activeOutputId = useAppStore((s) => s.activeOutputId);
@@ -188,7 +194,7 @@ function SingleExportDialog({ form }: { form: ExportForm }) {
 
   return (
     <Dialog
-      title="Export"
+      title={t.title}
       testId="export-dialog"
       className="export-dialog"
       onBackdropClick={() => !exporting && setOpen(false)}
@@ -197,17 +203,17 @@ function SingleExportDialog({ form }: { form: ExportForm }) {
       footer={
         <>
           <Button onClick={() => setOpen(false)} disabled={exporting} data-testid="export-close-button">
-            Close
+            {t.close}
           </Button>
           <Button variant="primary" onClick={runExport} disabled={exporting || outputs.length === 0} data-testid="export-run-button">
-            {exporting ? 'Exporting…' : 'Export'}
+            {exporting ? t.exporting : t.export}
           </Button>
         </>
       }
     >
       {outputs.length > 1 && <OutputTargetRow outputs={outputs} value={target} disabled={exporting} onChange={setTarget} />}
       <div className="dialog-group-label" data-testid="export-defaults-label">
-        Defaults (per-output overrides win)
+        {t.defaults}
       </div>
       <ExportDefaultsRows form={form} disabled={exporting} overrideOf={overrideOf} />
       {target === 'all' && <EffectiveSettingsTable outputs={outputs} defaults={defaults} />}
@@ -216,35 +222,35 @@ function SingleExportDialog({ form }: { form: ExportForm }) {
         onClick={runLutExport}
         disabled={exporting || imageStatus !== 'ready'}
         data-testid="export-lut-button"
-        tip="Export the active output's color pipeline as a .cube + Unity/Unreal strip LUTs + a WebGL snippet (geometry, spatial ops and masked local adjustments can't be captured — see the note below)"
+        tip={t.exportLutTip}
       >
-        {exporting ? 'Exporting…' : 'Export LUT (.cube + engine strips)'}
+        {exporting ? t.exporting : t.exportLut}
       </Button>
       {exportLutInfo && (
         <>
           <span className="toolbar-dim" data-testid="export-lut-info">
-            lut: {exportLutInfo.count} file{exportLutInfo.count === 1 ? '' : 's'}
+            {t.lutDone(exportLutInfo.count)}
           </span>
           {exportLutInfo.skipped.length > 0 && (
-            <span className="toolbar-dim" data-testid="export-lut-skipped" title={exportLutInfo.skipped.join('\n')}>
-              LUT excludes: {exportLutInfo.skipped.join('; ')}
+            <span className="toolbar-dim" data-testid="export-lut-skipped" title={exportLutInfo.skipped.map(reasonText).join('\n')}>
+              {t.lutExcludes(exportLutInfo.skipped.map(reasonText).join('; '))}
             </span>
           )}
         </>
       )}
       {exportStatus === 'error' && (
         <span className="toolbar-error" title={exportError ?? ''}>
-          export failed: {exportError}
+          {t.failed(exportError ?? '')}
         </span>
       )}
       {exportBatchInfo ? (
         <span className="toolbar-dim" data-testid="export-info">
-          exported {exportBatchInfo.count} file{exportBatchInfo.count === 1 ? '' : 's'}
+          {t.doneFiles(exportBatchInfo.count)}
         </span>
       ) : (
         exportInfo && (
           <span className="toolbar-dim" data-testid="export-info">
-            exported {exportInfo.width}×{exportInfo.height} ({(exportInfo.bytes / 1024 / 1024).toFixed(1)}MB)
+            {t.doneSize(exportInfo.width, exportInfo.height, (exportInfo.bytes / 1024 / 1024).toFixed(1))}
           </span>
         )
       )}

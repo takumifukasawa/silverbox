@@ -1,5 +1,6 @@
 import { useEffect, useState, type KeyboardEvent } from 'react';
 import { listSnapshots, type SnapshotInfo } from '../engine/graph/snapshots';
+import { useText } from '../i18n';
 import { useAppStore } from '../store/appStore';
 import { keepInWindow } from './keepInWindow';
 import { Button, Dialog, DialogRow, TextField } from './kit';
@@ -14,8 +15,6 @@ type Pending = { kind: 'rename' | 'delete'; target: SnapshotInfo };
 /** Names may repeat and the store takes positions, so an entry is only "the same" when the
  *  position still holds it: an external edit of the look file can reorder the list under us. */
 const sameEntry = (a: SnapshotInfo, b: SnapshotInfo) => a.index === b.index && a.name === b.name && a.createdAt === b.createdAt;
-
-const CHANGED: Result = { ok: false, reason: 'the snapshot list changed — select the snapshot again' };
 
 /** Local "YYYY-MM-DD HH:mm"; '' for a missing or unreadable date. */
 function savedAt(iso: string): string {
@@ -34,6 +33,7 @@ const isSubmit = (ev: KeyboardEvent) => ev.key === 'Enter' && !ev.nativeEvent.is
  * Apply is one undo entry; delete is not undoable, so it asks first.
  */
 export function SnapshotsMenu() {
+  const t = useText('menus');
   const imageStatus = useAppStore((s) => s.imageStatus);
   const imagePath = useAppStore((s) => s.imagePath);
   const fields = useAppStore((s) => s.sidecarUnknownFields);
@@ -69,13 +69,14 @@ export function SnapshotsMenu() {
     if (report(saveSnapshot(saveName))) setSaveName('');
   };
 
+  const changed: Result = { ok: false, reason: t.snapshotsChanged };
   const stillThere = (target: SnapshotInfo) => snapshots.some((s) => sameEntry(s, target));
 
   const confirmRename = () => {
     if (!pending || renameName.trim() === '') return;
     const { target } = pending;
     setPending(null);
-    const result = stillThere(target) ? renameSnapshot(target.index, renameName) : CHANGED;
+    const result = stillThere(target) ? renameSnapshot(target.index, renameName) : changed;
     if (report(result)) setSelection({ ...target, name: renameName.trim() });
   };
 
@@ -84,7 +85,7 @@ export function SnapshotsMenu() {
     const { target } = pending;
     setPending(null);
     // the later entries move up a position: nothing stays selected
-    if (report(stillThere(target) ? deleteSnapshot(target.index) : CHANGED)) setSelection(null);
+    if (report(stillThere(target) ? deleteSnapshot(target.index) : changed)) setSelection(null);
   };
 
   const close = () => {
@@ -96,18 +97,18 @@ export function SnapshotsMenu() {
     <span className="presets-menu">
       <Button
         data-testid="snapshots-button"
-        tip="Named states of this photo: save the whole edit and go back to it later"
+        tip={t.snapshotsTip}
         onClick={() => (open ? close() : setOpen(true))}
       >
-        Snapshots
+        {t.snapshots}
         <CaretIcon />
       </Button>
       {open && (
         <>
           <div className="add-node-menu-backdrop" onClick={close} />
           <div ref={keepInWindow} className="presets-menu-list" data-testid="snapshots-menu">
-            <div className="preset-rows" role="listbox" aria-label="Snapshots of this photo">
-              {snapshots.length === 0 && <div className="preset-row preset-row--empty">No snapshots saved</div>}
+            <div className="preset-rows" role="listbox" aria-label={t.snapshotList}>
+              {snapshots.length === 0 && <div className="preset-row preset-row--empty">{t.noSnapshots}</div>}
               {snapshots.map((s) => (
                 <div
                   key={s.index}
@@ -127,10 +128,10 @@ export function SnapshotsMenu() {
               <Button
                 data-testid="snapshot-apply"
                 disabled={!ready || !selected}
-                tip="Replace the current edit with this snapshot (one undo entry)"
+                tip={t.snapshotApplyTip}
                 onClick={() => selected && report(applySnapshot(selected.index))}
               >
-                Apply
+                {t.apply}
               </Button>
               <Button
                 data-testid="snapshot-rename"
@@ -141,7 +142,7 @@ export function SnapshotsMenu() {
                   setPending({ kind: 'rename', target: selected });
                 }}
               >
-                Rename…
+                {t.snapshotRename}
               </Button>
               <Button
                 variant="danger"
@@ -149,13 +150,13 @@ export function SnapshotsMenu() {
                 disabled={!ready || !selected}
                 onClick={() => selected && setPending({ kind: 'delete', target: selected })}
               >
-                Delete…
+                {t.snapshotDelete}
               </Button>
             </div>
             <div className="presets-menu-row">
               <TextField
-                aria-label="Snapshot name"
-                placeholder="Snapshot name"
+                aria-label={t.snapshotName}
+                placeholder={t.snapshotName}
                 data-testid="snapshot-name"
                 value={saveName}
                 onChange={(ev) => setSaveName(ev.target.value)}
@@ -164,7 +165,7 @@ export function SnapshotsMenu() {
                 }}
               />
               <Button data-testid="snapshot-save" disabled={!ready || saveName.trim() === ''} onClick={save}>
-                Save
+                {t.save}
               </Button>
             </div>
             {error !== null && (
@@ -174,13 +175,13 @@ export function SnapshotsMenu() {
             )}
             {pending?.kind === 'rename' && (
               <Dialog
-                title="Rename snapshot"
+                title={t.snapshotRenameTitle}
                 testId="snapshot-rename-dialog"
                 onBackdropClick={() => setPending(null)}
                 footer={
                   <>
                     <Button data-testid="snapshot-rename-cancel" onClick={() => setPending(null)}>
-                      Cancel
+                      {t.cancel}
                     </Button>
                     <Button
                       variant="primary"
@@ -188,12 +189,12 @@ export function SnapshotsMenu() {
                       disabled={renameName.trim() === ''}
                       onClick={confirmRename}
                     >
-                      Rename
+                      {t.snapshotRenameConfirm}
                     </Button>
                   </>
                 }
               >
-                <DialogRow label="Name" htmlFor="snapshot-rename-name">
+                <DialogRow label={t.snapshotRenameField} htmlFor="snapshot-rename-name">
                   <TextField
                     id="snapshot-rename-name"
                     data-testid="snapshot-rename-name"
@@ -212,21 +213,21 @@ export function SnapshotsMenu() {
             )}
             {pending?.kind === 'delete' && (
               <Dialog
-                title="Delete snapshot"
+                title={t.snapshotDeleteTitle}
                 testId="snapshot-delete-dialog"
                 onBackdropClick={() => setPending(null)}
                 footer={
                   <>
                     <Button data-testid="snapshot-delete-cancel" onClick={() => setPending(null)}>
-                      Cancel
+                      {t.cancel}
                     </Button>
                     <Button variant="danger" data-testid="snapshot-delete-confirm" onClick={confirmDelete}>
-                      Delete
+                      {t.delete}
                     </Button>
                   </>
                 }
               >
-                <div>Delete "{pending.target.name}"? Undo cannot bring it back.</div>
+                <div>{t.snapshotDeleteConfirm(pending.target.name)}</div>
               </Dialog>
             )}
           </div>

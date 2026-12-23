@@ -1,3 +1,4 @@
+import { useText } from '../i18n';
 import { useCompareViewStore, wipeFraction } from '../store/compareViewStore';
 
 /**
@@ -5,6 +6,7 @@ import { useCompareViewStore, wipeFraction } from '../store/compareViewStore';
  * the main viewport, so dragging it never starts a pan.
  */
 export function WipeDivider() {
+  const t = useText('canvas');
   const position = useCompareViewStore((s) => s.wipePosition);
   const setWipePosition = useCompareViewStore((s) => s.setWipePosition);
   return (
@@ -13,7 +15,7 @@ export function WipeDivider() {
       style={{ left: `${position * 100}%` }}
       role="separator"
       aria-orientation="vertical"
-      aria-label="Wipe position"
+      aria-label={t.wipePosition}
       aria-valuenow={Math.round(position * 100)}
       data-testid="wipe-divider"
       onPointerDown={(ev) => {

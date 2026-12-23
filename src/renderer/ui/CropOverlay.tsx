@@ -24,6 +24,7 @@ import {
   type PerspectiveGeometry,
 } from '../engine/graph/perspective';
 import { Button, IconButton, ParamRow, Select, type NumberChange, type ParamDef } from './kit';
+import { useText } from '../i18n';
 import type { ViewportState } from './useCanvasViewport';
 
 /** Corners + edges, clockwise from north-west (drag target ids double as CSS class suffixes). */
@@ -33,25 +34,23 @@ type HandleId = (typeof HANDLES)[number];
 /** The 4 corners get a rotate zone (LR-style: drag OUTSIDE the corner to straighten). */
 const ROTATE_CORNERS = ['nw', 'ne', 'se', 'sw'] as const;
 
-/** Aspect-ratio lock options (UI spec §item4): output-px width/height; 'free'/'original' are resolved dynamically. */
-const RATIO_OPTIONS: { key: string; label: string; ar: number | null }[] = [
-  { key: 'free', label: 'Free', ar: null },
-  { key: 'original', label: 'Original', ar: null },
-  { key: '1:1', label: '1:1', ar: 1 },
-  { key: '3:2', label: '3:2', ar: 3 / 2 },
-  { key: '2:3', label: '2:3', ar: 2 / 3 },
-  { key: '4:3', label: '4:3', ar: 4 / 3 },
-  { key: '16:9', label: '16:9', ar: 16 / 9 },
+/** Aspect-ratio lock options (UI spec §item4): output-px width/height; 'free'/'original' are resolved dynamically. A ratio's key is also its label. */
+const RATIO_OPTIONS: { key: string; ar: number | null }[] = [
+  { key: 'free', ar: null },
+  { key: 'original', ar: null },
+  { key: '1:1', ar: 1 },
+  { key: '3:2', ar: 3 / 2 },
+  { key: '2:3', ar: 2 / 3 },
+  { key: '4:3', ar: 4 / 3 },
+  { key: '16:9', ar: 16 / 9 },
 ];
 
 /** The straighten row, in the displayed (Lightroom) sign: + is clockwise. */
-const ANGLE_DEF: ParamDef = { label: 'Angle', min: -45, max: 45, step: 0.1, default: 0, unit: '°' };
+const ANGLE_DEF: Omit<ParamDef, 'label'> = { min: -45, max: 45, step: 0.1, default: 0, unit: '°' };
 
 /** The keystone rows; the signs are the document's (docs/spec/perspective.md item 1). */
-const PERSPECTIVE_DEFS: { axis: keyof GeometryPerspective; def: ParamDef }[] = [
-  { axis: 'vertical', def: { label: 'Vertical', min: -100, max: 100, step: 1, default: 0 } },
-  { axis: 'horizontal', def: { label: 'Horizontal', min: -100, max: 100, step: 1, default: 0 } },
-];
+const PERSPECTIVE_AXES: (keyof GeometryPerspective)[] = ['vertical', 'horizontal'];
+const PERSPECTIVE_DEF: Omit<ParamDef, 'label'> = { min: -100, max: 100, step: 1, default: 0 };
 
 /** A quarter turn: counter-clockwise, or its mirror image. */
 function RotateIcon({ clockwise = false }: { clockwise?: boolean }) {
@@ -248,6 +247,7 @@ interface Props {
  * "crop is normalized against the rotated frame" contract in graphDoc.ts.
  */
 export function CropOverlay({ view, canvasWidth, canvasHeight, setViewFree, onBarHeight }: Props) {
+  const t = useText('canvas');
   const graph = useAppStore((s) => s.graph);
   const setGeometry = useAppStore((s) => s.setGeometry);
   const toggleCropMode = useAppStore((s) => s.toggleCropMode);
@@ -780,7 +780,7 @@ export function CropOverlay({ view, canvasWidth, canvasHeight, setViewFree, onBa
               key={`rotate-${c}`}
               className={`crop-rotate-zone crop-rotate-zone-${c}`}
               data-testid={`crop-rotate-${c}`}
-              title="Drag to straighten"
+              title={t.straightenTip}
               onPointerDown={beginRotate()}
             >
               {/* Round-6 affordance: the rotate zone is otherwise invisible
@@ -853,7 +853,7 @@ export function CropOverlay({ view, canvasWidth, canvasHeight, setViewFree, onBa
               `0 - angle`, not `-angle`: the latter is −0 at rest. */}
           <div data-testid="crop-angle">
             <ParamRow
-              def={ANGLE_DEF}
+              def={{ ...ANGLE_DEF, label: t.angle }}
               value={0 - angle}
               data-testid="crop-angle-slider"
               onDragStart={() => {
@@ -865,29 +865,29 @@ export function CropOverlay({ view, canvasWidth, canvasHeight, setViewFree, onBa
             />
           </div>
           <div className="crop-controls-group">
-            <IconButton data-testid="crop-rotate-left" onClick={() => rotateBy(1)} label="Rotate left 90°">
+            <IconButton data-testid="crop-rotate-left" onClick={() => rotateBy(1)} label={t.rotateLeft}>
               <RotateIcon />
             </IconButton>
-            <IconButton data-testid="crop-rotate-right" onClick={() => rotateBy(3)} label="Rotate right 90°">
+            <IconButton data-testid="crop-rotate-right" onClick={() => rotateBy(3)} label={t.rotateRight}>
               <RotateIcon clockwise />
             </IconButton>
-            <IconButton data-testid="crop-flip" onClick={flipH} label="Flip horizontal">
+            <IconButton data-testid="crop-flip" onClick={flipH} label={t.flip}>
               <svg viewBox="0 0 10 10" fill="currentColor" aria-hidden="true">
                 <path d="M4 1.5v7H0.5zM6 1.5v7h3.5z" />
               </svg>
             </IconButton>
           </div>
           <label className="crop-controls-group">
-            Ratio
+            {t.ratio}
             <Select
               data-testid="crop-ratio"
               value={ratioKey}
               onChange={(ev) => onRatioChange(ev.target.value)}
-              title="Lock the crop to an aspect ratio"
+              title={t.ratioTip}
             >
               {RATIO_OPTIONS.map((o) => (
                 <option key={o.key} value={o.key}>
-                  {o.label}
+                  {o.key === 'free' ? t.ratioFree : o.key === 'original' ? t.ratioOriginal : o.key}
                 </option>
               ))}
             </Select>
@@ -896,26 +896,26 @@ export function CropOverlay({ view, canvasWidth, canvasHeight, setViewFree, onBa
             <Button
               data-testid="crop-reset"
               onClick={() => setGeometry(defaultGeometryParams(), null)}
-              tip="Reset crop, straighten, perspective, rotate and flip"
+              tip={t.cropResetTip}
             >
-              Reset
+              {t.cropReset}
             </Button>
-            <Button variant="primary" data-testid="crop-done" onClick={toggleCropMode} tip="Exit crop mode">
-              Done
+            <Button variant="primary" data-testid="crop-done" onClick={toggleCropMode} tip={t.cropDoneTip}>
+              {t.cropDone}
             </Button>
           </div>
           {/* Always-on discoverability half of the alt/center-resize affordance
               (UX pack G §1) — cheap, and the only part of the affordance
               visible before the pointer ever reaches a handle. */}
           <span className="crop-hint" data-testid="crop-alt-hint">
-            ⌥ = resize from center
+            {t.cropAltHint}
           </span>
         </div>
         <div className="crop-controls-row crop-perspective-row">
-          {PERSPECTIVE_DEFS.map(({ axis, def }) => (
+          {PERSPECTIVE_AXES.map((axis) => (
             <ParamRow
               key={axis}
-              def={def}
+              def={{ ...PERSPECTIVE_DEF, label: t[axis] }}
               value={perspective[axis]}
               data-testid={`crop-${axis}`}
               onDragStart={() => {

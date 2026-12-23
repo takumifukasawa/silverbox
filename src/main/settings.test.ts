@@ -110,6 +110,16 @@ it('export.format survives an updateSettings round trip and a partial export upd
   expect(persisted.export).toMatchObject({ quality: 70, format: 'tiff' });
 });
 
+// UI language (docs/spec/i18n.md L1).
+it("language: 'system' when absent or unknown, a known one is kept and survives a round trip", async () => {
+  const { sanitizeSettings, updateSettings } = await import('./settings');
+  expect(sanitizeSettings({}).language).toBe('system');
+  for (const raw of ['fr', 'JA', 1, null]) expect(sanitizeSettings({ language: raw }).language).toBe('system');
+  for (const known of ['system', 'en', 'ja']) expect(sanitizeSettings({ language: known }).language).toBe(known);
+  await updateSettings({ language: 'ja' });
+  expect(JSON.parse(await readFile(join(dir, 'settings.json'), 'utf8')).language).toBe('ja');
+});
+
 it("keeps the 'adobergb' color space in the export defaults and in presets, and falls back to sRGB on an unknown one", async () => {
   const { sanitizeSettings } = await import('./settings');
   const s = sanitizeSettings({ export: { colorSpace: 'adobergb' }, exportPresets: [{ name: 'print', colorSpace: 'adobergb' }] });

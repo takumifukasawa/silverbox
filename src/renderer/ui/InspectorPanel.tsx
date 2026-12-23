@@ -3,7 +3,7 @@ import { HistoryPanel } from './HistoryPanel';
 import { useAppStore } from '../store/appStore';
 import { isDevelopFamily, isKnownFamilyId, type PresetFamilyId } from '../engine/graph/presetFamilies';
 import { parsePresetFile } from '../engine/graph/presetDoc';
-import { BASE_TONE_IDS, BASE_TONE_LABELS, sanitizeBaseTone, type BaseToneId } from '../engine/color/baseTone';
+import { BASE_TONE_IDS, sanitizeBaseTone, type BaseToneId } from '../engine/color/baseTone';
 import {
   BLEND_KIND,
   BLEND_PARAM_DEFS,
@@ -26,7 +26,7 @@ import {
   type GraphNode,
   nodeBlendMode,
 } from '../engine/graph/graphDoc';
-import { BLEND_MODES, isBlendMode, type BlendMode } from '../engine/graph/blendModes';
+import { BLEND_MODES, isBlendMode } from '../engine/graph/blendModes';
 import {
   defaultColorKeyMaskShape,
   defaultLinearMaskShape,
@@ -57,14 +57,14 @@ import {
   type DevelopParams,
   type HslBand,
   type ParametricCurveParams,
-  type ParametricSplit,
   type ProfileParams,
 } from '../engine/graph/developNode';
 import { ColorWheel } from './ColorWheel';
 import { createDefaultCustomShaderParams } from '../engine/graph/customShaderNode';
 import { ShaderEditor } from './ShaderEditor';
 import { ToneCurveEditor } from './ToneCurveEditor';
-import { capitalized } from './labels';
+import { useText, type Texts } from '../i18n';
+import { optionLabel } from './labels';
 import { showAcrLookOption } from './profileSourceOptions';
 import { Button, Checkbox, IconButton, ParamField, ParamRow, Row, Section, Segmented, Select, TextField, type ParamDef } from './kit';
 
@@ -149,12 +149,14 @@ function SessionParamRow({
   );
 }
 
-/** A Develop slider: `key` is the dotted path into DevelopParams, which is also what a commit writes. */
-type DevelopRowDef = OpParamDef & { testId?: string };
+/**
+ * A Develop slider: `key` is the dotted path into DevelopParams, which is also what a commit writes
+ * and what the row's name is looked up by (`developRows` in i18n/inspector.ts).
+ */
+type DevelopRowDef = Omit<OpParamDef, 'label'> & { key: keyof Texts<'inspector'>['developRows']; testId?: string };
 
-const develop = (key: string, label: string, min: number, max: number, step: number, def: number, testId?: string): DevelopRowDef => ({
+const develop = (key: DevelopRowDef['key'], min: number, max: number, step: number, def: number, testId?: string): DevelopRowDef => ({
   key,
-  label,
   min,
   max,
   step,
@@ -170,11 +172,12 @@ function developValue(params: DevelopParams, key: string): number | undefined {
 
 /** One row per def: adding a Develop slider is adding a line to its section's defs. */
 function DevelopRows({ nodeId, params, defs }: { nodeId: string; params: DevelopParams; defs: DevelopRowDef[] }) {
+  const names = useText('inspector').developRows;
   return defs.map((def) => (
     <NodeParamRow
       key={def.key}
       nodeId={nodeId}
-      def={def}
+      def={{ ...def, label: names[def.key] }}
       value={developValue(params, def.key) ?? def.default}
       testId={def.testId}
     />
@@ -182,28 +185,22 @@ function DevelopRows({ nodeId, params, defs }: { nodeId: string; params: Develop
 }
 
 const BASIC_DEFS = [
-  develop('basic.ev', 'Exposure', -5, 5, 0.01, 0),
-  develop('basic.contrast', 'Contrast', -100, 100, 1, 0),
-  develop('basic.highlights', 'Highlights', -100, 100, 1, 0),
-  develop('basic.shadows', 'Shadows', -100, 100, 1, 0),
-  develop('basic.whites', 'Whites', -100, 100, 1, 0),
-  develop('basic.blacks', 'Blacks', -100, 100, 1, 0),
-  develop('basic.saturation', 'Saturation', -100, 100, 1, 0),
-  develop('basic.vibrance', 'Vibrance', -100, 100, 1, 0),
+  develop('basic.ev', -5, 5, 0.01, 0),
+  develop('basic.contrast', -100, 100, 1, 0),
+  develop('basic.highlights', -100, 100, 1, 0),
+  develop('basic.shadows', -100, 100, 1, 0),
+  develop('basic.whites', -100, 100, 1, 0),
+  develop('basic.blacks', -100, 100, 1, 0),
+  develop('basic.saturation', -100, 100, 1, 0),
+  develop('basic.vibrance', -100, 100, 1, 0),
 ];
 
 const REGION_DEFS = [
-  develop('toneCurve.parametric.highlights', 'Highlights', -100, 100, 1, 0, 'curve-region-highlights'),
-  develop('toneCurve.parametric.lights', 'Lights', -100, 100, 1, 0, 'curve-region-lights'),
-  develop('toneCurve.parametric.darks', 'Darks', -100, 100, 1, 0, 'curve-region-darks'),
-  develop('toneCurve.parametric.shadows', 'Shadows', -100, 100, 1, 0, 'curve-region-shadows'),
+  develop('toneCurve.parametric.highlights', -100, 100, 1, 0, 'curve-region-highlights'),
+  develop('toneCurve.parametric.lights', -100, 100, 1, 0, 'curve-region-lights'),
+  develop('toneCurve.parametric.darks', -100, 100, 1, 0, 'curve-region-darks'),
+  develop('toneCurve.parametric.shadows', -100, 100, 1, 0, 'curve-region-shadows'),
 ];
-
-const SPLIT_LABELS: Record<ParametricSplit, string> = {
-  shadowSplit: 'Shadow Split',
-  midtoneSplit: 'Midtone Split',
-  highlightSplit: 'Highlight Split',
-};
 
 /**
  * Where the regions meet. A row keeps its whole range, so its bar does not move when a neighbour
@@ -211,13 +208,14 @@ const SPLIT_LABELS: Record<ParametricSplit, string> = {
  */
 function SplitRows({ nodeId, parametric }: { nodeId: string; parametric: ParametricCurveParams }) {
   const updateNodeParam = useAppStore((s) => s.updateNodeParam);
+  const names = useText('inspector').developRows;
   const defaults = defaultParametricCurve();
   return PARAMETRIC_SPLITS.map((split) => {
     const [min, max] = PARAMETRIC_SPLIT_RANGE[split];
     return (
       <ParamRow
         key={split}
-        def={{ label: SPLIT_LABELS[split], min, max, step: 1, default: defaults[split] }}
+        def={{ label: names[`toneCurve.parametric.${split}`], min, max, step: 1, default: defaults[split] }}
         value={parametric[split]}
         data-testid={`curve-split-row-${split}`}
         onChange={(v) => {
@@ -229,43 +227,37 @@ function SplitRows({ nodeId, parametric }: { nodeId: string; parametric: Paramet
   });
 }
 
-const PROFILE_DEFS = [develop('profile.amount', 'Amount', 0, 100, 1, 0)];
+const PROFILE_DEFS = [develop('profile.amount', 0, 100, 1, 0)];
 
 const GRADING_DEFS = [
-  develop('grading.blending', 'Blending', 0, 100, 1, 50),
-  develop('grading.balance', 'Balance', -100, 100, 1, 0),
+  develop('grading.blending', 0, 100, 1, 50),
+  develop('grading.balance', -100, 100, 1, 0),
 ];
 
 const SHARPEN_DEFS = [
-  develop('detail.sharpen.amount', 'Amount', 0, 150, 1, 0),
-  develop('detail.sharpen.radius', 'Radius', 0.5, 3, 0.1, 1),
-  develop('detail.sharpen.masking', 'Masking', 0, 100, 1, 0),
+  develop('detail.sharpen.amount', 0, 150, 1, 0),
+  develop('detail.sharpen.radius', 0.5, 3, 0.1, 1),
+  develop('detail.sharpen.masking', 0, 100, 1, 0),
 ];
 
 const NOISE_DEFS = [
-  develop('detail.noiseLuminance.amount', 'Luminance', 0, 100, 1, 0),
-  develop('detail.noiseLuminance.detail', 'Luminance Detail', 0, 100, 1, 50, 'detail-noise-luminance-detail'),
-  develop('detail.noiseLuminance.contrast', 'Luminance Contrast', 0, 100, 1, 0, 'detail-noise-luminance-contrast'),
-  develop('detail.noiseColor.amount', 'Color', 0, 100, 1, 0),
-  develop('detail.noiseColor.detail', 'Color Detail', 0, 100, 1, 50, 'detail-noise-color-detail'),
-  develop('detail.noiseColor.smoothness', 'Color Smoothness', 0, 100, 1, 50, 'detail-noise-color-smoothness'),
+  develop('detail.noiseLuminance.amount', 0, 100, 1, 0),
+  develop('detail.noiseLuminance.detail', 0, 100, 1, 50, 'detail-noise-luminance-detail'),
+  develop('detail.noiseLuminance.contrast', 0, 100, 1, 0, 'detail-noise-luminance-contrast'),
+  develop('detail.noiseColor.amount', 0, 100, 1, 0),
+  develop('detail.noiseColor.detail', 0, 100, 1, 50, 'detail-noise-color-detail'),
+  develop('detail.noiseColor.smoothness', 0, 100, 1, 50, 'detail-noise-color-smoothness'),
 ];
 
 const EFFECTS_DEFS = [
-  develop('effects.dehaze', 'Dehaze', -100, 100, 1, 0),
-  develop('effects.clarity', 'Clarity', -100, 100, 1, 0),
-  develop('effects.texture', 'Texture', -100, 100, 1, 0),
-  develop('effects.grain', 'Grain', 0, 100, 1, 0),
-  develop('effects.grainSize', 'Grain Size', 1, 3, 0.1, 1.5),
-  develop('effects.grainRoughness', 'Roughness', 0, 100, 1, 50),
-  develop('effects.vignette', 'Vignette', -100, 100, 1, 0),
-  develop('effects.vignetteMidpoint', 'Midpoint', 0, 1, 0.01, 0.5),
-];
-
-const HSL_CHANNELS = [
-  { id: 'h', label: 'Hue', 'data-testid': 'hsl-tab-h' },
-  { id: 's', label: 'Saturation', 'data-testid': 'hsl-tab-s' },
-  { id: 'l', label: 'Luminance', 'data-testid': 'hsl-tab-l' },
+  develop('effects.dehaze', -100, 100, 1, 0),
+  develop('effects.clarity', -100, 100, 1, 0),
+  develop('effects.texture', -100, 100, 1, 0),
+  develop('effects.grain', 0, 100, 1, 0),
+  develop('effects.grainSize', 1, 3, 0.1, 1.5),
+  develop('effects.grainRoughness', 0, 100, 1, 50),
+  develop('effects.vignette', -100, 100, 1, 0),
+  develop('effects.vignetteMidpoint', 0, 1, 0.01, 0.5),
 ];
 
 /** Per-band track ramp: hue = reachable rotation, sat = gray→vivid, lum = dark→bright. */
@@ -282,13 +274,19 @@ function hslTrackGradient(band: HslBand, channel: 'h' | 's' | 'l'): string {
 
 /** LR-style HSL section: 3 sub-tabs × 8 band sliders with band-color tracks. */
 function HslSection({ node, params }: { node: GraphNode; params: DevelopParams }) {
+  const t = useText('inspector');
   const [channel, setChannel] = useState<'h' | 's' | 'l'>('h');
+  const channels = [
+    { id: 'h', label: t.hue, 'data-testid': 'hsl-tab-h' },
+    { id: 's', label: t.saturation, 'data-testid': 'hsl-tab-s' },
+    { id: 'l', label: t.luminance, 'data-testid': 'hsl-tab-l' },
+  ];
   return (
     <>
       <div className="inspector-row">
         <Segmented
-          aria-label="HSL channel"
-          items={HSL_CHANNELS}
+          aria-label={t.hslChannel}
+          items={channels}
           value={channel}
           onChange={(id) => setChannel(id as 'h' | 's' | 'l')}
         />
@@ -299,7 +297,7 @@ function HslSection({ node, params }: { node: GraphNode; params: DevelopParams }
           nodeId={node.id}
           def={{
             key: `hsl.${band}.${channel}`,
-            label: capitalized(band),
+            label: optionLabel(band),
             min: -100,
             max: 100,
             step: 1,
@@ -327,13 +325,14 @@ function bwTrackGradient(band: HslBand): string {
  * back on restores whatever was dialed in).
  */
 function BwSection({ node, params }: { node: GraphNode; params: DevelopParams }) {
+  const t = useText('inspector');
   const setDevelopBwEnabled = useAppStore((s) => s.setDevelopBwEnabled);
   const bw = params.bw;
   return (
     <>
       <div className="inspector-row">
         <Checkbox data-testid="bw-enable" checked={bw.enabled} onChange={(on) => setDevelopBwEnabled(node.id, on)}>
-          Convert to Black &amp; White
+          {t.bwEnable}
         </Checkbox>
       </div>
       {bw.enabled &&
@@ -343,7 +342,7 @@ function BwSection({ node, params }: { node: GraphNode; params: DevelopParams })
             nodeId={node.id}
             def={{
               key: `bw.mix.${i}`,
-              label: capitalized(band),
+              label: optionLabel(band),
               min: -100,
               max: 100,
               step: 1,
@@ -363,6 +362,7 @@ function BwSection({ node, params }: { node: GraphNode; params: DevelopParams })
  * default; presets carry the choice with the basic-tone family.
  */
 function BaseToneSelect({ nodeId, profile }: { nodeId: string; profile: ProfileParams }) {
+  const t = useText('inspector');
   const setDevelopBaseTone = useAppStore((s) => s.setDevelopBaseTone);
   const previewBaseTone = useAppStore((s) => s.previewBaseTone);
   const dcpToneActive = useAppStore((s) => s.dcpHasToneCurve && s.dcpProfileStatus === 'ready');
@@ -414,7 +414,7 @@ function BaseToneSelect({ nodeId, profile }: { nodeId: string; profile: ProfileP
   };
   return (
     <>
-      <Row label="Base Tone">
+      <Row label={t.baseTone}>
         <span className="base-tone-menu">
           <Button
             className="base-tone-button"
@@ -422,7 +422,7 @@ function BaseToneSelect({ nodeId, profile }: { nodeId: string; profile: ProfileP
             data-value={value}
             aria-haspopup="listbox"
             aria-expanded={open}
-            tip="Hover a choice to preview it; click to apply"
+            tip={t.baseToneTip}
             onClick={() => {
               if (open) close();
               else {
@@ -432,7 +432,7 @@ function BaseToneSelect({ nodeId, profile }: { nodeId: string; profile: ProfileP
             }}
             onKeyDown={onKeyDown}
           >
-            {BASE_TONE_LABELS[value]}
+            {t.baseTones[value]}
           </Button>
           {open && (
             <>
@@ -448,7 +448,7 @@ function BaseToneSelect({ nodeId, profile }: { nodeId: string; profile: ProfileP
                     onMouseEnter={() => hover(id)}
                     onClick={() => commit(id)}
                   >
-                    {BASE_TONE_LABELS[id]}
+                    {t.baseTones[id]}
                   </div>
                 ))}
               </div>
@@ -458,7 +458,7 @@ function BaseToneSelect({ nodeId, profile }: { nodeId: string; profile: ProfileP
       </Row>
       {doubleTone && (
         <div className="inspector-hint inspector-hint--warning" data-testid="base-tone-dcp-hint">
-          この DCP はトーンカーブを内蔵しています。ベーストーンと二重にかかるので、DCP 使用時は None がおすすめです。
+          {t.baseToneWithDcp}
         </div>
       )}
     </>
@@ -475,6 +475,7 @@ function BaseToneSelect({ nodeId, profile }: { nodeId: string; profile: ProfileP
  * way, so it isn't duplicated here.
  */
 function DcpSourceControls({ nodeId, profile }: { nodeId: string; profile: ProfileParams }) {
+  const t = useText('inspector');
   const setDevelopProfileSource = useAppStore((s) => s.setDevelopProfileSource);
   const setDevelopProfileDcpPath = useAppStore((s) => s.setDevelopProfileDcpPath);
   const dcpProfileStatus = useAppStore((s) => s.dcpProfileStatus);
@@ -497,9 +498,9 @@ function DcpSourceControls({ nodeId, profile }: { nodeId: string; profile: Profi
   };
   return (
     <>
-      <Row label="Source">
+      <Row label={t.profileSource}>
         <Select
-          aria-label="Profile source"
+          aria-label={t.profileSourceName}
           data-testid="profile-source-select"
           value={source}
           onChange={(ev) => {
@@ -507,38 +508,38 @@ function DcpSourceControls({ nodeId, profile }: { nodeId: string; profile: Profi
             setDevelopProfileSource(nodeId, v === 'dcp' ? 'dcp' : v === 'acrlook' ? 'acrlook' : 'builtin');
           }}
         >
-          <option value="builtin">Built-in</option>
-          <option value="dcp">DCP file…</option>
+          <option value="builtin">{t.profileBuiltin}</option>
+          <option value="dcp">{t.profileDcp}</option>
           {/* Hidden for new choices (decision 0003, flag in
               profileSourceOptions.ts) and whenever the local files aren't
               present — never a dead option; if the CURRENT doc already
               names 'acrlook' (e.g. an older sidecar) it's kept selectable
               so the user isn't silently bounced to a different mode. */}
-          {showAcrLookOption(acrLookAvailable, source) && <option value="acrlook">Adobe Color (local)</option>}
+          {showAcrLookOption(acrLookAvailable, source) && <option value="acrlook">{t.profileAcrLook}</option>}
         </Select>
       </Row>
       {source === 'dcp' && (
         <div className="inspector-row">
           <Button data-testid="dcp-choose-file-button" onClick={() => void chooseFile()}>
-            Choose DCP file…
+            {t.chooseDcp}
           </Button>
           <span className="inspector-file" data-testid="dcp-profile-path" title={profile.dcpPath || undefined}>
-            {profile.dcpPath ? profile.dcpPath.split('/').pop() : 'No file chosen'}
+            {profile.dcpPath ? profile.dcpPath.split('/').pop() : t.noFile}
           </span>
-          {dcpProfileStatus === 'loading' && <span data-testid="dcp-profile-status">Loading…</span>}
+          {dcpProfileStatus === 'loading' && <span data-testid="dcp-profile-status">{t.loading}</span>}
           {dcpProfileStatus === 'error' && (
             <span className="inspector-error-text" data-testid="dcp-profile-status" title={dcpProfileError ?? undefined}>
-              {dcpProfileError ?? 'Failed to load'}
+              {t.loadFailed(dcpProfileError)}
             </span>
           )}
         </div>
       )}
       {source === 'acrlook' && (
         <div className="inspector-row">
-          {acrLookStatus === 'loading' && <span data-testid="acrlook-profile-status">Loading…</span>}
+          {acrLookStatus === 'loading' && <span data-testid="acrlook-profile-status">{t.loading}</span>}
           {acrLookStatus === 'error' && (
             <span className="inspector-error-text" data-testid="acrlook-profile-status" title={acrLookError ?? undefined}>
-              {acrLookError ?? 'Failed to load'}
+              {t.loadFailed(acrLookError)}
             </span>
           )}
         </div>
@@ -549,6 +550,7 @@ function DcpSourceControls({ nodeId, profile }: { nodeId: string; profile: Profi
 
 /** The aggregated Develop panel — Basic now; more sections per spec order. */
 function DevelopInspector({ node }: { node: GraphNode }) {
+  const t = useText('inspector');
   const wbModel = useAppStore((s) => s.wbModel);
   const wbPicking = useAppStore((s) => s.wbPicking);
   const setWbPicking = useAppStore((s) => s.setWbPicking);
@@ -561,8 +563,8 @@ function DevelopInspector({ node }: { node: GraphNode }) {
   const params: DevelopParams = node.develop ?? defaultDevelopParams();
   const basic = params.basic as unknown as Record<string, number>;
   const wbDefs: OpParamDef[] = [
-    { key: 'basic.temp', label: 'Temp', min: 2000, max: 50000, step: 1, default: 0, scale: 'log', gradient: TEMP_GRADIENT },
-    { key: 'basic.tint', label: 'Tint', min: -150, max: 150, step: 1, default: 0, gradient: TINT_GRADIENT },
+    { key: 'basic.temp', label: t.developRows['basic.temp'], min: 2000, max: 50000, step: 1, default: 0, scale: 'log', gradient: TEMP_GRADIENT },
+    { key: 'basic.tint', label: t.developRows['basic.tint'], min: -150, max: 150, step: 1, default: 0, gradient: TINT_GRADIENT },
   ];
   const wbDefault = (key: string) => (key === 'basic.temp' ? wbModel.asShot.temp : wbModel.asShot.tint);
   const wbValue = (key: string) => {
@@ -617,13 +619,13 @@ function DevelopInspector({ node }: { node: GraphNode }) {
     if (!forkedFamilies.has(family)) return null;
     return (
       <span className="family-fork-badge" data-testid={`family-fork-badge-${family}`}>
-        この写真だけ個別調整中
+        {t.forked}
         <Button
           data-testid={`family-revert-${family}`}
           onClick={() => void revertFamilyToLook(node.id, family)}
-          tip="共通ルックに合わせる — re-write this family's values from the shared look"
+          tip={t.forkedRevertTip}
         >
-          合わせる
+          {t.forkedRevert}
         </Button>
       </span>
     );
@@ -636,40 +638,40 @@ function DevelopInspector({ node }: { node: GraphNode }) {
   return (
     <>
       <div className="inspector-title-row">
-        <div className="inspector-title">Develop</div>
+        <div className="inspector-title">{t.develop}</div>
         <Button
           data-testid="develop-reset-button"
           disabled={imageStatus !== 'ready'}
-          tip="Reset this Develop node to the fresh-open defaults for this photo (one undo entry)"
+          tip={t.resetDevelopTip}
           onClick={() => resetDevelopNode(node.id)}
         >
-          Reset Develop
+          {t.resetDevelop}
         </Button>
       </div>
       {link && (
         <div className="inspector-title-row linked-look-row" data-testid="linked-look-row">
           <div className="inspector-title" data-testid="linked-look-name">
-            共通ルック: {link.look}
+            {t.linkedLook(link.look)}
           </div>
           <Button
             data-testid="linked-look-reset-all"
             disabled={imageStatus !== 'ready' || offeredFamilies.length === 0}
-            tip="共通ルックにリセット — re-follow every offered family"
+            tip={t.linkedLookResetTip}
             onClick={() => void resetAllFamiliesToLook(node.id)}
           >
-            共通ルックにリセット
+            {t.linkedLookReset}
           </Button>
           <Button
             data-testid="linked-look-unlink"
             disabled={imageStatus !== 'ready'}
-            tip="共通ルックから外す — 見た目は変わらない (values untouched, only the link metadata is dropped)"
+            tip={t.linkedLookUnlinkTip}
             onClick={() => void unlinkLook(node.id)}
           >
-            共通ルックから外す
+            {t.linkedLookUnlink}
           </Button>
         </div>
       )}
-      <Section title="Profile">
+      <Section title={t.profile}>
         <DcpSourceControls nodeId={node.id} profile={params.profile} />
         <DevelopRows nodeId={node.id} params={params} defs={PROFILE_DEFS} />
       </Section>
@@ -678,18 +680,18 @@ function DevelopInspector({ node }: { node: GraphNode }) {
           Basic, too), even though it runs after the Basic sliders
           (docs/decisions/0001). It rides the basic-tone preset family, whose
           fork badge stays on Basic only (one badge per family). */}
-      <Section title="Base Tone">
+      <Section title={t.baseTone}>
         <BaseToneSelect nodeId={node.id} profile={params.profile} />
       </Section>
-      <Section title="Basic" badge={basicBadge}>
+      <Section title={t.basic} badge={basicBadge}>
         <div className="inspector-row">
           <Button
             data-testid="wb-eyedropper"
             aria-pressed={wbPicking}
-            tip="Pick a neutral point in the image to set white balance (Esc to cancel)"
+            tip={t.wbEyedropperTip}
             onClick={() => setWbPicking(!wbPicking)}
           >
-            {wbPicking ? 'Click the image…' : 'Eyedropper'}
+            {wbPicking ? t.eyedropperPicking : t.eyedropper}
           </Button>
         </div>
         {wbDefs.map((def) => (
@@ -703,19 +705,19 @@ function DevelopInspector({ node }: { node: GraphNode }) {
         ))}
         <DevelopRows nodeId={node.id} params={params} defs={BASIC_DEFS} />
       </Section>
-      <Section title="Tone Curve" badge={familyBadge('curves')}>
+      <Section title={t.toneCurve} badge={familyBadge('curves')}>
         <ToneCurveEditor nodeId={node.id} params={params} />
-        <div className="detail-group-label">Region</div>
+        <div className="detail-group-label">{t.curveRegion}</div>
         <DevelopRows nodeId={node.id} params={params} defs={REGION_DEFS} />
         <SplitRows nodeId={node.id} parametric={params.toneCurve.parametric} />
       </Section>
-      <Section title="HSL" badge={familyBadge('hsl')}>
+      <Section title={t.hsl} badge={familyBadge('hsl')}>
         <HslSection node={node} params={params} />
       </Section>
-      <Section title="B&W" badge={familyBadge('bw')}>
+      <Section title={t.bw} badge={familyBadge('bw')}>
         <BwSection node={node} params={params} />
       </Section>
-      <Section title="Color Grading" badge={familyBadge('grading')}>
+      <Section title={t.grading} badge={familyBadge('grading')}>
         <div className="grading-wheels">
           {GRADING_REGIONS.map((region) => (
             <ColorWheel key={region} nodeId={node.id} region={region} wheel={params.grading[region]} />
@@ -723,16 +725,16 @@ function DevelopInspector({ node }: { node: GraphNode }) {
         </div>
         <DevelopRows nodeId={node.id} params={params} defs={GRADING_DEFS} />
       </Section>
-      <Section title="Detail" badge={familyBadge('detail')}>
-        <div className="detail-group-label">Sharpening</div>
+      <Section title={t.detail} badge={familyBadge('detail')}>
+        <div className="detail-group-label">{t.sharpening}</div>
         <DevelopRows nodeId={node.id} params={params} defs={SHARPEN_DEFS} />
-        <div className="detail-group-label">Noise Reduction</div>
+        <div className="detail-group-label">{t.noiseReduction}</div>
         <DevelopRows nodeId={node.id} params={params} defs={NOISE_DEFS} />
         <div className="detail-hint inspector-hint">
-          Preview is downsampled — judge sharpening/NR at 100% zoom or in the exported file.
+          {t.detailHint}
         </div>
       </Section>
-      <Section title="Effects" badge={familyBadge('effects')}>
+      <Section title={t.effects} badge={familyBadge('effects')}>
         <DevelopRows nodeId={node.id} params={params} defs={EFFECTS_DEFS} />
       </Section>
     </>
@@ -749,6 +751,7 @@ function shaderParamDef(p: { name: string; min: number; max: number; default: nu
 
 /** customShader inspector: GUI param declarations + the Monaco WGSL editor. */
 function CustomShaderInspector({ node }: { node: GraphNode }) {
+  const t = useText('inspector');
   const addShaderParam = useAppStore((s) => s.addShaderParam);
   const removeShaderParam = useAppStore((s) => s.removeShaderParam);
   const updateShaderParam = useAppStore((s) => s.updateShaderParam);
@@ -769,8 +772,8 @@ function CustomShaderInspector({ node }: { node: GraphNode }) {
 
   return (
     <>
-      <div className="inspector-title">Custom Shader — {node.id}</div>
-      <Section title="Parameters">
+      <div className="inspector-title">{t.customShader(node.id)}</div>
+      <Section title={t.shaderParams}>
         {shader.params.map((p) => (
           <div key={p.name} className="shader-param-row">
             <ParamRow
@@ -778,15 +781,15 @@ function CustomShaderInspector({ node }: { node: GraphNode }) {
               value={p.value}
               onChange={(v) => updateShaderParam(node.id, p.name, v)}
             />
-            <IconButton label={`remove ${p.name}`} variant="ghost" onClick={() => removeShaderParam(node.id, p.name)}>
+            <IconButton label={t.shaderParamRemove(p.name)} variant="ghost" onClick={() => removeShaderParam(node.id, p.name)}>
               ✕
             </IconButton>
           </div>
         ))}
         <div className="shader-add-param-row">
           <TextField
-            aria-label="Parameter name"
-            placeholder="Name"
+            aria-label={t.shaderParamName}
+            placeholder={t.shaderParamNamePlaceholder}
             value={draft.name}
             data-testid="shader-param-name"
             onChange={(ev) => setDraft({ ...draft, name: ev.target.value })}
@@ -795,20 +798,20 @@ function CustomShaderInspector({ node }: { node: GraphNode }) {
             <TextField
               key={k}
               numeric
-              aria-label={k}
-              title={k}
+              aria-label={t.shaderParamFields[k]}
+              title={t.shaderParamFields[k]}
               value={draft[k]}
               onChange={(ev) => setDraft({ ...draft, [k]: ev.target.value })}
             />
           ))}
           <Button onClick={add} disabled={draft.name.trim() === ''} data-testid="shader-param-add">
-            + Add
+            {t.shaderParamAdd}
           </Button>
         </div>
         {addError && <div className="inspector-error-text inspector-error-text--block">{addError}</div>}
-        <div className="inspector-hint">Params become P.&lt;name&gt; (f32) in the shader body.</div>
+        <div className="inspector-hint">{t.shaderParamHint}</div>
       </Section>
-      <Section title="Shader (WGSL)">
+      <Section title={t.shaderCode}>
         <ShaderEditor nodeId={node.id} src={shader.code.src} />
       </Section>
     </>
@@ -837,11 +840,11 @@ function CurvePreview({ node }: { node: GraphNode }) {
   );
 }
 
-const LENS_SLIDER_DEFS: { key: 'distortion' | 'caRed' | 'caBlue' | 'vignette'; label: string; min: number; max: number }[] = [
-  { key: 'distortion', label: 'Distortion', min: -100, max: 100 },
-  { key: 'caRed', label: 'CA Red', min: -100, max: 100 },
-  { key: 'caBlue', label: 'CA Blue', min: -100, max: 100 },
-  { key: 'vignette', label: 'Vignetting', min: 0, max: 100 },
+const LENS_SLIDER_DEFS: { key: 'distortion' | 'caRed' | 'caBlue' | 'vignette'; min: number; max: number }[] = [
+  { key: 'distortion', min: -100, max: 100 },
+  { key: 'caRed', min: -100, max: 100 },
+  { key: 'caBlue', min: -100, max: 100 },
+  { key: 'vignette', min: 0, max: 100 },
 ];
 
 /**
@@ -852,6 +855,7 @@ const LENS_SLIDER_DEFS: { key: 'distortion' | 'caRed' | 'caBlue' | 'vignette'; l
  * (SessionParamRow), so a whole drag is one undo entry.
  */
 function LensSection({ node }: { node: GraphNode }) {
+  const t = useText('inspector');
   const setLens = useAppStore((s) => s.setLens);
   // The embedded profile lives on the decoded image (parsed from the ARW);
   // the checkbox is disabled + hinted when there is none (JPEG / non-Sony).
@@ -863,15 +867,15 @@ function LensSection({ node }: { node: GraphNode }) {
   const profileEnabled = lens.profile?.enabled ?? false;
 
   return (
-    <Section title="Lens Corrections">
-      <div className="inspector-row" title={hasProfile ? undefined : 'No embedded profile (JPEG or non-Sony image)'}>
+    <Section title={t.lens}>
+      <div className="inspector-row" title={hasProfile ? undefined : t.lensNoProfile}>
         <Checkbox
           data-testid="lens-profile-toggle"
           disabled={!hasProfile}
           checked={hasProfile && profileEnabled}
           onChange={(enabled) => setLens({ ...lens, profile: { enabled } }, null)}
         >
-          Profile corrections (embedded)
+          {t.lensProfile}
         </Checkbox>
         {lensModel && (
           <span className="inspector-file" data-testid="lens-profile-model" title={lensModel}>
@@ -882,7 +886,7 @@ function LensSection({ node }: { node: GraphNode }) {
       {LENS_SLIDER_DEFS.map((d) => (
         <SessionParamRow
           key={d.key}
-          def={{ label: d.label, min: d.min, max: d.max, step: 1, default: 0 }}
+          def={{ label: t.lensRows[d.key], min: d.min, max: d.max, step: 1, default: 0 }}
           value={lens[d.key]}
           sessionKey={`lens:${node.id}:${d.key}`}
           commit={(v, key) => setLens({ ...lens, [d.key]: v }, key)}
@@ -892,43 +896,37 @@ function LensSection({ node }: { node: GraphNode }) {
   );
 }
 
-const MASK_TYPES = [
-  { id: 'radial', label: 'Radial', 'data-testid': 'mask-type-radial' },
-  { id: 'linear', label: 'Linear', 'data-testid': 'mask-type-linear' },
-  { id: 'colorKey', label: 'Color Key', 'data-testid': 'mask-type-colorkey' },
-];
-
 const FRESH_MASK_SHAPE: Record<MaskShape['type'], () => MaskShape> = {
   radial: defaultRadialMaskShape,
   linear: defaultLinearMaskShape,
   colorKey: defaultColorKeyMaskShape,
 };
 
-type MaskField = Omit<ParamDef, 'default'> & { key: string };
-const maskField = (key: string, label: string, min: number, max: number, step: number): MaskField => ({ key, label, min, max, step });
+type MaskField = Omit<ParamDef, 'default' | 'label'> & { key: keyof Texts<'inspector'>['maskRows'] };
+const maskField = (key: MaskField['key'], min: number, max: number, step: number): MaskField => ({ key, min, max, step });
 
 const MASK_FIELDS: Record<MaskShape['type'], MaskField[]> = {
   radial: [
-    maskField('cx', 'Center X', 0, 1, 0.01),
-    maskField('cy', 'Center Y', 0, 1, 0.01),
-    maskField('radius', 'Radius', 0, 1.5, 0.01),
-    maskField('feather', 'Feather', 0, 1, 0.01),
+    maskField('cx', 0, 1, 0.01),
+    maskField('cy', 0, 1, 0.01),
+    maskField('radius', 0, 1.5, 0.01),
+    maskField('feather', 0, 1, 0.01),
   ],
   linear: [
-    maskField('x0', 'X0', -0.5, 1.5, 0.01),
-    maskField('y0', 'Y0', -0.5, 1.5, 0.01),
-    maskField('x1', 'X1', -0.5, 1.5, 0.01),
-    maskField('y1', 'Y1', -0.5, 1.5, 0.01),
-    maskField('feather', 'Feather', 0, 1, 0.01),
+    maskField('x0', -0.5, 1.5, 0.01),
+    maskField('y0', -0.5, 1.5, 0.01),
+    maskField('x1', -0.5, 1.5, 0.01),
+    maskField('y1', -0.5, 1.5, 0.01),
+    maskField('feather', 0, 1, 0.01),
   ],
   colorKey: [
-    maskField('hue', 'Hue', 0, 360, 1),
-    maskField('hueRange', 'Hue Range', 0, 180, 1),
-    maskField('sat', 'Saturation', 0, 1, 0.01),
-    maskField('satRange', 'Sat Range', 0, 1, 0.01),
-    maskField('lum', 'Luminance', 0, 1, 0.01),
-    maskField('lumRange', 'Lum Range', 0, 1, 0.01),
-    maskField('softness', 'Softness', 0, 1, 0.01),
+    maskField('hue', 0, 360, 1),
+    maskField('hueRange', 0, 180, 1),
+    maskField('sat', 0, 1, 0.01),
+    maskField('satRange', 0, 1, 0.01),
+    maskField('lum', 0, 1, 0.01),
+    maskField('lumRange', 0, 1, 0.01),
+    maskField('softness', 0, 1, 0.01),
   ],
 };
 
@@ -949,11 +947,18 @@ const maskNumber = (shape: MaskShape, key: string): number => (shape as unknown 
  * numeric rows.
  */
 function MaskInspector({ node }: { node: GraphNode }) {
+  const t = useText('inspector');
   const setMaskShape = useAppStore((s) => s.setMaskShape);
   const colorKeyPicking = useAppStore((s) => s.colorKeyPicking);
   const setColorKeyPicking = useAppStore((s) => s.setColorKeyPicking);
   const mask = node.mask ?? defaultMaskParams();
   const shape = mask.shapes[0] ?? defaultMaskParams().shapes[0]!;
+
+  const maskTypes = [
+    { id: 'radial', label: t.maskTypes.radial, 'data-testid': 'mask-type-radial' },
+    { id: 'linear', label: t.maskTypes.linear, 'data-testid': 'mask-type-linear' },
+    { id: 'colorKey', label: t.maskTypes.colorKey, 'data-testid': 'mask-type-colorkey' },
+  ];
 
   const commitDiscrete = (next: MaskShape) => {
     setMaskShape(node.id, next, null);
@@ -961,12 +966,12 @@ function MaskInspector({ node }: { node: GraphNode }) {
 
   return (
     <>
-      <div className="inspector-title">Mask</div>
-      <Section title="Mask">
+      <div className="inspector-title">{t.mask}</div>
+      <Section title={t.mask}>
         <div className="inspector-row">
           <Segmented
-            aria-label="Mask type"
-            items={MASK_TYPES}
+            aria-label={t.maskType}
+            items={maskTypes}
             value={shape.type}
             // pressing the current type again starts over from its fresh shape
             onChange={(id) => commitDiscrete(FRESH_MASK_SHAPE[id as MaskShape['type']]())}
@@ -977,17 +982,17 @@ function MaskInspector({ node }: { node: GraphNode }) {
             <Button
               data-testid="colorkey-eyedropper"
               aria-pressed={colorKeyPicking}
-              tip="Pick a pixel in the image to set hue/sat/lum (Esc to cancel)"
+              tip={t.maskEyedropperTip}
               onClick={() => setColorKeyPicking(!colorKeyPicking)}
             >
-              {colorKeyPicking ? 'Click the image…' : 'Eyedropper'}
+              {colorKeyPicking ? t.eyedropperPicking : t.eyedropper}
             </Button>
           </div>
         )}
         {MASK_FIELDS[shape.type].map(({ key, ...def }) => (
           <SessionParamRow
             key={`${shape.type}.${key}`}
-            def={{ ...def, default: maskNumber(FRESH_MASK_SHAPE[shape.type](), key) }}
+            def={{ ...def, label: t.maskRows[key], default: maskNumber(FRESH_MASK_SHAPE[shape.type](), key) }}
             value={maskNumber(shape, key)}
             sessionKey={`mask:${node.id}:${key}`}
             commit={(v, coalesceKey) => setMaskShape(node.id, { ...shape, [key]: v }, coalesceKey)}
@@ -995,7 +1000,7 @@ function MaskInspector({ node }: { node: GraphNode }) {
         ))}
         <div className="inspector-row">
           <Checkbox data-testid="mask-invert" checked={shape.invert} onChange={(invert) => commitDiscrete({ ...shape, invert })}>
-            Invert
+            {t.maskInvert}
           </Checkbox>
         </div>
       </Section>
@@ -1023,6 +1028,7 @@ function MaskInspector({ node }: { node: GraphNode }) {
  * spatial meaning, so it round-trips untouched.
  */
 function SpotsInspector({ node }: { node: GraphNode }) {
+  const t = useText('inspector');
   const setSpots = useAppStore((s) => s.setSpots);
   const updateSpot = useAppStore((s) => s.updateSpot);
   const selectedSpotIndex = useAppStore((s) => s.selectedSpotIndex);
@@ -1053,21 +1059,21 @@ function SpotsInspector({ node }: { node: GraphNode }) {
 
   return (
     <>
-      <div className="inspector-title">Spot Removal</div>
-      <Section title="Spots">
+      <div className="inspector-title">{t.spotRemoval}</div>
+      <Section title={t.spots}>
         <div className="inspector-note" data-testid="spots-count">
-          {count} spot{count === 1 ? '' : 's'} ({SPOTS_CAP} max)
+          {t.spotCount(count, SPOTS_CAP)}
         </div>
         {showFields && (
           <>
             <div className="inspector-note" data-testid="spots-selected-index">
-              Spot {selectedSpotIndex! + 1} of {count}
+              {t.spotSelected(selectedSpotIndex! + 1, count)}
             </div>
             <SessionParamRow
               key={`radius-${selectedSpotIndex}`}
-              title="Double-click the canvas rim handle for the same control"
+              title={t.spotRadiusTip}
               testId="spot-inspector-radius"
-              def={{ label: 'Radius', min: 0.002, max: 0.15, step: 0.001 }}
+              def={{ label: t.spotRadius, min: 0.002, max: 0.15, step: 0.001 }}
               value={outputRadius}
               sessionKey={`spot-radius:${node.id}:${selectedSpotIndex}`}
               commit={commitRadius}
@@ -1075,7 +1081,7 @@ function SpotsInspector({ node }: { node: GraphNode }) {
             <SessionParamRow
               key={`feather-${selectedSpotIndex}`}
               testId="spot-inspector-feather"
-              def={{ label: 'Feather', min: 0, max: 1, step: 0.01, default: DEFAULT_SPOT_FEATHER }}
+              def={{ label: t.spotFeather, min: 0, max: 1, step: 0.01, default: DEFAULT_SPOT_FEATHER }}
               value={selected!.feather}
               sessionKey={`spot-feather:${node.id}:${selectedSpotIndex}`}
               commit={(feather, coalesceKey) => commit({ feather }, coalesceKey)}
@@ -1084,7 +1090,7 @@ function SpotsInspector({ node }: { node: GraphNode }) {
         )}
         <div className="inspector-row">
           <Button data-testid="spots-clear-all" disabled={count === 0} onClick={() => setSpots(node.id, [], null)}>
-            Clear all
+            {t.spotsClear}
           </Button>
         </div>
       </Section>
@@ -1101,6 +1107,7 @@ function SpotsInspector({ node }: { node: GraphNode }) {
  * store action reports per-target skips/refusals via the project notice.
  */
 function RepairSheetSection({ spotCount }: { spotCount: number }) {
+  const t = useText('inspector');
   const repairSheets = useAppStore((s) => s.repairSheets);
   const saveRepairSheet = useAppStore((s) => s.saveRepairSheet);
   const applyRepairSheet = useAppStore((s) => s.applyRepairSheet);
@@ -1111,12 +1118,12 @@ function RepairSheetSection({ spotCount }: { spotCount: number }) {
   const canSave = spotCount > 0 && !!image?.readoutOrigin && name.trim().length > 0;
 
   return (
-    <Section title="ゴミ取りセット">
+    <Section title={t.dustSets}>
       <div className="inspector-row">
         <TextField
-          aria-label="セット名"
+          aria-label={t.dustSetName}
           data-testid="repair-sheet-name"
-          placeholder="セット名"
+          placeholder={t.dustSetName}
           value={name}
           onChange={(ev) => setName(ev.target.value)}
         />
@@ -1127,20 +1134,20 @@ function RepairSheetSection({ spotCount }: { spotCount: number }) {
             void saveRepairSheet(name).then(() => setName(''));
           }}
         >
-          保存
+          {t.dustSetSave}
         </Button>
       </div>
-      {!image?.readoutOrigin && <div className="inspector-note">読み出し枠を持つ RAW 写真でのみ保存できます</div>}
+      {!image?.readoutOrigin && <div className="inspector-note">{t.dustSetNeedsRaw}</div>}
       {repairSheets.map((sheet) => (
         <div key={sheet.slug} className="inspector-row" data-testid="repair-sheet-row" data-slug={sheet.slug}>
           <span className="inspector-file inspector-file--grow" title={sheet.name}>
             {sheet.name}
           </span>
           <Button data-testid="repair-sheet-apply" onClick={() => void applyRepairSheet(sheet.slug)}>
-            適用
+            {t.dustSetApply}
           </Button>
           <Button variant="danger" data-testid="repair-sheet-delete" onClick={() => void deleteRepairSheet(sheet.slug)}>
-            削除
+            {t.dustSetDelete}
           </Button>
         </div>
       ))}
@@ -1148,7 +1155,7 @@ function RepairSheetSection({ spotCount }: { spotCount: number }) {
   );
 }
 
-const EXPORT_METADATA = ['all', 'minimal', 'none'].map((id) => ({ id, label: capitalized(id) }));
+const EXPORT_METADATA = ['all', 'minimal', 'none'];
 
 /** One export override: the checkbox that pins it, and its control while it is pinned. */
 function OverrideRow({
@@ -1187,6 +1194,7 @@ function OverrideRow({
  * ExportOverrides's doc comment).
  */
 function ExportOverridesSection({ node }: { node: GraphNode }) {
+  const t = useText('inspector');
   const setExportOverrides = useAppStore((s) => s.setExportOverrides);
   const dialogDefaults = useAppStore((s) => s.settings.export);
   const sessionRef = useRef<Record<string, number | null>>({});
@@ -1214,17 +1222,17 @@ function ExportOverridesSection({ node }: { node: GraphNode }) {
   };
 
   return (
-    <Section title="Export Overrides">
+    <Section title={t.exportOverrides}>
       <OverrideRow
         name="quality"
-        label="Quality"
+        label={t.quality}
         enabled={'quality' in overrides}
         onToggle={(on) => toggle('quality', on, dialogDefaults.quality)}
       >
         {overrides.quality !== undefined && (
           <ParamField
             data-testid="export-override-quality"
-            def={{ label: 'Quality', min: 1, max: 100, step: 1, default: dialogDefaults.quality }}
+            def={{ label: t.quality, min: 1, max: 100, step: 1, default: dialogDefaults.quality }}
             value={overrides.quality}
             onChange={(v) => commit({ ...overrides, quality: Math.round(v) }, 'quality')}
           />
@@ -1232,15 +1240,15 @@ function ExportOverridesSection({ node }: { node: GraphNode }) {
       </OverrideRow>
       <OverrideRow
         name="maxdim"
-        label="Long Edge"
+        label={t.longEdge}
         enabled={'maxDim' in overrides}
         onToggle={(on) => toggle('maxDim', on, dialogDefaults.maxDim)}
       >
         {'maxDim' in overrides && (
           <TextField
             numeric
-            aria-label="Long Edge"
-            placeholder="Full"
+            aria-label={t.longEdge}
+            placeholder={t.longEdgeFull}
             data-testid="export-override-maxdim"
             value={overrides.maxDim ?? ''}
             onChange={(ev) => {
@@ -1257,15 +1265,15 @@ function ExportOverridesSection({ node }: { node: GraphNode }) {
       </OverrideRow>
       <OverrideRow
         name="metadata"
-        label="Metadata"
+        label={t.metadata}
         enabled={'metadata' in overrides}
         onToggle={(on) => toggle('metadata', on, dialogDefaults.metadata)}
       >
         {overrides.metadata !== undefined && (
           <Segmented
-            aria-label="Metadata"
+            aria-label={t.metadata}
             data-testid="export-override-metadata"
-            items={EXPORT_METADATA}
+            items={EXPORT_METADATA.map((id) => ({ id, label: optionLabel(id) }))}
             value={overrides.metadata}
             onChange={(id) => pick('metadata', id as ExportOverrides['metadata'])}
           />
@@ -1273,14 +1281,14 @@ function ExportOverridesSection({ node }: { node: GraphNode }) {
       </OverrideRow>
       <OverrideRow
         name="colorspace"
-        label="Color Space"
+        label={t.colorSpace}
         enabled={'colorSpace' in overrides}
         onToggle={(on) => toggle('colorSpace', on, dialogDefaults.colorSpace)}
       >
         {overrides.colorSpace !== undefined && (
           // a Select, like Sharpen: the names do not fit side by side in the value column
           <Select
-            aria-label="Color Space"
+            aria-label={t.colorSpace}
             data-testid="export-override-colorspace"
             value={overrides.colorSpace}
             onChange={(ev) => pick('colorSpace', ev.target.value as ExportOverrides['colorSpace'])}
@@ -1295,21 +1303,21 @@ function ExportOverridesSection({ node }: { node: GraphNode }) {
       </OverrideRow>
       <OverrideRow
         name="sharpen"
-        label="Sharpen"
+        label={t.sharpen}
         enabled={'sharpen' in overrides}
         onToggle={(on) => toggle('sharpen', on, dialogDefaults.sharpen ?? 'none')}
       >
         {overrides.sharpen !== undefined && (
           // a Select: four words side by side do not fit the value column at the default panel width
           <Select
-            aria-label="Sharpen"
+            aria-label={t.sharpen}
             data-testid="export-override-sharpen"
             value={overrides.sharpen}
             onChange={(ev) => pick('sharpen', ev.target.value as ExportOverrides['sharpen'])}
           >
             {EXPORT_SHARPEN_VALUES.map((v) => (
               <option key={v} value={v}>
-                {capitalized(v)}
+                {optionLabel(v)}
               </option>
             ))}
           </Select>
@@ -1321,15 +1329,16 @@ function ExportOverridesSection({ node }: { node: GraphNode }) {
 
 /** Output node inspector: editable display name (spec §6, default 'main') + per-output export overrides. */
 function OutputInspector({ node }: { node: GraphNode }) {
+  const t = useText('inspector');
   const renameOutput = useAppStore((s) => s.renameOutput);
   const sessionRef = useRef<number | null>(null);
   return (
     <>
-      <div className="inspector-title" title="sRGB-encoded display">Output</div>
-      <Section title="Output">
-        <Row label="Name">
+      <div className="inspector-title" title={t.outputTip}>{t.output}</div>
+      <Section title={t.output}>
+        <Row label={t.outputName}>
           <TextField
-            aria-label="Name"
+            aria-label={t.outputName}
             data-testid="output-name"
             value={outputName(node)}
             onChange={(ev) => {
@@ -1360,6 +1369,7 @@ function OutputInspector({ node }: { node: GraphNode }) {
  * resolveImagePath).
  */
 function ImageInspector({ node }: { node: GraphNode }) {
+  const t = useText('inspector');
   const setImagePath = useAppStore((s) => s.setImagePath);
   const missing = useAppStore((s) => s.imageNodeMissing[node.id] === true);
   const path = node.image?.path ?? '';
@@ -1370,21 +1380,21 @@ function ImageInspector({ node }: { node: GraphNode }) {
   };
   return (
     <>
-      <div className="inspector-title" title="Another file, to composite with or to mask by">Image</div>
-      <Section title="Referenced File">
-        <Row label="File">
-          <span className="inspector-file" title={path || 'No file chosen'} data-testid="image-node-filename">
-            {path ? imageBaseName(path) : 'No file chosen'}
+      <div className="inspector-title" title={t.imageTip}>{t.image}</div>
+      <Section title={t.referencedFile}>
+        <Row label={t.file}>
+          <span className="inspector-file" title={path || t.noFile} data-testid="image-node-filename">
+            {path ? imageBaseName(path) : t.noFile}
           </span>
         </Row>
         <div className="inspector-row">
           <Button data-testid="image-node-choose" onClick={() => void choose()}>
-            Choose…
+            {t.choose}
           </Button>
         </div>
         {missing && (
           <div className="inspector-notice" data-testid="image-node-missing-notice">
-            File not found — rendering solid gray until it's fixed or replaced.
+            {t.imageMissing}
           </div>
         )}
       </Section>
@@ -1402,6 +1412,7 @@ function ImageInspector({ node }: { node: GraphNode }) {
  * every other node kind's default params uphold.
  */
 function ExternalInspector({ node }: { node: GraphNode }) {
+  const t = useText('inspector');
   const setExternalCommand = useAppStore((s) => s.setExternalCommand);
   const setExternalEncoded = useAppStore((s) => s.setExternalEncoded);
   const needsConfirm = useAppStore((s) => s.externalNodeNeedsConfirm[node.id]);
@@ -1412,11 +1423,11 @@ function ExternalInspector({ node }: { node: GraphNode }) {
   const sessionRef = useRef<number | null>(null);
   return (
     <>
-      <div className="inspector-title" title="Runs a command over this node's input">External</div>
-      <Section title="Command">
+      <div className="inspector-title" title={t.externalTip}>{t.external}</div>
+      <Section title={t.command}>
         <div className="inspector-row">
           <TextField
-            aria-label="Command"
+            aria-label={t.command}
             data-testid="external-node-command"
             placeholder="gmic {in} -denoise_patchpca 5 -cut 0,255 -o {out},uint8"
             value={params.command}
@@ -1430,15 +1441,14 @@ function ExternalInspector({ node }: { node: GraphNode }) {
           />
         </div>
         <div className="inspector-hint">
-          {'{in}'} and {'{out}'} become temp file paths. No shell: double-quote a token to keep its spaces. The tool must
-          write 8-bit output clamped to 0–255 (gmic: -cut 0,255 before the {'{out}'},uint8 suffix).
+          {t.commandHint}
         </div>
         <div
           className="inspector-row"
           title={
             params.encoded
-              ? 'sRGB-encoded TIFF round trip (what most external denoisers expect)'
-              : 'Linear Rec.2020 TIFF round trip (for a color-space-aware tool; highlights above 1.0 clip at this boundary)'
+              ? t.encodedOnTip
+              : t.encodedOffTip
           }
         >
           <Checkbox
@@ -1446,24 +1456,24 @@ function ExternalInspector({ node }: { node: GraphNode }) {
             checked={params.encoded}
             onChange={(on) => setExternalEncoded(node.id, on)}
           >
-            Encoded (sRGB)
+            {t.encoded}
           </Checkbox>
         </div>
       </Section>
       {needsConfirm && (
-        <Section title="Confirm">
+        <Section title={t.confirm}>
           <div className="inspector-notice" data-testid="external-node-confirm-notice">
-            A fresh sidecar never auto-runs an external command.
+            {t.confirmNotice}
           </div>
           {/* the whole command, wrapped: the button must never hide part of what it runs */}
           <code className="inspector-command">{needsConfirm}</code>
           <div className="inspector-row">
             <Button
-              aria-label={`Run external tool: ${needsConfirm}`}
+              aria-label={t.runExternalName(needsConfirm)}
               data-testid="external-node-confirm"
               onClick={() => confirmExternalNode(node.id)}
             >
-              Run external tool
+              {t.runExternal}
             </Button>
           </div>
         </Section>
@@ -1474,7 +1484,7 @@ function ExternalInspector({ node }: { node: GraphNode }) {
         // this panel (rather than the node editor's ⟳ badge) still sees
         // something is happening instead of a silent, seemingly-frozen wait.
         <div className="inspector-notice" data-testid="external-node-running-notice">
-          Running external tool…
+          {t.externalRunning}
         </div>
       )}
       {error && (
@@ -1485,15 +1495,15 @@ function ExternalInspector({ node }: { node: GraphNode }) {
         // for the whole string (title={error} above already shows it in a
         // native tooltip, but that isn't selectable either).
         <div className="inspector-notice inspector-notice--row" data-testid="external-node-error-notice" title={error}>
-          <span className="inspector-notice-text">Failed — rendering pass-through until it succeeds: {error}</span>
+          <span className="inspector-notice-text">{t.runFailed(error)}</span>
           <Button
             data-testid="external-node-error-copy"
-            tip="Copy the full error text to the clipboard"
+            tip={t.copyErrorTip}
             onClick={() => {
               void navigator.clipboard.writeText(error);
             }}
           >
-            Copy
+            {t.copy}
           </Button>
         </div>
       )}
@@ -1512,6 +1522,7 @@ function ExternalInspector({ node }: { node: GraphNode }) {
  * model is already downloaded needs no button at all, ever.
  */
 function DenoiseInspector({ node }: { node: GraphNode }) {
+  const t = useText('inspector');
   const setDenoiseStrength = useAppStore((s) => s.setDenoiseStrength);
   const needsConsent = useAppStore((s) => s.denoiseNodeNeedsConsent[node.id]);
   const error = useAppStore((s) => s.denoiseNodeErrors[node.id]);
@@ -1520,46 +1531,45 @@ function DenoiseInspector({ node }: { node: GraphNode }) {
   const params = node.denoise ?? defaultDenoiseParams();
   return (
     <>
-      <div className="inspector-title" title="In-engine ML noise reduction (NAFNet)">Denoise</div>
-      <Section title="Strength">
+      <div className="inspector-title" title={t.denoiseTip}>{t.denoise}</div>
+      <Section title={t.strength}>
         <SessionParamRow
-          title="How much of the denoised result to blend in (0 = off). A run takes seconds"
+          title={t.strengthTip}
           testId="denoise-node-strength"
-          def={{ label: 'Strength', min: 0, max: 100, step: 1, default: 0 }}
+          def={{ label: t.strength, min: 0, max: 100, step: 1, default: 0 }}
           value={params.strength}
           sessionKey={`denoise-strength:${node.id}`}
           commit={(v, key) => setDenoiseStrength(node.id, v, key)}
         />
       </Section>
       {needsConsent && (
-        <Section title="Model Download">
+        <Section title={t.model}>
           <div className="inspector-notice" data-testid="denoise-node-consent-notice">
-            This node needs the NAFNet denoise model (~{denoiseModelSizeLabel()}), downloaded once and reused by every
-            doc — never fetched without this explicit click.
+            {t.modelNotice(denoiseModelSizeLabel())}
           </div>
           <div className="inspector-row">
             <Button data-testid="denoise-node-consent" onClick={() => void consentDenoiseModel(node.id)}>
-              Download denoise model (~{denoiseModelSizeLabel()})?
+              {t.modelDownload(denoiseModelSizeLabel())}
             </Button>
           </div>
         </Section>
       )}
       {running && (
         <div className="inspector-notice" data-testid="denoise-node-running-notice">
-          Running denoise…
+          {t.denoiseRunning}
         </div>
       )}
       {error && (
         <div className="inspector-notice inspector-notice--row" data-testid="denoise-node-error-notice" title={error}>
-          <span className="inspector-notice-text">Failed — rendering pass-through until it succeeds: {error}</span>
+          <span className="inspector-notice-text">{t.runFailed(error)}</span>
           <Button
             data-testid="denoise-node-error-copy"
-            tip="Copy the full error text to the clipboard"
+            tip={t.copyErrorTip}
             onClick={() => {
               void navigator.clipboard.writeText(error);
             }}
           >
-            Copy
+            {t.copy}
           </Button>
         </div>
       )}
@@ -1574,13 +1584,13 @@ const LUT_INPUT_SPACES = [
 
 /**
  * LUT import node (docs/brief-bank/lut-import-node.md): filename + a
- * "選択…" button (native .cube picker) + input-space selector + amount
+ * "Choose…" button (native .cube picker) + input-space selector + amount
  * slider, plus a relink notice when the referenced file failed to load —
  * reuses the Image node's file-reference + relink UI pattern (ImageInspector
- * above). Japanese display text (this feature's UI convention), English
- * code.
+ * above).
  */
 function LutInspector({ node }: { node: GraphNode }) {
+  const t = useText('inspector');
   const setLutPath = useAppStore((s) => s.setLutPath);
   const setLutInputSpace = useAppStore((s) => s.setLutInputSpace);
   const setLutAmount = useAppStore((s) => s.setLutAmount);
@@ -1593,28 +1603,28 @@ function LutInspector({ node }: { node: GraphNode }) {
   };
   return (
     <>
-      <div className="inspector-title" title="所有する .cube フィルムシミュレーション／クリエイティブ LUT を適用">LUT</div>
-      <Section title="参照ファイル">
-        <Row label="ファイル">
-          <span className="inspector-file" title={lut.path || '未選択'} data-testid="lut-node-filename">
-            {lut.path ? imageBaseName(lut.path) : '未選択'}
+      <div className="inspector-title" title={t.lutTip}>{t.lut}</div>
+      <Section title={t.referencedFile}>
+        <Row label={t.file}>
+          <span className="inspector-file" title={lut.path || t.noFile} data-testid="lut-node-filename">
+            {lut.path ? imageBaseName(lut.path) : t.noFile}
           </span>
         </Row>
         <div className="inspector-row">
           <Button data-testid="lut-node-choose" onClick={() => void choose()}>
-            選択…
+            {t.choose}
           </Button>
         </div>
         {missing && (
           <div className="inspector-notice" data-testid="lut-node-missing-notice">
-            ファイルが見つかりません — 修復・再選択するまで元の色のまま（無効化）で表示します。
+            {t.lutMissing}
           </div>
         )}
       </Section>
-      <Section title="入力色空間">
-        <Row label="Input Space">
+      <Section title={t.inputSpace}>
+        <Row label={t.inputSpace}>
           <Segmented
-            aria-label="Input Space"
+            aria-label={t.inputSpace}
             data-testid="lut-node-input-space"
             items={LUT_INPUT_SPACES}
             value={lut.inputSpace}
@@ -1623,11 +1633,10 @@ function LutInspector({ node }: { node: GraphNode }) {
           />
         </Row>
       </Section>
-      <Section title="適用量">
+      <Section title={t.amount}>
         <SessionParamRow
-          title="ダブルクリックでリセット"
           testId="lut-node-amount"
-          def={{ label: 'Amount', min: 0, max: 1, step: 0.01, default: 1 }}
+          def={{ label: t.amount, min: 0, max: 1, step: 0.01, default: 1 }}
           value={lut.amount}
           sessionKey={`lut-amount:${node.id}`}
           commit={(v, key) => setLutAmount(node.id, v, key)}
@@ -1649,6 +1658,7 @@ function LutInspector({ node }: { node: GraphNode }) {
  * misleading.
  */
 function LocalToneInspector({ node }: { node: GraphNode }) {
+  const t = useText('inspector');
   const setLocalToneParams = useAppStore((s) => s.setLocalToneParams);
   const p = node.localtone ?? defaultLocalToneParams();
   const row = (key: 'shadows' | 'highlights' | 'sigmaR' | 'amount', def: ParamDef, title?: string) => (
@@ -1663,73 +1673,62 @@ function LocalToneInspector({ node }: { node: GraphNode }) {
   );
   return (
     <>
-      <div className="inspector-title" title="Scene-relative shadows and highlights: locality-aware, halo-resistant">
-        Local Tone (experimental)
+      <div className="inspector-title" title={t.localToneTip}>
+        {t.localTone}
       </div>
-      <Section title="Shadows / Highlights">
-        {row('shadows', { label: 'Shadows', min: 0, max: 100, step: 1, default: 0 }, 'Lifts pixels that are dark for their surroundings, relative to the whole scene (0 = off)')}
-        {row('highlights', { label: 'Highlights', min: -100, max: 0, step: 1, default: 0 }, 'Darkens pixels that are bright for their surroundings, relative to the whole scene (0 = off)')}
+      <Section title={t.shadowsHighlights}>
+        {row('shadows', { label: t.shadows, min: 0, max: 100, step: 1, default: 0 }, t.localShadowsTip)}
+        {row('highlights', { label: t.highlights, min: -100, max: 0, step: 1, default: 0 }, t.localHighlightsTip)}
       </Section>
-      <Section title="Advanced">
-        {row('sigmaR', { label: 'Local Radius', unit: 'px', min: 1, max: 8, step: 0.1, default: LOCALTONE_SIGMA_R_DEFAULT })}
-        {row('amount', { label: 'Amount', min: 0, max: 1, step: 0.01, default: 1 }, '0 = this node changes nothing')}
+      <Section title={t.advanced}>
+        {row('sigmaR', { label: t.localRadius, unit: 'px', min: 1, max: 8, step: 0.1, default: LOCALTONE_SIGMA_R_DEFAULT })}
+        {row('amount', { label: t.amount, min: 0, max: 1, step: 0.01, default: 1 }, t.localAmountTip)}
       </Section>
     </>
   );
 }
 
-const BLEND_MODE_LABELS: Record<BlendMode, string> = {
-  normal: 'Normal',
-  multiply: 'Multiply',
-  screen: 'Screen',
-  overlay: 'Overlay',
-  'soft-light': 'Soft Light',
-  'hard-light': 'Hard Light',
-  darken: 'Darken',
-  lighten: 'Lighten',
-  color: 'Color',
-  luminosity: 'Luminosity',
-};
-
 /** Blend node inspector: one Row per setting. */
 function BlendInspector({ node }: { node: GraphNode }) {
+  const t = useText('inspector');
   const setBlendMode = useAppStore((s) => s.setBlendMode);
   const mode = nodeBlendMode(node) ?? 'normal';
   return (
     <>
-      <div className="inspector-title">Blend</div>
-      <Row label="Mode" changed={mode !== 'normal'}>
+      <div className="inspector-title">{t.blend}</div>
+      <Row label={t.blendMode} changed={mode !== 'normal'}>
         <Select
-          aria-label="Blend mode"
+          aria-label={t.blendModeName}
           data-testid="blend-mode"
-          title="How b is laid over a (Mix then fades between a and the result)"
+          title={t.blendModeTip}
           value={mode}
           onChange={(ev) => isBlendMode(ev.target.value) && setBlendMode(node.id, ev.target.value)}
         >
           {BLEND_MODES.map((m) => (
             <option key={m} value={m}>
-              {BLEND_MODE_LABELS[m]}
+              {t.blendModes[m]}
             </option>
           ))}
           {/* a mode from a newer version: kept in the file, rendered as normal */}
           {!isBlendMode(mode) && (
             <option value={mode} disabled>
-              {mode} (unknown, shown as Normal)
+              {t.blendModeUnknown(mode)}
             </option>
           )}
         </Select>
       </Row>
       {BLEND_PARAM_DEFS.map((p) => (
-        <NodeParamRow key={p.key} nodeId={node.id} def={p} value={node.params?.[p.key] ?? p.default} />
+        <NodeParamRow key={p.key} nodeId={node.id} def={{ ...p, label: t.blendParams[p.key] ?? p.label }} value={node.params?.[p.key] ?? p.default} />
       ))}
     </>
   );
 }
 
 function NodeContent({ node }: { node: GraphNode | undefined }) {
+  const t = useText('inspector');
   const wbModel = useAppStore((s) => s.wbModel);
   if (!node) {
-    return <div className="inspector-placeholder">Select a node to edit it.</div>;
+    return <div className="inspector-placeholder">{t.selectNode}</div>;
   }
   if (node.kind === DEVELOP_KIND) {
     return <DevelopInspector node={node} />;
@@ -1764,7 +1763,7 @@ function NodeContent({ node }: { node: GraphNode | undefined }) {
   if (node.kind === 'input') {
     return (
       <>
-        <div className="inspector-title">Input</div>
+        <div className="inspector-title">{t.input}</div>
         <LensSection node={node} />
       </>
     );
@@ -1775,29 +1774,30 @@ function NodeContent({ node }: { node: GraphNode | undefined }) {
   if (node.kind === REROUTE_KIND) {
     return (
       <>
-        <div className="inspector-title">Reroute</div>
-        <div className="inspector-placeholder">Passes its input on unchanged.</div>
+        <div className="inspector-title">{t.reroute}</div>
+        <div className="inspector-placeholder">{t.rerouteHint}</div>
       </>
     );
   }
   if (!isOpKind(node.kind)) {
-    return <div className="inspector-placeholder">Output: sRGB-encoded display.</div>;
+    return <div className="inspector-placeholder">{t.otherOutput}</div>;
   }
-  const def = OPS[node.kind];
+  const kind = node.kind;
+  const paramNames = t.opParams[kind];
   // the WB atomic resets to the image's as-shot values, not a fixed default
   const dynamicDefault = (key: string): number | undefined => {
-    if (node.kind !== 'whitebalance') return undefined;
+    if (kind !== 'whitebalance') return undefined;
     return key === 'temp' ? wbModel.asShot.temp : wbModel.asShot.tint;
   };
   return (
     <>
-      <div className="inspector-title">{def.label}</div>
-      {node.kind === 'tonecurve' && <CurvePreview node={node} />}
-      {def.params.map((p) => (
+      <div className="inspector-title">{t.opTitles[kind]}</div>
+      {kind === 'tonecurve' && <CurvePreview node={node} />}
+      {OPS[kind].params.map((p) => (
         <NodeParamRow
           key={p.key}
           nodeId={node.id}
-          def={p}
+          def={{ ...p, label: paramNames[p.key] ?? p.label }}
           value={node.params?.[p.key] ?? dynamicDefault(p.key) ?? p.default}
           defaultValue={dynamicDefault(p.key)}
         />

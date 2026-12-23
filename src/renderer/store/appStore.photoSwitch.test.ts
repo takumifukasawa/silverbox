@@ -764,3 +764,56 @@ describe('a project switch overtaken by a change of its own list', () => {
     expect(playlist()).toEqual([A]);
   });
 });
+
+// docs/spec/i18n.md L3
+describe('what these say in Japanese', () => {
+  // the language follows the settings (the outer beforeEach puts them back)
+  beforeEach(() => useAppStore.setState((s) => ({ settings: { ...s.settings, language: 'ja' as const } })));
+  const notice = () => st().projectNotice?.message;
+
+  it('an edit that could not be saved at a switch', async () => {
+    setEv(5);
+    failWrites.add(look(A));
+    await open(B);
+    await settle();
+    expect(notice()).toBe('a.jpg の編集を保存できませんでした: disk full');
+  });
+
+  it('an open that was stopped with no photo to go back to', async () => {
+    broken.add(B);
+    await open(B);
+    const c = await openHeld(C);
+    setEv(5);
+    failWrites.add(look(A));
+    // the failed photo left no picture: only the edit of A is still in memory
+    useAppStore.setState({ image: null });
+    await st().newProject();
+    await c.finish();
+    expect(st()).toMatchObject({ imageStatus: 'error', imageError: 'この写真を開く処理が途中で止まりました' });
+  });
+
+  it('a project that was not moved', async () => {
+    setEv(5);
+    failWrites.add(look(A));
+    expect(await st().saveQuickProjectAs('/dest')).toEqual({
+      ok: false,
+      message: '開いている写真の編集を保存できないため、プロジェクトを保存していません: disk full',
+    });
+  });
+
+  it('a shared look its photo is not linked to', async () => {
+    hold('shared-write');
+    const creating = st().createSharedLook('Mine', ['basic-tone']);
+    await settle();
+    await open(B);
+    release('shared-write');
+    await creating;
+    expect(notice()).toBe('共通ルック「Mine」を作成しましたが、途中で別の写真が開かれたため、a.jpg はリンクしていません');
+
+    const { graph } = st();
+    const [input, output] = ['input', 'output'].map((kind) => graph.nodes.find((n) => n.kind === kind)!);
+    useAppStore.setState({ graph: { ...graph, nodes: [input!, output!], edges: [{ id: 'e', source: input!.id, target: output!.id }] } });
+    await st().createSharedLook('Other', ['basic-tone']);
+    expect(notice()).toBe('共通ルック「Other」を作成しましたが、アクティブな出力に現像のノードがないため、この写真はリンクしていません');
+  });
+});
