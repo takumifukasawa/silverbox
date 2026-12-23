@@ -61,6 +61,7 @@ import { SPOTS_KIND } from '../graph/spotsNode';
 import { IMAGE_KIND } from '../graph/imageNode';
 import { EXTERNAL_KIND } from '../graph/externalNode';
 import { lutTableCache } from '../graph/lutSource';
+import { dissolveReroutes } from '../graph/rerouteNode';
 import type { WbModel } from './whiteBalance';
 import { srgbDecode, srgbEncode } from './srgb';
 import { SRGB_TO_WORK, WORK_TO_SRGB } from './workingSpace';
@@ -112,7 +113,9 @@ const LUT_REFERENCE_POS = { x: 500, y: 500, width: 1000, height: 1000 };
  * fixed-point in one shot.
  */
 function reduceGraphForLut(doc: GraphDoc, ctx: CompileContext): { doc: GraphDoc; skipped: string[] } {
-  let working = doc;
+  // Reroutes are transparent (rerouteNode.ts); dropping them first lets the
+  // bypass/closure rules below walk real producer → consumer edges only.
+  let working = dissolveReroutes(doc);
   const skipped: string[] = [];
   for (let pass = 0; pass < 4; pass++) {
     const plan = buildPlan(working, ctx);

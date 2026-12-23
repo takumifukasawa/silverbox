@@ -43,6 +43,7 @@ import {
   sanitizeLocalToneParams,
   type LocalToneParams,
 } from './localToneNode';
+import { REROUTE_KIND } from './rerouteNode';
 import { maskShapeAnchorToOutput, maskShapeOutputToAnchor, spotAnchorToOutput, spotOutputToAnchor } from './anchorSpace';
 import type { ExportColorSpace, ExportMetadataPolicy, PhotoFlag } from '../../../../shared/ipc';
 // Type-only — presetFamilies.ts imports runtime symbols (DEVELOP_KIND etc.)
@@ -65,7 +66,8 @@ export type GraphNodeKind =
   | typeof EXTERNAL_KIND
   | typeof DENOISE_KIND
   | typeof LUT_KIND
-  | typeof LOCALTONE_KIND;
+  | typeof LOCALTONE_KIND
+  | typeof REROUTE_KIND;
 
 export interface GraphNode {
   id: string;
@@ -269,6 +271,7 @@ export function nodeLabel(node: GraphNode, fileName: string | null): string {
     return path ? `lut — ${imageBaseName(path)}` : 'lut';
   }
   if (node.kind === LOCALTONE_KIND) return 'local tone';
+  if (node.kind === REROUTE_KIND) return 'reroute';
   if (isOpKind(node.kind)) return OPS[node.kind].label.toLowerCase();
   return node.kind;
 }
@@ -276,14 +279,15 @@ export function nodeLabel(node: GraphNode, fileName: string | null): string {
 /**
  * True for every node kind the bypass toggle (plain `m` / the node body's
  * bypass button) may target — every 1-in/1-out chain kind plus blend. 'input',
- * 'output', and 'image' are the only exclusions: a source node has nothing
- * upstream to bypass TO (see GraphNode.disabled's doc comment). Shared by
+ * 'output', and 'image' are excluded: a source node has nothing upstream to
+ * bypass TO (see GraphNode.disabled's doc comment); so is 'reroute', which
+ * already passes its input through unchanged (rerouteNode.ts). Shared by
  * appStore's toggleNodeDisabled (the single writer of `disabled`) and the
  * UI (App.tsx's `m` handler, NodeEditorPanel's bypass button) so both agree
  * on exactly the same set without duplicating the exclusion list.
  */
 export function isBypassableNodeKind(kind: GraphNodeKind): boolean {
-  return kind !== 'input' && kind !== 'output' && kind !== IMAGE_KIND;
+  return kind !== 'input' && kind !== 'output' && kind !== IMAGE_KIND && kind !== REROUTE_KIND;
 }
 
 // --- Export overrides: per-output export settings ---------------------------
@@ -989,6 +993,7 @@ export function parseGraphDoc(text: string, srcDims?: { width: number; height: n
       n.kind !== DENOISE_KIND &&
       n.kind !== LUT_KIND &&
       n.kind !== LOCALTONE_KIND &&
+      n.kind !== REROUTE_KIND &&
       !isOpKind(n.kind)
     ) {
       throw new Error(`unknown node kind ${String(n.kind)}`);
@@ -1060,6 +1065,8 @@ export function parseGraphDoc(text: string, srcDims?: { width: number; height: n
     if (n.kind === LOCALTONE_KIND) {
       n.localtone = sanitizeLocalToneParams(n.localtone, n.id);
     }
+    // Reroute (features-next.md D6): additive kind, no payload to sanitize;
+    // older builds reject the doc at the kind check above, like 'lut'.
     if (n.kind === 'output') {
       n.name = typeof n.name === 'string' && n.name.trim() !== '' ? n.name : undefined;
       const exportOverrides = sanitizeExportOverrides(n.export, n.id);
@@ -1377,6 +1384,7 @@ export interface RenderPlan {
    * texture for both, which IS "show the upstream thumb" with no special
    * casing. A node NOT reachable from the resolved output (a disconnected
    * branch) has no entry at all — the UI shows a placeholder for those.
+   * Reroute nodes never have an entry (they have no preview of their own).
    */
   nodeSteps: Record<string, number>;
   /**
@@ -1535,6 +1543,19 @@ export function buildPlan(doc: GraphDoc, ctx?: CompileContext): RenderPlan {
   const memo = new Map<string, number>();
   const visiting = new Set<string>();
 
+  /** First non-reroute node up a chain of reroutes from `id` (`id` itself when not a reroute); cycles and dangling reroutes are reported by resolve(). */
+  const maskOriginId = (id: string): string => {
+    let cur = id;
+    const seen = new Set<string>();
+    while (byId.get(cur)?.kind === REROUTE_KIND && !seen.has(cur)) {
+      seen.add(cur);
+      const ins = incoming.get(cur) ?? [];
+      if (ins.length !== 1) break;
+      cur = ins[0]!.source;
+    }
+    return cur;
+  };
+
   const resolve = (id: string): number => {
     const known = memo.get(id);
     if (known !== undefined) return known;
@@ -1567,7 +1588,10 @@ export function buildPlan(doc: GraphDoc, ctx?: CompileContext): RenderPlan {
       // value would multiply by whatever that upstream pixel happens to be,
       // not by "no mask" (see srcMask's absent-vs-present contract in
       // cpuEvalPlan/the WGSL blend pass).
-      const maskNode = emask ? byId.get(emask.source) : undefined;
+      // A mask routed through reroute nodes is judged by the node at the
+      // start of the reroute chain — the reroutes themselves are
+      // transparent and never disabled (rerouteNode.ts).
+      const maskNode = emask ? byId.get(maskOriginId(emask.source)) : undefined;
       const srcMaskResolved = emask ? resolve(emask.source) : undefined;
       const srcMask = maskNode?.disabled ? undefined : srcMaskResolved;
       const uniform = packBlendUniform(node.params ?? {}, nodeBlendMode(node));
@@ -1592,7 +1616,9 @@ export function buildPlan(doc: GraphDoc, ctx?: CompileContext): RenderPlan {
     } else {
       if (ins.length !== 1) throw new Error(`node ${id} needs exactly one input (has ${ins.length})`);
       const src = resolve(ins[0]!.source);
-      if (node.kind === 'output') {
+      if (node.kind === 'output' || node.kind === REROUTE_KIND) {
+        // A reroute is transparent (rerouteNode.ts): no step, ever — not even
+        // when a hand-edited file marks it disabled.
         index = src;
       } else if (node.disabled) {
         // Bypass toggle (node bypass feature): every 1-in/1-out chain kind
@@ -1855,7 +1881,11 @@ export function buildPlan(doc: GraphDoc, ctx?: CompileContext): RenderPlan {
   // inspectNodeId doc comment. Anything downstream of it is simply never
   // reached by resolve(), which is exactly "render up to node X".
   const targetId = ctx?.inspectNodeId !== undefined && byId.has(ctx.inspectNodeId) ? ctx.inspectNodeId : output.id;
-  const plan: RenderPlan = { steps, output: resolve(targetId), nodeSteps: Object.fromEntries(memo) };
+  const outputIndex = resolve(targetId);
+  // Reroutes get no thumbnail of their own (features-next.md D5), so they
+  // are left out of nodeSteps.
+  const nodeSteps = Object.fromEntries([...memo].filter(([id]) => byId.get(id)?.kind !== REROUTE_KIND));
+  const plan: RenderPlan = { steps, output: outputIndex, nodeSteps };
   if (!isIdentityGeometry(geometry)) {
     plan.geometry = {
       angleRad: (geometry.angle * Math.PI) / 180,

@@ -42,6 +42,9 @@
  *  - Node-kind MISMATCH at the same id (rare — an id reused for a different
  *    kind of node) is reported as a single "replaced" line rather than
  *    silently skipped or partially diffed.
+ *  - Reroute nodes (rerouteNode.ts) are dissolved on both sides before
+ *    anything is compared: like node positions they are layout, not look,
+ *    so adding, moving or removing one is not a difference.
  */
 import {
   DEVELOP_KIND,
@@ -64,6 +67,7 @@ import { MASK_KIND, type MaskShape } from '../graph/maskNode';
 import { SPOTS_KIND, type Spot } from '../graph/spotsNode';
 import { IMAGE_KIND } from '../graph/imageNode';
 import { EXTERNAL_KIND } from '../graph/externalNode';
+import { dissolveReroutes } from '../graph/rerouteNode';
 import type { CustomShaderParams } from '../graph/customShaderNode';
 import { BLEND_KIND, BLEND_PARAM_DEFS, CUSTOM_KIND, isOpKind, OPS, type OpParamDef } from '../graph/ops';
 
@@ -480,8 +484,10 @@ export function diffLook(a: SidecarDoc, b: SidecarDoc): string[] {
   if (a.rating !== b.rating) lines.push(`rating: ${fmtRating(a.rating)} → ${fmtRating(b.rating)}`);
   if (a.flag !== b.flag) lines.push(`flag: ${fmtFlag(a.flag)} → ${fmtFlag(b.flag)}`);
 
-  const aNodes = a.graph.nodes;
-  const bNodes = b.graph.nodes;
+  const aGraph = dissolveReroutes(a.graph);
+  const bGraph = dissolveReroutes(b.graph);
+  const aNodes = aGraph.nodes;
+  const bNodes = bGraph.nodes;
   const bById = new Map(bNodes.map((n) => [n.id, n]));
   const aIds = new Set(aNodes.map((n) => n.id));
 
@@ -504,8 +510,8 @@ export function diffLook(a: SidecarDoc, b: SidecarDoc): string[] {
   if (added.length > 0) lines.push(`added: ${added.map((n) => `${n.id} (${describeAddedDetail(n)})`).join(' + ')}`);
   if (removed.length > 0) lines.push(`removed: ${removed.map((n) => `${n.id} (${describeAddedDetail(n)})`).join(' + ')}`);
 
-  const aEdgeSigs = new Map(a.graph.edges.map((e) => [edgeSig(e), e]));
-  const bEdgeSigs = new Map(b.graph.edges.map((e) => [edgeSig(e), e]));
+  const aEdgeSigs = new Map(aGraph.edges.map((e) => [edgeSig(e), e]));
+  const bEdgeSigs = new Map(bGraph.edges.map((e) => [edgeSig(e), e]));
   for (const [sig, e] of aEdgeSigs) {
     if (!bEdgeSigs.has(sig)) lines.push(`unwired: ${edgeLabel(e)}`);
   }
