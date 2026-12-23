@@ -27,8 +27,15 @@
  * 10. Cancel (A7): the photo in progress is written in full, the rest skipped.
  * 11. Window close during a write (A13): the file being written is finished,
  *     no temp file is left, nothing after it is written.
+ * Reproduction info (docs/spec/features-next-2.md H; in 2. and 8.): every
+ * file carries the look hash of its OWN photo's look — recomputed here from
+ * that photo's saved look file with node:crypto alone (docs/sidecar-spec.md
+ * §11.1) — the external-node photo's hash is of the look before the batch's
+ * bypass, and both outputs of a two-output photo (virtual copies) carry
+ * that photo's one hash.
  */
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -97,6 +104,17 @@ const decodes = async (path) => {
   } catch {
     return false;
   }
+};
+/** docs/sidecar-spec.md §11.1 for a look file the app saved: schemaVersion + graph, no indentation, SHA-256 hex. */
+const recomputedLookHash = (lookPath) => {
+  const doc = JSON.parse(readFileSync(lookPath, 'utf8'));
+  return createHash('sha256').update(JSON.stringify({ schemaVersion: doc.schemaVersion, graph: doc.graph }), 'utf8').digest('hex');
+};
+/** The lookHash in a file's reproduction info (spec H), or null. */
+const fileLookHash = async (path) => {
+  const xmp = (await sharp(path).metadata()).xmp?.toString('utf8') ?? '';
+  const m = /<silverbox:Reproduction>([^<]*)<\/silverbox:Reproduction>/.exec(xmp);
+  return m ? JSON.parse(m[1].replace(/&quot;/g, '"').replace(/&amp;/g, '&')).lookHash : null;
 };
 const tempFilesIn = (dir) => readdirSync(dir).filter((n) => n.includes('.silverbox-tmp-'));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -311,6 +329,16 @@ try {
   check('each photo uses its own look: EV 1.2 > EV 0.5 > EV -1', m1a > m2 + 0.02 && m2 > m1b + 0.02, { m1a, m2, m1b });
   check('external node photo: success with a warning', byInput[P3]?.status === 'warning' && /external/.test(byInput[P3]?.warnings[0] ?? ''), byInput[P3]);
   check('external node photo: its file was written', !!byInput[P3]?.outputs[0] && existsSync(byInput[P3].outputs[0]), byInput[P3]);
+  {
+    looks[P1A] = looks[P1A] ?? (await lookPathOf());
+    const fileHashes = await Promise.all(files.map((f) => (f ? fileLookHash(f) : null)));
+    const expected = [P1A, P1B, P2, P3].map((p) => recomputedLookHash(looks[p]));
+    check("every file carries its own photo's look hash (node:crypto recomputation from its look file)", JSON.stringify(fileHashes) === JSON.stringify(expected), {
+      fileHashes,
+      expected,
+    });
+    check('photos with different looks carry different hashes', new Set(fileHashes).size === 4, fileHashes);
+  }
   check('the external command never ran during the batch', (await S(() => window.__debug.externalToolSpawnCount())) === spawnBefore, {
     spawnBefore,
     after: await S(() => window.__debug.externalToolSpawnCount()),
@@ -392,6 +420,14 @@ try {
     JSON.stringify(r4p2?.outputs) === JSON.stringify([join(outDir2, 'P2-main.jpg'), join(outDir2, 'P2-web.jpg')]),
     r4p2
   );
+  {
+    const [hMain, hWeb] = await Promise.all((r4p2?.outputs ?? []).map(fileLookHash));
+    check("all outputs: both files carry the photo's look hash", !!hMain && hMain === hWeb && hMain === recomputedLookHash(looks[P2]), {
+      hMain,
+      hWeb,
+      expected: recomputedLookHash(looks[P2]),
+    });
+  }
   check('all outputs: a one-output photo keeps the plain name', r4.results.find((r) => r.input === P1A)?.outputs[0] === join(outDir2, 'P1.jpg'), r4.results);
   await S(() => window.__storeForVerify.getState().clearBatchExport());
 
