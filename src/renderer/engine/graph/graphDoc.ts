@@ -50,6 +50,7 @@ import type { ExportColorSpace, ExportMetadataPolicy, PhotoFlag } from '../../..
 // FROM this module, so a value-level import back here would be circular;
 // `import type` is erased at compile time and carries no runtime edge.
 import type { PresetFamilyId } from './presetFamilies';
+import type { PerspectiveValues } from './perspective';
 
 export const DEVELOP_KIND = 'Develop';
 
@@ -555,27 +556,52 @@ export interface GeometryOrientation {
   flipH: boolean;
 }
 
+/**
+ * Manual perspective (keystone) correction, -100..100 per axis, 0 = none
+ * (docs/spec/perspective.md; the math, including k, lives only in
+ * perspective.ts). REQUIRED in memory — even at zero — so typecheck finds
+ * every place that rebuilds a geometry by hand. On disk it is NOT part of
+ * `geometry`: it is a sibling `perspective` key on the input node, written
+ * only when non-zero, folded in by parseGraphDoc and out by
+ * serializeGraphDoc (an older build's sanitizeGeometry would drop it from
+ * inside `geometry`; an unknown node key survives its save).
+ */
+export type GeometryPerspective = PerspectiveValues;
+
 export interface GeometryParams {
   crop: GeometryCrop;
   angle: number;
   orientation: GeometryOrientation;
+  perspective: GeometryPerspective;
 }
 
 /** Smallest allowed crop.w/h — keeps the resample from collapsing to a sliver. */
 export const GEOMETRY_MIN_CROP_SIZE = 0.05;
 const GEOMETRY_MAX_ANGLE = 45;
+/** |vertical| and |horizontal| bound. */
+export const GEOMETRY_MAX_PERSPECTIVE = 100;
 
 export function defaultGeometryOrientation(): GeometryOrientation {
   return { quarterTurns: 0, flipH: false };
 }
 
+export function defaultGeometryPerspective(): GeometryPerspective {
+  return { vertical: 0, horizontal: 0 };
+}
+
 export function defaultGeometryParams(): GeometryParams {
-  return { crop: { x: 0, y: 0, w: 1, h: 1 }, angle: 0, orientation: defaultGeometryOrientation() };
+  return { crop: { x: 0, y: 0, w: 1, h: 1 }, angle: 0, orientation: defaultGeometryOrientation(), perspective: defaultGeometryPerspective() };
+}
+
+/** Both values 0 (or absent, for untyped debug-hook payloads) ⇒ no perspective. */
+export function isIdentityPerspective(p: GeometryPerspective | undefined): boolean {
+  return !p || (p.vertical === 0 && p.horizontal === 0);
 }
 
 export function isIdentityGeometry(g: GeometryParams): boolean {
   const o = g.orientation ?? defaultGeometryOrientation();
   return (
+    isIdentityPerspective(g.perspective) &&
     g.angle === 0 &&
     g.crop.x === 0 &&
     g.crop.y === 0 &&
@@ -605,11 +631,12 @@ export function orientedDims(
 /**
  * Clamp an already-numeric geometry into valid ranges: w/h in
  * [GEOMETRY_MIN_CROP_SIZE, 1], x/y in [0, 1 - w/h] (crop never spills past the
- * rotated frame), angle in [-45, 45]. Used both by the sidecar sanitizer and
- * by runtime mutations (drag handles, the angle slider) so a stray value can
- * never wedge the doc into an invalid state. `orientation` passes through
- * untouched (already validated by the caller — sanitizeGeometry or a typed
- * runtime literal); missing (older call sites / debug-hook payloads) falls
+ * rotated frame), angle in [-45, 45], perspective values in [-100, 100].
+ * Used both by the sidecar sanitizer and by runtime mutations (drag handles,
+ * the angle slider) so a stray value can never wedge the doc into an invalid
+ * state. `orientation` passes through untouched (already validated by the
+ * caller — sanitizeGeometry or a typed runtime literal); missing
+ * `orientation`/`perspective` (older call sites / debug-hook payloads) falls
  * back to identity.
  */
 export function clampGeometry(g: GeometryParams): GeometryParams {
@@ -621,7 +648,9 @@ export function clampGeometry(g: GeometryParams): GeometryParams {
   if (y + h > 1) y = 1 - h;
   const angle = Math.min(GEOMETRY_MAX_ANGLE, Math.max(-GEOMETRY_MAX_ANGLE, g.angle));
   const orientation = g.orientation ?? defaultGeometryOrientation();
-  return { crop: { x, y, w, h }, angle, orientation };
+  const p = g.perspective ?? defaultGeometryPerspective();
+  const clampP = (v: number) => Math.min(GEOMETRY_MAX_PERSPECTIVE, Math.max(-GEOMETRY_MAX_PERSPECTIVE, v));
+  return { crop: { x, y, w, h }, angle, orientation, perspective: { vertical: clampP(p.vertical), horizontal: clampP(p.horizontal) } };
 }
 
 /**
@@ -663,7 +692,32 @@ function sanitizeOrientation(raw: unknown, nodeId: string): GeometryOrientation 
   return { quarterTurns, flipH };
 }
 
-/** Normalize an untrusted geometry payload; throws on non-finite numbers (mergeDevelopParams style). */
+/**
+ * Normalize the input node's untrusted sibling `perspective` payload:
+ * absent ⇒ zero, a missing axis ⇒ 0, a non-object or a non-finite value
+ * throws (sanitizeGeometry style), out of range is clamped by clampGeometry.
+ */
+export function sanitizePerspective(raw: unknown, nodeId: string): GeometryPerspective {
+  if (raw === undefined) return defaultGeometryPerspective();
+  if (typeof raw !== 'object' || raw === null) throw new Error(`${nodeId}.perspective must be an object`);
+  const src = raw as Partial<Record<keyof GeometryPerspective, unknown>>;
+  const num = (v: unknown, path: string): number => {
+    if (v === undefined) return 0;
+    if (typeof v !== 'number' || !Number.isFinite(v)) throw new Error(`${path} must be a finite number`);
+    return v;
+  };
+  return {
+    vertical: num(src.vertical, `${nodeId}.perspective.vertical`),
+    horizontal: num(src.horizontal, `${nodeId}.perspective.horizontal`),
+  };
+}
+
+/**
+ * Normalize an untrusted geometry payload; throws on non-finite numbers
+ * (mergeDevelopParams style). A `perspective` found INSIDE `geometry` is
+ * ignored (it is not stored there — see GeometryPerspective); the result
+ * carries zero perspective and parseGraphDoc folds the sibling key in.
+ */
 export function sanitizeGeometry(raw: unknown, nodeId: string): GeometryParams {
   const base = defaultGeometryParams();
   if (typeof raw !== 'object' || raw === null) return base;
@@ -682,6 +736,7 @@ export function sanitizeGeometry(raw: unknown, nodeId: string): GeometryParams {
     },
     angle: num(src.angle, base.angle, `${nodeId}.geometry.angle`),
     orientation: sanitizeOrientation(src.orientation, nodeId),
+    perspective: base.perspective,
   });
 }
 
@@ -789,6 +844,7 @@ const KNOWN_NODE_KEYS = new Set([
   'develop',
   'shader',
   'geometry',
+  'perspective',
   'lens',
   'mask',
   'spots',
@@ -867,7 +923,10 @@ export function serializeGraphDoc(
         const rec = n as unknown as Record<string, unknown>;
         const extra: Record<string, unknown> = {};
         for (const [k, v] of Object.entries(rec)) {
-          if (!KNOWN_NODE_KEYS.has(k) && v !== undefined) extra[k] = v;
+          // `perspective` is only a schema key on the input node (folded
+          // into geometry there); anywhere else it round-trips verbatim.
+          const known = KNOWN_NODE_KEYS.has(k) && !(k === 'perspective' && n.kind !== 'input');
+          if (!known && v !== undefined) extra[k] = v;
         }
         return {
           ...extra,
@@ -877,7 +936,7 @@ export function serializeGraphDoc(
           ...(n.params ? { params: n.params } : {}),
           ...(n.develop ? { develop: n.develop } : {}),
           ...(n.shader ? { shader: n.shader } : {}),
-          ...(n.geometry ? { geometry: n.geometry } : {}),
+          ...(n.geometry ? serializeGeometryKeys(n.geometry) : {}),
           ...(n.lens ? { lens: n.lens } : {}),
           ...(n.mask ? { mask: n.mask } : {}),
           ...(n.spots ? { spots: n.spots } : {}),
@@ -910,6 +969,18 @@ export function serializeGraphDoc(
     },
   };
   return JSON.stringify(wrapper, null, 2) + '\n';
+}
+
+/**
+ * The input node's on-disk geometry keys: `geometry` without perspective,
+ * then a sibling `perspective` only when non-zero (see GeometryPerspective).
+ * Zero perspective ⇒ the same bytes as before perspective existed.
+ */
+function serializeGeometryKeys(g: GeometryParams): { geometry: Omit<GeometryParams, 'perspective'>; perspective?: GeometryPerspective } {
+  const { perspective, ...geometry } = g;
+  return isIdentityPerspective(perspective)
+    ? { geometry }
+    : { geometry, perspective: { vertical: perspective.vertical, horizontal: perspective.horizontal } };
 }
 
 /**
@@ -1030,7 +1101,13 @@ export function parseGraphDoc(text: string, srcDims?: { width: number; height: n
       n.shader = sanitizeCustomShader(n.shader, n.id);
     }
     if (n.kind === 'input') {
-      n.geometry = sanitizeGeometry(n.geometry, n.id);
+      // Perspective is a sibling key on disk (see GeometryPerspective): fold
+      // it into geometry, then drop the raw key so it is not also kept as an
+      // unknown field.
+      const rec = n as unknown as Record<string, unknown>;
+      const perspective = sanitizePerspective(rec.perspective, n.id);
+      delete rec.perspective;
+      n.geometry = clampGeometry({ ...sanitizeGeometry(n.geometry, n.id), perspective });
       n.lens = sanitizeLens(n.lens, n.id);
     }
     if (n.kind === MASK_KIND) {
@@ -1124,7 +1201,9 @@ export function parseGraphDoc(text: string, srcDims?: { width: number; height: n
  */
 function migrateCoordsToAnchor(doc: GraphDoc, srcDims?: { width: number; height: number }): void {
   const inputNode = doc.nodes.find((n) => n.kind === 'input');
-  const geometry = inputNode?.geometry ?? defaultGeometryParams();
+  // Pre-v4 docs predate perspective; a value saved by a later build and
+  // carried through an old one plays no part in the old coordinate frame.
+  const geometry = { ...(inputNode?.geometry ?? defaultGeometryParams()), perspective: defaultGeometryPerspective() };
   if (isIdentityGeometry(geometry) || !srcDims) return;
   const oriented = orientedDims(srcDims.width, srcDims.height, geometry.orientation ?? defaultGeometryOrientation());
   for (const n of doc.nodes) {
@@ -1388,12 +1467,15 @@ export interface RenderPlan {
    */
   nodeSteps: Record<string, number>;
   /**
-   * Present only when the input node's geometry is non-identity (crop and/or
-   * straighten). When present, the renderer resamples the source into a BASE
-   * texture of dims (round(crop.w*srcW), round(crop.h*srcH)) before running
-   * `steps` — absent means zero added cost, bit-exact pass-through.
+   * Present only when the input node's geometry is non-identity (crop,
+   * straighten, orientation and/or perspective). When present, the renderer
+   * resamples the source into a BASE texture of dims (round(crop.w*srcW),
+   * round(crop.h*srcH)) before running `steps` — absent means zero added
+   * cost, bit-exact pass-through. `perspective` is the raw slider values,
+   * present only when non-zero; k is built from them by perspective.ts's
+   * perspectiveK (the only place that builds it) against the oriented dims.
    */
-  geometry?: { angleRad: number; crop: GeometryCrop; orientation: GeometryOrientation };
+  geometry?: { angleRad: number; crop: GeometryCrop; orientation: GeometryOrientation; perspective?: GeometryPerspective };
   /**
    * Present only when the input node's lens corrections are non-identity.
    * Folded into the SAME resample pass as `geometry` (one resample, not two)
@@ -1892,6 +1974,9 @@ export function buildPlan(doc: GraphDoc, ctx?: CompileContext): RenderPlan {
       crop: geometry.crop,
       orientation: geometry.orientation ?? defaultGeometryOrientation(),
     };
+    if (!isIdentityPerspective(geometry.perspective)) {
+      plan.geometry.perspective = { horizontal: geometry.perspective.horizontal, vertical: geometry.perspective.vertical };
+    }
   }
   const lens = inputNode.lens ?? defaultLensParams();
   // Emit plan.lens when the MANUAL fields are non-identity OR the embedded

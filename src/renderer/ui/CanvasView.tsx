@@ -21,6 +21,7 @@ import {
   cpuEvalPlan,
   defaultGeometryOrientation,
   defaultGeometryParams,
+  defaultGeometryPerspective,
   defaultLensParams,
   DEVELOP_KIND,
   isIdentityGeometry,
@@ -767,8 +768,9 @@ export function CanvasView() {
   // Crop mode previews the FULL (uncropped) straightened frame — the overlay
   // lets you re-adjust the crop rect against the whole image — so force crop
   // back to identity for RENDERING only; the true crop committed in the graph
-  // is untouched and takes over once cropMode exits (Done). Angle AND
-  // orientation stay live so straighten/rotate/flip are visible while cropping.
+  // is untouched and takes over once cropMode exits (Done). Angle,
+  // orientation AND perspective stay live so straighten/rotate/flip/keystone
+  // are visible while cropping.
   const graphForBuild =
     cropMode && image
       ? {
@@ -781,6 +783,7 @@ export function CanvasView() {
                     crop: { x: 0, y: 0, w: 1, h: 1 },
                     angle: n.geometry?.angle ?? 0,
                     orientation: n.geometry?.orientation ?? defaultGeometryOrientation(),
+                    perspective: n.geometry?.perspective ?? defaultGeometryPerspective(),
                   },
                 }
               : n

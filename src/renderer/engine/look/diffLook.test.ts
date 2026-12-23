@@ -203,7 +203,7 @@ describe('diffLook', () => {
   it('input geometry (crop/angle) + lens change', () => {
     const a = doc(chain(devNode('dev')), chainEdges);
     const bNodes = chain(devNode('dev'));
-    bNodes[0] = inputNode({ geometry: { crop: { x: 0.1, y: 0, w: 0.8, h: 1 }, angle: 5, orientation: { quarterTurns: 0, flipH: false } } });
+    bNodes[0] = inputNode({ geometry: { crop: { x: 0.1, y: 0, w: 0.8, h: 1 }, angle: 5, orientation: { quarterTurns: 0, flipH: false }, perspective: { vertical: 0, horizontal: 0 } } });
     const b = doc(bNodes, chainEdges);
     const lines = diffLook(a, b);
     expect(lines).toContain('in: geometry.crop.x 0 → +0.1');
