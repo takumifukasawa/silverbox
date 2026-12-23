@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# agent-harness の pre-commit の入口（コミットする。harness update は書き換えない）。
+# 速い検査（.harness/scripts/check.sh --fast）を回すだけ。検査ランナーはコミットしない配布物なので、
+# git worktree add で作った作業ツリーには harness install するまで無い。そのときは黙って通さずに止める。
+root="$(git rev-parse --show-toplevel)" || exit 1
+[ -f "$root/.harness/scripts/check.sh" ] && exec bash "$root/.harness/scripts/check.sh" --fast
+main="$(git worktree list --porcelain 2>/dev/null | sed -n '1s/^worktree //p')"
+echo "agent-harness: この作業ツリーには検査ランナー（.harness/scripts/check.sh）が無いので、コミットを止めた。" >&2
+if [ -n "$main" ] && [ "$main" != "$root" ] && [ -f "$main/.harness/bin/harness" ]; then
+  echo "  直し方: cd \"$root\" && bash \"$main/.harness/bin/harness\" install" >&2
+else
+  echo "  直し方: harness install を回す（clone した直後と同じ。手順は agent-harness の README の「導入」）" >&2
+fi
+exit 1

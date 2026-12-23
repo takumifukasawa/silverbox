@@ -20,10 +20,13 @@ tone-experiments-out/
 /.harness/scripts/check.sh
 /.harness/scripts/doctor.sh
 /.harness/scripts/gc.sh
+/.harness/scripts/pre-push.sh
 /.harness/scripts/seed-case.sh
 /.harness/scripts/session-start.sh
 /.harness/state-template/progress.json
 /.harness/state-template/stages.json
+/.agents/skills/check-tuning/SKILL.md
+/.claude/skills/check-tuning/SKILL.md
 /.agents/skills/harness-maintain/SKILL.md
 /.claude/skills/harness-maintain/SKILL.md
 /.agents/skills/harness/SKILL.md
@@ -42,5 +45,6 @@ tone-experiments-out/
 /.agents/skills/role-reviewer/SKILL.md
 /.codex/hooks.json
 /.harness/scripts/codex-deny.sh
-/.githooks/pre-commit
 # <<< agent-harness managed
+.public-check.local
+.public-check.known
