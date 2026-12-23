@@ -210,7 +210,7 @@ every reader needs to orient themselves.
 
 | `type` | One-line summary | Detail lives in |
 |---|---|---|
-| `input` | The decoded source image; carries non-destructive `geometry` (crop/straighten/orientation) and `lens` (manual distortion/CA/vignette + Sony embedded-profile toggle). | `graphDoc.ts` (`GeometryParams`, `LensParams`) |
+| `input` | The decoded source image; carries non-destructive `geometry` (crop/straighten/orientation), `perspective` (manual vertical/horizontal keystone, below) and `lens` (manual distortion/CA/vignette + Sony embedded-profile toggle). | `graphDoc.ts` (`GeometryParams`, `LensParams`), `perspective.ts` |
 | `output` | A named render target (`name`, default `'main'`); may carry per-output `export` overrides (quality/maxDim/metadata/colorSpace). | `graphDoc.ts` (`ExportOverrides`) |
 | `Develop` | The sectioned "basic develop" node (exposure, white balance, tone curve, color, HSL, B&W conversion, grading, detail, grain, profile…) — most everyday edits live here. | `developNode.ts` |
 | `exposure`, `whitebalance`, `contrast`, `tonecurve`, `saturation`, `vibrance`, `brightness` | Single-purpose op nodes — the node-editor's building blocks, each a matched WGSL+CPU pair. | `ops.ts` |
@@ -274,6 +274,24 @@ and `''` are dropped. Additive, no schema version
 bump: an older build round-trips the key verbatim (unknown-field
 passthrough) but renders the blend as `normal`.
 
+**Input's `perspective`** (docs/spec/perspective.md): `{ vertical, horizontal }`,
+each −100–100, on the `input` node itself — a sibling of `geometry`, **not**
+inside it (inside `geometry` an older build's sanitizer would drop it; as an
+unknown node key it survives an older build's save). Written only when at
+least one value is non-zero, so a document without keystone correction has
+exactly the bytes it had before this key existed. Absent means 0, a missing
+axis means 0, out-of-range values are clamped, a non-number (or a
+`perspective` that is not an object) rejects the document like a bad
+`geometry` number. A `perspective` found inside `geometry` is ignored; on any
+node other than `input` the key is unknown and round-trips verbatim.
+Negative `vertical` widens the top, negative `horizontal` widens the left; the
+image centre neither moves nor zooms. It is applied after orientation and
+straighten, before the crop (the crop is normalized against the corrected
+frame). Mask and spot coordinates stay in anchor space (§4.3) and do not
+change when the values do. Additive, no schema version bump; the pre-v4
+coordinate migration (§5) ignores it. An older build keeps the key but renders
+without the correction.
+
 **`reroute`** (docs/spec/features-next.md D5/D6): `{ id, type: "reroute",
 position }` and nothing else. It takes one input and may feed any number of
 inputs, including a blend's `mask` port; a chain of reroutes is as
@@ -299,8 +317,8 @@ output frame — so cropping or straightening never re-points a mask at
 different image content. The full coordinate-conversion math (anchor↔output)
 is documented in `src/renderer/engine/graph/anchorSpace.ts`. A hand-authored
 look with identity geometry (the common case) never needs to think about
-this: anchor space and output space coincide exactly when crop is full and
-angle is 0.
+this: anchor space and output space coincide exactly when crop is full,
+angle is 0 and `perspective` is absent (or both values are 0).
 
 **Known limitation (round-11 decode-frame fix):** anchor space is normalized
 against the *decoded* frame's own dimensions, which changed for Sony ARWs
@@ -655,6 +673,7 @@ radial vignette mask.
           "angle": 0,
           "orientation": { "quarterTurns": 0, "flipH": false }
         },
+        "perspective": { "vertical": -12, "horizontal": 0 },
         "lens": { "distortion": 0, "caRed": 0, "caBlue": 0, "vignette": 0, "profile": { "enabled": true } }
       },
       {
