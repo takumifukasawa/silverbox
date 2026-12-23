@@ -85,3 +85,5 @@
 - 2026-12-23: TF（16-bit TIFF の書き出し、`1ab833b`）を merge。F4b への引き継ぎ: 形式の選択は `startBatchExport({ format })` か `settings.export.format`。TIFF の解像度が 25.4 ppi と記録される点は、H で JPEG と同じ 72 ppi に直す。
 - 2026-12-23: RI（再現情報、`267bfeb`）を merge。ホワイトバランスが仮の値（`temp: 0`）の look を `--look-hash` がエラーにする動きは、このままとする。F4a への引き継ぎ: 1 枚の書き出しは警告を画面に出していない（`exportImage` / `exportSelectedOutputs` が `warnings` を捨てる。以前から）ので、書き出し画面で出す。
 - 2026-12-23: K5（遠近補正の通し検査、`10db393`）を merge。不具合なし。`dd77f99` の build と、値 0 の文書の画素・保存内容が一致し、旧バージョンの読み書きで `perspective` が残ることも確認。K6 への引き継ぎ: 90° を奇数回回した写真では「Flip horizontal」が画面上で上下に反転する（以前からの動き）。`verify:perspective` は単独で約 5 分かかる。
+- 2026-12-23: `5070412`（画面以外の全機能）で `npm run verify` を 3 並列で回し、`denoise` だけが失敗。違う look の書き出しをファイル全体で比べる検査で、再現情報のハッシュが入ったため合わなくなった（描画の不具合ではない）。
+- 2026-12-23: Fable の差分レビュー（`5063831..b21d959`、2 観点）: 書き出し系は中 3・低 6、グラフ系は高 1・中 1・低 3。報告は `.harness/state/reports/review-export.md` と `review-graph.md`。FX1（書き出し系の 9 件）と FX2（グラフ系と、ハッシュで弱くなったバイト比較の検査）で直す。`grainRoughness` が旧バージョンでの保存で消える点は、仕様どおりとして注記だけにする。
