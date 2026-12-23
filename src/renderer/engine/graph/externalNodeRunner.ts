@@ -53,6 +53,19 @@ function confirmKey(docKey: string, command: string): string {
   return `${docKey}::${command}`;
 }
 
+/**
+ * Batch export (docs/spec/features-next.md A9): while a batch runs, the
+ * preview of each photo it opens must not spawn that photo's external
+ * command either — even one confirmed earlier this session. Requests are
+ * still remembered (pendingByNode), just never run; the photo reopened
+ * after the batch re-requests through its own render.
+ */
+let runsSuspended = false;
+
+export function setExternalRunsSuspended(suspended: boolean): void {
+  runsSuspended = suspended;
+}
+
 export function isExternalConfirmed(docKey: string, command: string): boolean {
   return confirmed.has(confirmKey(docKey, command));
 }
@@ -89,6 +102,7 @@ export async function handleExternalRunRequest(
   onStarted?: (nodeId: string) => void
 ): Promise<void> {
   pendingByNode.set(req.nodeId, req);
+  if (runsSuspended) return;
   if (!isExternalConfirmed(docKey, req.command)) {
     onNeedsConfirm(req.nodeId, req.command);
     return;
