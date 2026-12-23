@@ -12,6 +12,7 @@
  * - The label is brighter while the value differs from the default.
  */
 import type { MouseEvent } from 'react';
+import { useText } from '../../i18n';
 import { ParamField, resetValue, type ParamFieldProps } from './ParamField';
 import type { ParamDef } from './paramRowModel';
 import { Row } from './Row';
@@ -24,6 +25,7 @@ export type ParamRowProps = Omit<ParamFieldProps, 'className'> & {
 };
 
 export function ParamRow({ title, ...p }: ParamRowProps) {
+  const t = useText('kit');
   const resetTo = resetValue(p);
   const hasDefault = resetTo !== undefined;
 
@@ -37,7 +39,7 @@ export function ParamRow({ title, ...p }: ParamRowProps) {
     <Row
       label={p.def.label}
       changed={hasDefault && p.value !== resetTo}
-      title={title ?? (hasDefault ? 'Double-click to reset' : undefined)}
+      title={title ?? (hasDefault ? t.resetTip : undefined)}
       onDoubleClick={resetFromRow}
     >
       <ParamField {...p} />

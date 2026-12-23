@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef, type RefObject } from 'react';
 import type { AddableKind } from '../engine/graph/graphDoc';
 import { addKindLabel } from './labels';
 import { Button } from './kit';
+import { useText } from '../i18n';
 
 const WINDOW_MARGIN = 8;
 
@@ -25,6 +26,7 @@ export function PortAddMenu({
   onPick: (kind: AddableKind) => void;
   onClose: () => void;
 }) {
+  const t = useText('menus');
   const firstRef = useRef<HTMLButtonElement>(null);
   useLayoutEffect(() => {
     const list = listRef.current;
@@ -47,7 +49,7 @@ export function PortAddMenu({
           onClose();
         }}
       />
-      <div ref={listRef} className="add-node-menu-list port-add-menu" role="menu" aria-label="Add a connected node" data-testid="port-add-menu">
+      <div ref={listRef} className="add-node-menu-list port-add-menu" role="menu" aria-label={t.portAddMenu} data-testid="port-add-menu">
         {kinds.map((kind, i) => (
           <Button
             key={kind}

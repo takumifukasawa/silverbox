@@ -10,6 +10,7 @@
  * §9 ("documents outlive versions") applies to this document too.
  */
 import { app } from 'electron';
+import { sanitizeLanguage } from '../../shared/language';
 import { sanitizePanelLayout } from '../../shared/panelLayout';
 import { mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
@@ -101,6 +102,7 @@ export function sanitizeSettings(raw: unknown): Settings {
   const src = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
   const result: Record<string, unknown> = { ...src };
   result.settingsVersion = SETTINGS_VERSION;
+  result.language = sanitizeLanguage(src.language);
   result.autosaveSidecar =
     typeof src.autosaveSidecar === 'boolean' ? src.autosaveSidecar : DEFAULT_SETTINGS.autosaveSidecar;
   result.previewLongEdge =

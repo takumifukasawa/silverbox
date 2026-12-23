@@ -11,6 +11,7 @@ import { SidecarDiffDialog } from './SidecarDiffDialog';
 import { useAppStore } from '../store/appStore';
 import { useNodeSelection } from './nodeSelectionStore';
 import { isTextEntry } from './textEntry';
+import { useText } from '../i18n';
 import { controlOwnsKey, installModalKeys, modalBlocksShortcut } from './kit';
 import { PROJECT_MANIFEST_NAME } from '../../../shared/ipc';
 
@@ -497,6 +498,7 @@ export function App() {
   const folderDir = useAppStore((s) => s.folderDir);
 
   const [panels, setPanels] = usePanelLayout();
+  const t = useText('shell');
 
   return (
     <div
@@ -532,7 +534,7 @@ export function App() {
       <SidecarDiffDialog />
       {dropActive && (
         <div className="drop-overlay" data-testid="drop-overlay">
-          <div className="drop-overlay-inner">Drop a RAW / JPEG file to open</div>
+          <div className="drop-overlay-inner">{t.dropToOpen}</div>
         </div>
       )}
     </div>

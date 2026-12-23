@@ -1,4 +1,5 @@
 import { useAppStore } from '../store/appStore';
+import { useText } from '../i18n';
 import { Button, Dialog } from './kit';
 
 /**
@@ -7,7 +8,8 @@ import { Button, Dialog } from './kit';
  * notice's "Show diff" button (Toolbar.tsx) while a 'pending' notice is
  * showing (an external rewrite the current, unsaved session hasn't decided
  * how to handle yet). Shows diffLook's param-language lines between the
- * CURRENT in-app graph+rating and the parsed disk content, plus:
+ * CURRENT in-app graph+rating and the parsed disk content (never translated:
+ * they name the keys of the file, and are what the CLI's `--diff` prints), plus:
  *  - "Compare visually": rides the existing compare-view machinery with the
  *    disk content as a transient pane-B override (appStore.ts's
  *    compareDocOverride/setCompareDocOverride) — the pixels are garnish, the
@@ -21,6 +23,7 @@ import { Button, Dialog } from './kit';
  * Escape close it).
  */
 export function SidecarDiffDialog() {
+  const t = useText('dialogs');
   const dialog = useAppStore((s) => s.sidecarDiffDialog);
   const closeSidecarDiff = useAppStore((s) => s.closeSidecarDiff);
   const reloadSidecarNow = useAppStore((s) => s.reloadSidecarNow);
@@ -55,27 +58,27 @@ export function SidecarDiffDialog() {
 
   return (
     <Dialog
-      title="Sidecar diff — current vs disk"
+      title={t.diffTitle}
       testId="sidecar-diff-dialog"
       className="sidecar-diff-dialog"
       onBackdropClick={closeSidecarDiff}
       footer={
         <>
           <Button onClick={() => void handleKeepMine()} data-testid="sidecar-diff-keep-mine-button">
-            Keep mine
+            {t.diffKeepMine}
           </Button>
           <Button onClick={() => void handleReload()} data-testid="sidecar-diff-reload-button">
-            Reload
+            {t.diffReload}
           </Button>
           <Button onClick={closeSidecarDiff} data-testid="sidecar-diff-close-button">
-            Close
+            {t.diffClose}
           </Button>
         </>
       }
     >
       {dialog.lines.length === 0 ? (
         <p className="toolbar-dim" data-testid="sidecar-diff-empty">
-          No differences — the in-app graph and the disk content are look-equivalent.
+          {t.diffEmpty}
         </p>
       ) : (
         <ul className="sidecar-diff-lines" data-testid="sidecar-diff-lines">
@@ -88,9 +91,9 @@ export function SidecarDiffDialog() {
         onClick={toggleVisualCompare}
         data-testid="sidecar-diff-compare-visually"
         aria-pressed={comparingVisually}
-        tip="Split-pane compare: current (left) vs the disk content (right) — the same compare view as the toolbar's Compare button"
+        tip={t.diffCompareTip}
       >
-        {comparingVisually ? 'Stop visual compare' : 'Compare visually'}
+        {comparingVisually ? t.diffStopCompare : t.diffCompare}
       </Button>
     </Dialog>
   );

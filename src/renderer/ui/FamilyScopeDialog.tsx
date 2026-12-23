@@ -7,6 +7,7 @@ import {
   type PresetFamilyId,
 } from '../engine/graph/presetFamilies';
 import type { Settings } from '../../../shared/ipc';
+import { useText } from '../i18n';
 import { Button, Checkbox, Dialog } from './kit';
 
 /**
@@ -75,10 +76,12 @@ export function FamilyScopeDialog({
   families = PRESET_FAMILY_DEFS,
   initialChecked,
   settingsKey,
-  confirmLabel = 'Save',
+  confirmLabel,
   onCancel,
   onConfirm,
 }: FamilyScopeDialogProps) {
+  const t = useText('dialogs');
+  const familyNames = useText('labels').families;
   const settings = useAppStore((s) => s.settings);
   const updateSettings = useAppStore((s) => s.updateSettings);
 
@@ -127,7 +130,7 @@ export function FamilyScopeDialog({
       data-testid={`family-scope-checkbox-${f.id}`}
       onChange={() => toggle(f.id)}
     >
-      {f.label}
+      {familyNames[f.id]}
     </Checkbox>
   );
 
@@ -153,10 +156,10 @@ export function FamilyScopeDialog({
       footer={
         <>
           <Button data-testid="family-scope-cancel" onClick={onCancel}>
-            Cancel
+            {t.cancel}
           </Button>
           <Button variant="primary" data-testid="family-scope-confirm" onClick={handleConfirm}>
-            {confirmLabel}
+            {confirmLabel ?? t.save}
           </Button>
         </>
       }
@@ -167,9 +170,9 @@ export function FamilyScopeDialog({
           <div
             className="dialog-group-label family-scope-divider"
             data-testid="family-scope-structural-divider"
-            title="Graph-shaped structure — rarely what you want to carry along, so these default off"
+            title={t.structuralTip}
           >
-            Structural (rarely what you want)
+            {t.structural}
           </div>
           <div className="family-scope-list">{structuralFamilies.map(renderRow)}</div>
         </>

@@ -1,0 +1,111 @@
+/** The toolbar's Presets and Shared look menus, and the node editor's port add menu. */
+const en = {
+  presets: 'Presets',
+  presetsTip: 'Save/apply a whole-look develop preset (a JSON file under presets/, git-shareable)',
+  presetListTip: 'Saved develop presets — hover to preview',
+  noPresets: 'No presets saved',
+  apply: 'Apply',
+  applyTip: 'Apply the selected preset to the open image (one undo entry)',
+  applyToSelection: (n: number) => `Apply to ${n} selected photos`,
+  applyToSelectionTip: (n: number) =>
+    `Apply the selected preset to every one of the ${n} selected photos (one undo entry — ⌘Z reverts all of them)`,
+  update: 'Update with current look',
+  updateTip: 'Overwrite this preset with the current look (same file: slug/created date are kept)',
+  delete: 'Delete',
+  presetDeleteTip:
+    "Delete this preset's file — no confirm dialog (undo doesn't cover file deletion), enabled only once a preset is explicitly selected",
+  vendorIn: 'Add to project',
+  vendorInTip: "Copy this library file into the active project's shared-looks/, so it can be linked from here",
+  presetName: 'Preset name',
+  save: 'Save',
+  presetSaveTip: 'Choose which develop families to save as a named preset (same name overwrites it)',
+  importToLibrary: 'Import to library…',
+  importToLibraryTip: 'Pick a preset/look .json file and copy it into the library',
+  savePresetTitle: 'Save preset',
+  savePresetTarget: (name: string) => `Save "${name}" with:`,
+  copySettings: 'Copy settings',
+  copySettingsTip: 'Copy the current develop settings for pasting onto another photo (⌘⇧C)',
+  paste: 'Paste',
+  pasteTip: 'Paste the copied develop settings onto this photo — one undo entry (⌘⇧V)',
+
+  sharedLook: 'Shared look',
+  sharedLookTip: 'A shared develop look, followed by 1+ photos in this project',
+  sharedLookListTip: "This project's shared looks",
+  noSharedLooks: 'No shared looks yet',
+  useSharedLook: 'Use shared look',
+  useSharedLookTip:
+    'Link the open photo (+ any other filmstrip selection) to the selected shared look; one undo entry',
+  sharedLookDeleteTip:
+    "Delete this shared look's file — every follower loses its link (values unchanged); undo restores the link fields, not the file",
+  publishToLibrary: 'Copy to library',
+  publishToLibraryTip:
+    "Copy this project's shared look out to the library, overwriting the template if it already exists there",
+  publish: "Publish this photo's edits to its shared look",
+  publishTip:
+    "Write checked develop families from THIS photo's linked Develop node into the shared look, then re-materialize every follower; one undo entry",
+  sharedLookName: 'Shared look name',
+  create: 'Create',
+  createTip: "Create a new shared look from this photo's checked develop families, then link this photo to it",
+  createTitle: 'Create shared look',
+  createTarget: (name: string) => `Create "${name}" with:`,
+  publishTitle: 'Publish to shared look',
+  publishTarget: (look: string) => `Publish this photo's adjustments into "${look}":`,
+  publishConfirm: 'Publish',
+
+  portAddMenu: 'Add a connected node',
+};
+
+const ja: typeof en = {
+  presets: 'プリセット',
+  presetsTip: '現像の設定全体をプリセットとして保存・適用します（JSON ファイルなので git で共有できます）',
+  presetListTip: '保存したプリセットです。マウスを乗せると写真で試せます',
+  noPresets: '保存したプリセットはありません',
+  apply: '適用',
+  applyTip: '選択したプリセットを開いている画像に適用します（取り消しは 1 回）',
+  applyToSelection: (n) => `選択中の ${n} 枚に適用`,
+  applyToSelectionTip: (n) => `選択したプリセットを、選択中の ${n} 枚すべてに適用します（⌘Z 1 回で全部取り消せます）`,
+  update: '現在の設定で更新',
+  updateTip: 'このプリセットを現在の設定で上書きします（同じファイルのまま、名前と作成日も変わりません）',
+  delete: '削除',
+  presetDeleteTip: 'このプリセットのファイルを確認なしで削除します。ファイルの削除は取り消せません',
+  vendorIn: 'プロジェクトに取り込む',
+  vendorInTip: 'このプリセットを開いているプロジェクトの共通ルックへコピーし、写真から使えるようにします',
+  presetName: 'プリセット名',
+  save: '保存',
+  presetSaveTip: '保存する項目を選び、名前を付けてプリセットにします（同じ名前は上書きします）',
+  importToLibrary: 'ライブラリに取り込む…',
+  importToLibraryTip: 'プリセットか共通ルックの .json ファイルを選び、ライブラリへコピーします',
+  savePresetTitle: 'プリセットを保存',
+  savePresetTarget: (name) => `「${name}」に保存する項目:`,
+  copySettings: '設定をコピー',
+  copySettingsTip: '現在の現像の設定をコピーし、ほかの写真に貼り付けられるようにします（⌘⇧C）',
+  paste: '貼り付け',
+  pasteTip: 'コピーした現像の設定をこの写真に貼り付けます。取り消しは 1 回（⌘⇧V）',
+
+  sharedLook: '共通ルック',
+  sharedLookTip: 'プロジェクト内の複数の写真が従う、共通の現像設定です',
+  sharedLookListTip: 'このプロジェクトの共通ルックです',
+  noSharedLooks: '共通ルックはまだありません',
+  useSharedLook: '共通ルックを使う',
+  useSharedLookTip:
+    '開いている写真と、フィルムストリップで選択中の写真を、選択した共通ルックに従わせます（取り消しは 1 回）',
+  sharedLookDeleteTip:
+    'この共通ルックのファイルを削除します。従っていた写真は値を保ったままリンクだけが外れます。取り消しで戻るのはリンクだけで、ファイルは戻りません',
+  publishToLibrary: 'ライブラリに反映',
+  publishToLibraryTip: 'この共通ルックをライブラリへコピーします。同じものがライブラリにあれば上書きします',
+  publish: 'この写真の調整を共通ルックに反映',
+  publishTip:
+    'この写真の調整から選んだ項目を共通ルックに書き込み、従っているすべての写真を更新します（取り消しは 1 回）',
+  sharedLookName: '共通ルック名',
+  create: '作成',
+  createTip: 'この写真の調整から選んだ項目で共通ルックを作り、この写真を従わせます',
+  createTitle: '共通ルックを作成',
+  createTarget: (name) => `「${name}」に含める項目:`,
+  publishTitle: '共通ルックに反映',
+  publishTarget: (look) => `この写真の調整から「${look}」に反映する項目:`,
+  publishConfirm: '反映',
+
+  portAddMenu: '接続したノードを追加',
+};
+
+export const menus = { en, ja };

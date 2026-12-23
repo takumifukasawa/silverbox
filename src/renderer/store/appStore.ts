@@ -161,6 +161,7 @@ import {
 } from '../engine/graph/presetFamilies';
 import { diffLook } from '../engine/look/diffLook';
 import { computeLookConsensus, formatConsensusReport } from '../engine/look/consensus';
+import { setLanguageSetting } from '../i18n';
 import { aggregateSignature } from '../engine/look/signature';
 import { PLACEHOLDER_BASELINE_SIGNATURE, formatToneSolveReport, solveToneCurve } from '../engine/look/solve';
 import {
@@ -10755,6 +10756,9 @@ export const useAppStore = create<AppState>((rawSet, get) => {
 // preload bridge) exists — always true in the real app; guarded for safety
 // under any non-Electron test harness that imports this module directly.
 if (typeof window !== 'undefined' && window.silverbox) {
+  // The texts follow `settings.language` whoever changes it. The language is not part of the
+  // document: nothing here touches the graph, the undo stack or the dirty flag.
+  useAppStore.subscribe((s) => setLanguageSetting(s.settings.language));
   void window.silverbox.settingsGet().then((settings) => {
     useAppStore.setState({ settings });
   });

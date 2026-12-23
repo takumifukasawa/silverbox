@@ -1,6 +1,9 @@
 import { useRef, useState } from 'react';
 import { rawOpenPresetSlug, useAppStore } from '../store/appStore';
-import { Button, Dialog, DialogRow, NumberField, Select, Switch, TextField, type NumberFieldProps } from './kit';
+import { useText } from '../i18n';
+import { LANGUAGE_NAMES } from '../i18n/settings';
+import { sanitizeLanguage } from '../../../shared/language';
+import { Button, Dialog, DialogRow, NumberField, Segmented, Select, Switch, TextField, type NumberFieldProps } from './kit';
 import { settingNumber, type SettingGrid } from './settingsNumber';
 
 /** Grids of the two number settings; the EV range is the one settings.ts clamps to. */
@@ -65,6 +68,7 @@ function SettingNumber({ value, grid, accept = (v) => v, save, ...field }: Setti
  * Escape and a backdrop click both close it.
  */
 export function SettingsDialog() {
+  const t = useText('settings');
   const open = useAppStore((s) => s.settingsDialogOpen);
   const setOpen = useAppStore((s) => s.setSettingsDialogOpen);
   const settings = useAppStore((s) => s.settings);
@@ -80,27 +84,41 @@ export function SettingsDialog() {
 
   return (
     <Dialog
-      title="Settings"
+      title={t.title}
       testId="settings-dialog"
+      className="settings-dialog"
       onBackdropClick={() => setOpen(false)}
       footer={
         <Button onClick={() => setOpen(false)} data-testid="settings-close-button">
-          Close
+          {t.close}
         </Button>
       }
     >
-      <div title="Saves the edits 1 second after the last change, while an image is open">
+      <DialogRow label={t.language} title={t.languageTip}>
+        <Segmented
+          aria-label={t.language}
+          data-testid="settings-language"
+          items={[
+            { id: 'system', label: t.languageSystem },
+            { id: 'en', label: LANGUAGE_NAMES.en },
+            { id: 'ja', label: LANGUAGE_NAMES.ja },
+          ]}
+          value={settings.language}
+          onChange={(id) => void updateSettings({ language: sanitizeLanguage(id) })}
+        />
+      </DialogRow>
+      <div title={t.autosaveTip}>
         <Switch
           checked={settings.autosaveSidecar}
           data-testid="settings-autosave-checkbox"
           onChange={(checked) => void updateSettings({ autosaveSidecar: checked })}
         >
-          Autosave sidecar
+          {t.autosave}
         </Switch>
       </div>
       <DialogRow
-        label="Preset on RAW open"
-        title="Applied to a RAW with no saved edits, from the next open; also what Reset and the CLI start from. Edited photos keep their look"
+        label={t.rawPreset}
+        title={t.rawPresetTip}
         htmlFor="settings-raw-open-preset"
       >
         <Select
@@ -109,21 +127,21 @@ export function SettingsDialog() {
           data-testid="settings-raw-open-preset"
           onChange={(ev) => void updateSettings({ [openPresetField]: ev.target.value })}
         >
-          <option value="">None (neutral)</option>
+          <option value="">{t.rawPresetNone}</option>
           {presets.map((p) => (
             <option key={p.slug} value={p.slug}>
               {p.name}
             </option>
           ))}
-          {openPresetMissing && <option value={openPreset}>{openPreset} (missing)</option>}
+          {openPresetMissing && <option value={openPreset}>{t.rawPresetMissing(openPreset)}</option>}
         </Select>
       </DialogRow>
       <DialogRow
-        label="Baseline exposure"
-        title="Exposure added to every RAW before the develop settings; applies at once to the open image"
+        label={t.baselineExposure}
+        title={t.baselineExposureTip}
       >
         <SettingNumber
-          label="Baseline exposure"
+          label={t.baselineExposure}
           unit="EV"
           value={settings.baselineExposureEV}
           grid={EV_GRID}
@@ -135,11 +153,11 @@ export function SettingsDialog() {
         />
       </DialogRow>
       <DialogRow
-        label="Preview long edge"
-        title="Size of the preview while editing, from the next open; an export always uses the full resolution"
+        label={t.previewLongEdge}
+        title={t.previewLongEdgeTip}
       >
         <SettingNumber
-          label="Preview long edge"
+          label={t.previewLongEdge}
           unit="px"
           value={settings.previewLongEdge}
           grid={LONG_EDGE_GRID}
@@ -153,8 +171,8 @@ export function SettingsDialog() {
         />
       </DialogRow>
       <DialogRow
-        label="Quick project folder"
-        title="Where photos go when no project is open; applies to the next new quick project, not to the open one"
+        label={t.quickProjectFolder}
+        title={t.quickProjectFolderTip}
         htmlFor="settings-quick-project-dir"
       >
         <TextField
@@ -165,8 +183,8 @@ export function SettingsDialog() {
         />
       </DialogRow>
       <DialogRow
-        label="Library folder"
-        title="Where presets and shared looks are saved and read; presets in the old presets folder are still read"
+        label={t.libraryFolder}
+        title={t.libraryFolderTip}
         htmlFor="settings-library-dir"
       >
         <TextField
