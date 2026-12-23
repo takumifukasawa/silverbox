@@ -116,6 +116,7 @@ import { retryPendingDenoise } from '../engine/graph/denoiseNodeRunner';
 import { defaultLutParams, LUT_KIND } from '../engine/graph/lutNode';
 import { defaultLocalToneParams, LOCALTONE_KIND, type LocalToneParams } from '../engine/graph/localToneNode';
 import { REROUTE_KIND } from '../engine/graph/rerouteNode';
+import { addSnapshot, removeSnapshot, renameSnapshot, snapshotGraphAt, type SnapshotFieldsResult } from '../engine/graph/snapshots';
 import { clearLutSourceCache, loadLutSources } from '../engine/graph/lutSource';
 import { DENOISE_MODEL_SHA256 } from '../../../shared/denoiseModel';
 import { exportFormatExtension, exportFormatFromPath, type ExportFormat } from '../../../shared/exportFormat';
@@ -209,6 +210,9 @@ interface ActiveProject {
   photos: ProjectPhoto[];
   unknown: Record<string, unknown> | null;
 }
+
+/** What a snapshot action did; `reason` is ready to show to the user. */
+export type SnapshotActionResult = { ok: true } | { ok: false; reason: string };
 
 interface AppState {
   imageStatus: ImageStatus;
@@ -727,8 +731,30 @@ interface AppState {
    * selected playlist entry without any change to this action's signature.
    */
   setFlag(lookPath: string, flag: PhotoFlag | null): Promise<void>;
-  /** Unrecognized wrapper-level sidecar keys (DESIGN §9 passthrough) — round-tripped verbatim on save. */
+  /**
+   * Unrecognized wrapper-level sidecar keys (DESIGN §9 passthrough) —
+   * round-tripped verbatim on save. The open photo's snapshots live in here
+   * too: read them with snapshots.ts's listSnapshots, change them only
+   * through the snapshot actions below.
+   */
   sidecarUnknownFields: Record<string, unknown> | null;
+  /**
+   * Keep the open photo's current graph (geometry and links included) as a
+   * named snapshot. Like setRating it only marks the document dirty; the
+   * usual autosave or ⌘S writes it. No undo entry: the graph did not change.
+   * Refused, with a reason to show, at MAX_SNAPSHOTS and while the look file
+   * cannot be saved.
+   */
+  saveSnapshot(name: string): SnapshotActionResult;
+  /**
+   * Replace the open photo's graph with a snapshot's, as ONE undo entry.
+   * `index` is SnapshotInfo.index (all three actions below). A linked look
+   * is restored as it was saved and treated like an external edit of the
+   * file: no sync runs here, the drift and fork checks at the next open do.
+   */
+  applySnapshot(index: number): SnapshotActionResult;
+  renameSnapshot(index: number, name: string): SnapshotActionResult;
+  deleteSnapshot(index: number): SnapshotActionResult;
   /**
    * The current look's `fingerprint` wrapper field, as last read from/
    * written to disk this session (project-storage migration, stage 3) —
@@ -2213,6 +2239,11 @@ function captureGraphSaveSnapshot(state: AppState): GraphSaveSnapshot | null {
   };
 }
 
+/** False when the graph or the snapshot list changed after `saved` was captured, so the file just written lacks that change. */
+function savedDocIsCurrent(state: AppState, saved: GraphSaveSnapshot): boolean {
+  return state.graph === saved.graph && state.sidecarUnknownFields === saved.sidecarUnknownFields;
+}
+
 /**
  * Why saveGraph would silently write nothing for `state` — the same cases
  * captureGraphSaveSnapshot returns null for, worded for the batch export's
@@ -2395,7 +2426,7 @@ function flushPendingAutosave(state: AppState): Promise<void> {
     useAppStore.setState({
       // An edit made while the write was in flight is not in the file: the
       // doc stays dirty for it (same rule as saveGraph).
-      graphDirty: useAppStore.getState().graph === snapshot.graph ? false : useAppStore.getState().graphDirty,
+      graphDirty: savedDocIsCurrent(useAppStore.getState(), snapshot) ? false : useAppStore.getState().graphDirty,
       sidecarCreatedAt: result.createdAt,
       sidecarFingerprint: result.fingerprint,
       sidecarPhotoAtOpen: result.photo,
@@ -4528,6 +4559,39 @@ export const useAppStore = create<AppState>((rawSet, get) => {
     return { ok: true };
   };
 
+  /** `dcpPath` whose lattice the render worker holds, and whether it holds the "Adobe Color (local)" one — see ensureProfileLattice. */
+  let bakedDcpPath: string | null = null;
+  let acrLookBaked = false;
+
+  /**
+   * Bake the camera-profile lattice the open graph names when the worker does
+   * not hold it. Applying a snapshot (or undoing/redoing that) can bring back
+   * another `profile`, unlike the profile actions, which refresh by
+   * themselves. Skipped when the lattice is already there, so stepping
+   * through the history of a profile switch does not run the refresh's
+   * tone-curve swap again.
+   */
+  const ensureProfileLattice = (): void => {
+    const profile = get().graph.nodes.find((n) => n.kind === DEVELOP_KIND && n.develop)?.develop?.profile;
+    if (!profile) return;
+    const source = profileSource(profile);
+    if (source === 'dcp' && profile.dcpPath && profile.dcpPath !== bakedDcpPath) void get().refreshDcpProfile();
+    if (source === 'acrlook' && !acrLookBaked) void get().refreshAcrLook();
+  };
+
+  /** Why no snapshot action can run right now, or null. */
+  const snapshotRefusal = (s: AppState): string | null => {
+    if (batchExportBlocks()) return 'a batch export is running';
+    return s.imageStatus === 'ready' ? null : 'no photo is open';
+  };
+
+  /** Store a changed snapshot list (or pass the refusal on). */
+  const commitSnapshotFields = (result: SnapshotFieldsResult): SnapshotActionResult => {
+    if (!result.ok) return result;
+    set({ sidecarUnknownFields: result.fields, graphDirty: true });
+    return { ok: true };
+  };
+
   // --- Shared-look hot-reload & drift (linked-looks-stage-d.md) ------------
 
   /**
@@ -6521,6 +6585,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
   dcpProfileError: null,
   dcpProfileRev: 0,
   async refreshDcpProfile() {
+    bakedDcpPath = null;
     const { graph, wbModel } = get();
     const devNode = graph.nodes.find((n) => n.kind === DEVELOP_KIND && n.develop);
     const profile = devNode?.develop?.profile;
@@ -6545,6 +6610,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
       );
       const lattice = bakeDcpLattice(parsed, cameraFromWorking, wbModel.asShot.temp, PROFILE_LATTICE_N);
       mirrorDcpLattice(lattice);
+      bakedDcpPath = profile.dcpPath;
       set((s) => ({ dcpProfileStatus: 'ready', dcpHasToneCurve: parsed.toneCurve != null, dcpProfileError: null, dcpProfileRev: s.dcpProfileRev + 1 }));
       // DCP double-tone fix (docs/brief-bank/dcp-double-tone-fix.md, option a').
       // bakeDcpLattice above bakes the DCP's OWN ProfileToneCurve INTO the
@@ -6679,6 +6745,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
   acrLookError: null,
   acrLookRev: 0,
   async refreshAcrLook() {
+    acrLookBaked = false;
     const { graph, image, wbModel } = get();
     const devNode = graph.nodes.find((n) => n.kind === DEVELOP_KIND && n.develop);
     const profile = devNode?.develop?.profile;
@@ -6737,6 +6804,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
         PROFILE_LATTICE_N
       );
       mirrorAcrLookLattice(lattice);
+      acrLookBaked = true;
       set((s) => ({ acrLookAvailable: true, acrLookStatus: 'ready', acrLookError: null, acrLookRev: s.acrLookRev + 1 }));
       // Double-application trap (b) — the brief's own naming, RESOLVED
       // DIFFERENTLY from the DCP double-tone fix after measurement: Adobe
@@ -7031,6 +7099,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
         // a jump may restore shader sources whose artifacts are stale
         shaderEpoch++;
         revalidateShaders(get().graph);
+        ensureProfileLattice();
         return;
       }
       case 'rating': {
@@ -7214,6 +7283,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
         }));
         shaderEpoch++;
         revalidateShaders(get().graph);
+        ensureProfileLattice();
         return;
       }
       case 'rating': {
@@ -7462,6 +7532,48 @@ export const useAppStore = create<AppState>((rawSet, get) => {
     // node ids referenced by the pasted custom nodes need fresh compiled
     // artifacts in THIS session's cache (same as opening a doc with shaders)
     if (nextGraph) revalidateShaders(nextGraph);
+  },
+
+  saveSnapshot(name) {
+    const s = get();
+    const refusal = snapshotRefusal(s) ?? batchSaveBlockedReason(s);
+    if (refusal !== null) return { ok: false, reason: refusal };
+    return commitSnapshotFields(addSnapshot(s.sidecarUnknownFields, name, s.graph, new Date().toISOString()));
+  },
+
+  applySnapshot(index) {
+    const refusal = snapshotRefusal(get());
+    if (refusal !== null) return { ok: false, reason: refusal };
+    const result = snapshotGraphAt(get().sidecarUnknownFields, index);
+    if (!result.ok) return result;
+    const { graph, name } = result;
+    // An id the snapshot uses for another kind of node counts as removed: a
+    // selection or active output must not carry over to an unrelated node.
+    const kinds = new Map(graph.nodes.map((n) => [n.id, n.kind]));
+    set((s) => ({
+      ...pushHistory(s, null, { label: `Apply snapshot "${name}"` }),
+      ...pruneRemovedNodeState(s, s.graph.nodes.filter((n) => kinds.get(n.id) !== n.kind).map((n) => n.id)),
+      graph,
+      graphDirty: true,
+      selectedSpotIndex: null,
+    }));
+    // same as undo: the snapshot may hold shader sources whose artifacts are stale
+    shaderEpoch++;
+    revalidateShaders(graph);
+    ensureProfileLattice();
+    return { ok: true };
+  },
+
+  renameSnapshot(index, name) {
+    const refusal = snapshotRefusal(get());
+    if (refusal !== null) return { ok: false, reason: refusal };
+    return commitSnapshotFields(renameSnapshot(get().sidecarUnknownFields, index, name));
+  },
+
+  deleteSnapshot(index) {
+    const refusal = snapshotRefusal(get());
+    if (refusal !== null) return { ok: false, reason: refusal };
+    return commitSnapshotFields(removeSnapshot(get().sidecarUnknownFields, index));
   },
 
   async resetAllEdits() {
@@ -10304,7 +10416,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
     // An edit made while the write was in flight is not in the file, so the
     // doc stays dirty for it — its own autosave (or the next ⌘S) writes it.
     set({
-      graphDirty: get().graph === snapshot.graph ? false : get().graphDirty,
+      graphDirty: savedDocIsCurrent(get(), snapshot) ? false : get().graphDirty,
       sidecarCreatedAt: result.createdAt,
       sidecarFingerprint: result.fingerprint,
       sidecarPhotoAtOpen: result.photo,
@@ -10863,17 +10975,22 @@ useAppStore.subscribe((state) => {
 // `sidecarFlag` (reject-flag pack) rides the exact same by-value watch, same
 // reasoning: setFlag's in-memory branch (canvas photo) never replaces
 // `graph` either — a flag is metadata, not a graph edit.
+// `sidecarUnknownFields` holds the snapshot list, which its actions replace
+// by reference without touching `graph`.
 let lastAutosaveGraph: GraphDoc | null = null;
 let lastAutosaveRating: number | null = null;
 let lastAutosaveFlag: PhotoFlag | null = null;
+let lastAutosaveUnknownFields: Record<string, unknown> | null = null;
 useAppStore.subscribe((state) => {
   const graphChanged = state.graph !== lastAutosaveGraph;
   const ratingChanged = state.sidecarRating !== lastAutosaveRating;
   const flagChanged = state.sidecarFlag !== lastAutosaveFlag;
-  if (!graphChanged && !ratingChanged && !flagChanged) return;
+  const unknownFieldsChanged = state.sidecarUnknownFields !== lastAutosaveUnknownFields;
+  if (!graphChanged && !ratingChanged && !flagChanged && !unknownFieldsChanged) return;
   lastAutosaveGraph = state.graph;
   lastAutosaveRating = state.sidecarRating;
   lastAutosaveFlag = state.sidecarFlag;
+  lastAutosaveUnknownFields = state.sidecarUnknownFields;
   if (!state.graphDirty || !state.settings.autosaveSidecar) return;
   if (!state.imagePath || !state.fileName || state.sidecarUnreadable) return;
   cancelAutosaveTimer();
