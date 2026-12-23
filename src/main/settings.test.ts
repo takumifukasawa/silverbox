@@ -80,3 +80,32 @@ it('export.sharpen survives an updateSettings round trip through settings.json',
   const persisted = JSON.parse(await readFile(join(dir, 'settings.json'), 'utf8'));
   expect(persisted.export.sharpen).toBe('low');
 });
+
+// Batch export file format (docs/spec/features-next-2.md G9).
+it("fills export.format with 'jpeg' when absent or invalid and keeps a valid one", async () => {
+  const { sanitizeSettings } = await import('./settings');
+  expect(sanitizeSettings({}).export.format).toBe('jpeg');
+  expect(sanitizeSettings({ export: { format: 'webp' } }).export.format).toBe('jpeg');
+  expect(sanitizeSettings({ export: { format: 'TIFF' } }).export.format).toBe('jpeg');
+  for (const f of ['jpeg', 'png', 'tiff']) expect(sanitizeSettings({ export: { format: f } }).export.format).toBe(f);
+});
+
+it('export presets never carry a format, neither the default nor a stored one', async () => {
+  const { sanitizeSettings } = await import('./settings');
+  const presets = sanitizeSettings({
+    exportPresets: [
+      { name: 'plain', quality: 80, maxDim: null, metadata: 'all', colorSpace: 'srgb' },
+      { name: 'sneaky', quality: 80, maxDim: null, metadata: 'all', colorSpace: 'srgb', format: 'tiff', futureKey: 1 },
+    ],
+  }).exportPresets as unknown as Record<string, unknown>[];
+  expect(presets.map((p) => 'format' in p)).toEqual([false, false]);
+  expect(presets[1]!.futureKey).toBe(1);
+});
+
+it('export.format survives an updateSettings round trip and a partial export update', async () => {
+  const { updateSettings, readSettings } = await import('./settings');
+  await updateSettings({ export: { ...(await readSettings()).export, format: 'tiff' } });
+  await updateSettings({ export: { quality: 70, maxDim: null, metadata: 'all', colorSpace: 'srgb' } });
+  const persisted = JSON.parse(await readFile(join(dir, 'settings.json'), 'utf8'));
+  expect(persisted.export).toMatchObject({ quality: 70, format: 'tiff' });
+});

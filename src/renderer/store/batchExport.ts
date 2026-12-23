@@ -6,6 +6,7 @@
  * is the impure loop (open, render, write, restore) built on top of these.
  */
 import type { ExportOverrides } from '../engine/graph/graphDoc';
+import type { ExportFormat } from '../../../shared/exportFormat';
 
 /** Which outputs of each photo to export (A4). `name` never falls back to another output — a photo without it fails, same as the CLI's `--output <name>`. */
 export type BatchExportOutputChoice = { kind: 'first' } | { kind: 'all' } | { kind: 'name'; name: string };
@@ -16,6 +17,13 @@ export interface BatchExportOptions {
   outDir: string | null;
   /** Dialog fallbacks — an output node's own export overrides still win per field. */
   overrides?: ExportOverrides;
+  /**
+   * File format of every file of the run (docs/spec/features-next-2.md G9):
+   * names end in `.jpg`/`.png`/`.tif`, and 'tiff' writes 16-bit TIFFs.
+   * Absent → `settings.export.format` (sanitized to 'jpeg' when never set).
+   * Never overridden per output.
+   */
+  format?: ExportFormat;
   /**
    * The "保存して書き出す" answer to a `needs-save-confirmation` precondition
    * (A3): save the open photo's edits first, then start. Without it a dirty

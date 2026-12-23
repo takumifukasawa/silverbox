@@ -26,6 +26,7 @@ import {
   type ExportSharpen,
   isExportSharpen,
 } from '../../shared/ipc';
+import { isExportFormat, type ExportFormat } from '../../shared/exportFormat';
 
 export const CLI_USAGE = `Usage: silverbox-render [options] <image.arw|jpg|look.json> [more…]
        silverbox-render --check [--update] [--threshold <deltaE>] [--json] <image…>
@@ -60,7 +61,11 @@ export const CLI_USAGE = `Usage: silverbox-render [options] <image.arw|jpg|look.
                         geometry, not the image's own sidecar geometry.
   --output <name>       which named output to render (default: the doc's
                         first; 'all' = every output, name-suffixed)
-  --quality <1-100>     JPEG quality (default 90)
+  --format <format>     jpeg|png|tiff (default jpeg): the output files'
+                        type and extension (.jpg/.png/.tif). tiff is a
+                        16-bit RGB TIFF (deflate), its camera information
+                        in XMP rather than EXIF
+  --quality <1-100>     JPEG quality (default 90; unused by png and tiff)
   --max-dim <px>        cap the long edge, preserving aspect (default: none)
   --metadata <policy>   all|minimal|none (default all)
   --colorspace <space>  srgb|p3 (default srgb)
@@ -106,7 +111,8 @@ fix — open the IMAGE instead, unchanged.
 Per-output export overrides: an output node's own sidecar 'export' field
 (set via the app's Inspector, "Export overrides") always wins over
 --quality/--max-dim/--metadata/--colorspace/--sharpen, field by field — the flags
-above only fill in whatever a given output does NOT override.
+above only fill in whatever a given output does NOT override. --format is
+never overridden per output.
 
 Exit codes: 0 every file succeeded, 1 one or more files failed (the rest
 still render and are reported), 2 bad usage.
@@ -250,6 +256,8 @@ export interface CliParsedArgs {
   colorSpace: ExportColorSpace;
   /** --sharpen: only meaningful with mode 'render'. */
   sharpen: ExportSharpen;
+  /** --format: only meaningful with mode 'render'. */
+  format: ExportFormat;
   /** --min-rating: only meaningful with mode 'render'; null = no filtering. */
   minRating: number | null;
   /** --skip-rejected: meaningful with mode 'render' AND 'check' (unlike --min-rating) — see CliRenderJob.skipRejected's doc comment. */
@@ -309,6 +317,7 @@ export function parseCliArgs(argv: string[]): CliParsedArgs | { error: string } 
     metadata: 'all',
     colorSpace: 'srgb',
     sharpen: 'none',
+    format: 'jpeg',
     minRating: null,
     skipRejected: false,
     json: false,
@@ -435,6 +444,12 @@ export function parseCliArgs(argv: string[]): CliParsedArgs | { error: string } 
         opts.sharpen = v;
         break;
       }
+      case '--format': {
+        const v = argv[++i];
+        if (!isExportFormat(v)) return { error: '--format must be jpeg|png|tiff' };
+        opts.format = v;
+        break;
+      }
       case '--min-rating': {
         const v = Number(argv[++i]);
         if (!Number.isInteger(v) || v < 0 || v > 5) return { error: '--min-rating expects an integer 0-5' };
@@ -455,6 +470,7 @@ export function parseCliArgs(argv: string[]): CliParsedArgs | { error: string } 
     if (opts.metadata !== 'all') return { error: '--metadata is not valid with --check' };
     if (opts.colorSpace !== 'srgb') return { error: '--colorspace is not valid with --check' };
     if (opts.sharpen !== 'none') return { error: '--sharpen is not valid with --check' };
+    if (opts.format !== 'jpeg') return { error: '--format is not valid with --check' };
     if (opts.minRating !== null) return { error: '--min-rating is not valid with --check' };
     // --skip-rejected is deliberately NOT rejected here — unlike --min-rating
     // it's valid with --check too (CliCheckJob.skipRejected's doc comment).
@@ -477,6 +493,7 @@ export function parseCliArgs(argv: string[]): CliParsedArgs | { error: string } 
     if (opts.metadata !== 'all') return { error: '--metadata is not valid with --diff' };
     if (opts.colorSpace !== 'srgb') return { error: '--colorspace is not valid with --diff' };
     if (opts.sharpen !== 'none') return { error: '--sharpen is not valid with --diff' };
+    if (opts.format !== 'jpeg') return { error: '--format is not valid with --diff' };
     if (opts.minRating !== null) return { error: '--min-rating is not valid with --diff' };
     if (opts.skipRejected) return { error: '--skip-rejected is not valid with --diff' };
     if (opts.allowExternal) return { error: '--allow-external is not valid with --diff' };
@@ -497,6 +514,7 @@ export function parseCliArgs(argv: string[]): CliParsedArgs | { error: string } 
     if (opts.metadata !== 'all') return { error: '--metadata is not valid with --extract-look' };
     if (opts.colorSpace !== 'srgb') return { error: '--colorspace is not valid with --extract-look' };
     if (opts.sharpen !== 'none') return { error: '--sharpen is not valid with --extract-look' };
+    if (opts.format !== 'jpeg') return { error: '--format is not valid with --extract-look' };
     if (opts.minRating !== null) return { error: '--min-rating is not valid with --extract-look' };
     if (opts.skipRejected) return { error: '--skip-rejected is not valid with --extract-look' };
     if (opts.allowExternal) return { error: '--allow-external is not valid with --extract-look' };
@@ -515,6 +533,7 @@ export function parseCliArgs(argv: string[]): CliParsedArgs | { error: string } 
     if (opts.metadata !== 'all') return { error: '--metadata is not valid with --from-references' };
     if (opts.colorSpace !== 'srgb') return { error: '--colorspace is not valid with --from-references' };
     if (opts.sharpen !== 'none') return { error: '--sharpen is not valid with --from-references' };
+    if (opts.format !== 'jpeg') return { error: '--format is not valid with --from-references' };
     if (opts.minRating !== null) return { error: '--min-rating is not valid with --from-references' };
     if (opts.skipRejected) return { error: '--skip-rejected is not valid with --from-references' };
     if (opts.allowExternal) return { error: '--allow-external is not valid with --from-references' };
@@ -630,6 +649,7 @@ export function buildCliJob(parsed: CliParsedArgs, cwd: string): CliJob {
     metadata: parsed.metadata,
     colorSpace: parsed.colorSpace,
     sharpen: parsed.sharpen,
+    format: parsed.format,
     minRating: parsed.minRating,
     skipRejected: parsed.skipRejected,
     allowExternal: parsed.allowExternal,

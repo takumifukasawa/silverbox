@@ -112,6 +112,7 @@ import { defaultLocalToneParams, LOCALTONE_KIND, type LocalToneParams } from '..
 import { REROUTE_KIND } from '../engine/graph/rerouteNode';
 import { clearLutSourceCache } from '../engine/graph/lutSource';
 import { DENOISE_MODEL_SHA256 } from '../../../shared/denoiseModel';
+import { exportFormatExtension, exportFormatFromPath, type ExportFormat } from '../../../shared/exportFormat';
 import { sha256Hex, type HistogramData, type ScopeSamples } from '../engine/gpu/graphRenderer';
 import {
   RenderWorkerClient,
@@ -3207,16 +3208,17 @@ export function suffixExportPath(path: string, name: string): string {
 
 /**
  * Headless CLI renderer's default output path for one input (main/index.ts's
- * `--render` mode, job.outDir): `<input-stem>.jpg`, either alongside the
+ * `--render` mode, job.outDir) — also the batch export's: `<input-stem>.jpg`
+ * (or `.png`/`.tif` for `format`, docs/spec/features-next-2.md G9), either alongside the
  * input (outDir null, matching exportImage's own dialog-default naming) or
  * inside `outDir` (basename only — the input's own directory is dropped, not
  * mirrored). Plain string ops rather than node's `path` module: this file is
  * renderer code (bundled for the browser-like renderer process), and macOS
  * paths are POSIX regardless (DESIGN.md's macOS-only scope for now).
  */
-export function cliOutputPath(input: string, outDir: string | null): string {
+export function cliOutputPath(input: string, outDir: string | null, format: ExportFormat = 'jpeg'): string {
   const stem = input.replace(/\.[^./]+$/, '');
-  const base = `${stem}.jpg`;
+  const base = `${stem}${exportFormatExtension(format)}`;
   if (!outDir) return base;
   const name = base.slice(base.lastIndexOf('/') + 1);
   return `${outDir.replace(/\/+$/, '')}/${name}`;
@@ -3812,12 +3814,25 @@ export const useAppStore = create<AppState>((rawSet, get) => {
       warnings = [...(warnings ?? []), ...denoiseResolved.warnings];
     }
     batch?.assertCurrent();
-    const { data, width, height } = await renderer.renderToPixels(full, exportGraph, 1, colorSpace, outputId, allowExternal);
+    // 16-bit TIFF (docs/spec/features-next-2.md G): the same render read back
+    // as packed RGB u16 instead of RGBA8; the path's extension is the only
+    // format switch (main picks its encoder from it too). Every other format
+    // keeps the 8-bit call unchanged.
+    const tiff = exportFormatFromPath(targetPath) === 'tiff';
+    const { data, width, height } = tiff
+      ? await renderer.renderToPixels16(full, exportGraph, 1, colorSpace, outputId, allowExternal)
+      : await renderer.renderToPixels(full, exportGraph, 1, colorSpace, outputId, allowExternal);
     batch?.assertCurrent();
     const cap = full.capture;
     const encodeResult = await window.silverbox.exportEncode({
       ...(batch ? { noOverwrite: true } : {}),
-      data: data.buffer,
+      ...(tiff ? { pixelFormat: 'rgb16' as const } : {}),
+      // The worker's readback array owns its whole buffer, so this hands that
+      // buffer to the IPC as is; a view into a larger buffer is cut out first.
+      data:
+        data.byteOffset === 0 && data.byteLength === data.buffer.byteLength
+          ? data.buffer
+          : (data.slice().buffer as ArrayBuffer),
       width,
       height,
       outPath: targetPath,
@@ -3852,7 +3867,12 @@ export const useAppStore = create<AppState>((rawSet, get) => {
    * afterwards, so the next open's autosave flush never writes the batch's
    * own profile-curve swap into its look file.
    */
-  const exportBatchPhoto = async (path: string, opts: BatchExportOptions, token: symbol): Promise<BatchExportPhotoResult> => {
+  const exportBatchPhoto = async (
+    path: string,
+    opts: BatchExportOptions,
+    format: ExportFormat,
+    token: symbol
+  ): Promise<BatchExportPhotoResult> => {
     const result: BatchExportPhotoResult = { input: path, status: 'ok', outputs: [], warnings: [], error: null };
     try {
       await get().openImageByPath(path, { keepFolderContext: true, batchToken: token });
@@ -3877,7 +3897,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
         .map((n) => ({ id: n.id, name: outputName(n) }));
       const resolved = resolveBatchTargets(outputs, opts.output);
       if ('error' in resolved) throw new Error(resolved.error);
-      const basePath = cliOutputPath(path, opts.outDir);
+      const basePath = cliOutputPath(path, opts.outDir, format);
       for (const target of resolved.targets) {
         const written = await exportOnePath(
           target.suffix !== null ? suffixExportPath(basePath, target.suffix) : basePath,
@@ -8754,6 +8774,10 @@ export const useAppStore = create<AppState>((rawSet, get) => {
     setExternalRunsSuspended(true);
     const start = get();
     const photos = batchExportPhotoPaths(start.imagePath, start.filmstripSelection);
+    // Spec G9: the caller's format, else the stored export default ('jpeg'
+    // when never set — the `.jpg` output batches always had). Fixed for the
+    // whole run, like `opts`.
+    const format: ExportFormat = opts.format ?? start.settings.export.format ?? 'jpeg';
     // A10: what comes back afterwards. Modes (crop, compare, …) do not.
     const restore = {
       imagePath: start.imagePath,
@@ -8776,7 +8800,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
           continue;
         }
         set((s) => ({ batchExport: { ...s.batchExport!, currentPath: path } }));
-        results.push(await exportBatchPhoto(path, opts, token));
+        results.push(await exportBatchPhoto(path, opts, format, token));
         set((s) => ({ batchExport: { ...s.batchExport!, completed: s.batchExport!.completed + 1, currentPath: null } }));
       }
     } finally {
@@ -8961,7 +8985,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
         // The PHOTO's own basename (openTarget), not the look-file argument's
         // — a look-file render must produce the exact same output filename
         // an equivalent --project image render of the same photo would.
-        const basePath = cliOutputPath(openTarget, job.outDir);
+        const basePath = cliOutputPath(openTarget, job.outDir, job.format);
         const used = new Set<string>();
         for (const node of targets) {
           // same disambiguation as exportSelectedOutputs: single target keeps
