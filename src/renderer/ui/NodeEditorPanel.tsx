@@ -25,6 +25,7 @@ import { EXTERNAL_KIND } from '../engine/graph/externalNode';
 import { DENOISE_KIND } from '../engine/graph/denoiseNode';
 import { LUT_KIND } from '../engine/graph/lutNode';
 import { LOCALTONE_KIND } from '../engine/graph/localToneNode';
+import { Button, IconButton } from './kit';
 import { computeAutoLayout, type LayoutEdgeInput, type LayoutNodeInput } from './nodeAutoLayout';
 
 /** A node's own data, as `buildNodes` below packs it — thumbUrl/inspecting are per-node-preview pack additions, `missing` is the image node feature's own, `badge`/`badgeTitle` is the external-tool hook node's (needs-confirm/pending/error), `disabled` is the node bypass feature's, `linkLabel` is a linked Develop node's own (docs/brief-bank/linked-looks-stage-b.md semantic 8). */
@@ -79,10 +80,10 @@ function NodeThumb({
         {!thumbUrl && <span aria-hidden>=</span>}
       </div>
       {bypassable && (
-        <button
-          type="button"
+        <IconButton
           className={`op-node-bypass${disabled ? ' op-node-bypass--active' : ''}`}
-          title={disabled ? 'Re-enable this node (M)' : 'Bypass this node (M)'}
+          label={disabled ? 'Re-enable this node (M)' : 'Bypass this node (M)'}
+          aria-pressed={disabled === true}
           data-testid={`node-bypass-${id}`}
           onClick={(ev) => {
             ev.stopPropagation();
@@ -90,12 +91,12 @@ function NodeThumb({
           }}
         >
           {disabled ? '⊘' : '⊙'}
-        </button>
+        </IconButton>
       )}
-      <button
-        type="button"
+      <IconButton
         className={`op-node-eye${inspecting ? ' op-node-eye--active' : ''}`}
-        title={inspecting ? 'Stop inspecting this node’s output' : 'Inspect this node’s output (⌥-click also works)'}
+        label={inspecting ? 'Stop inspecting this node’s output' : 'Inspect this node’s output (⌥-click also works)'}
+        aria-pressed={inspecting}
         data-testid={`node-inspect-${id}`}
         onClick={(ev) => {
           ev.stopPropagation();
@@ -103,7 +104,7 @@ function NodeThumb({
         }}
       >
         {inspecting ? '◉' : '○'}
-      </button>
+      </IconButton>
     </div>
   );
 }
@@ -599,14 +600,13 @@ export function NodeEditorPanel() {
           under React Flow's own panes despite both being position: absolute
           siblings inside .node-editor's stacking context. */}
       <div className="node-editor-controls">
-        <button
-          type="button"
+        <Button
           onClick={onArrange}
           data-testid="node-editor-arrange"
-          title="Arrange nodes left-to-right (⌘Z to undo)"
+          tip="Arrange nodes left-to-right (⌘Z to undo)"
         >
           Arrange
-        </button>
+        </Button>
       </div>
     </div>
   );

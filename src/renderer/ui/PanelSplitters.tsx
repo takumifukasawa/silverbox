@@ -14,6 +14,7 @@ import {
   type PanelLayout,
 } from '../../../shared/panelLayout';
 import { useAppStore } from '../store/appStore';
+import { Button } from './kit';
 
 /** Below this many px of pointer travel a press is a click, not a drag. */
 const DRAG_THRESHOLD = 3;
@@ -176,16 +177,14 @@ export function NodeEditorBar({
       }}
       onDoubleClick={() => onChange({ nodeEditorCollapsed: false, nodeEditorHeight: DEFAULT_PANEL_LAYOUT.nodeEditorHeight }, true)}
     >
-      <button
-        type="button"
-        className="node-editor-bar-toggle"
+      <Button
         data-testid="node-editor-toggle"
         aria-expanded={!collapsed}
-        title={collapsed ? 'Show the node graph' : 'Hide the node graph'}
+        tip={collapsed ? 'Show the node graph' : 'Hide the node graph'}
         onClick={() => onChange({ nodeEditorCollapsed: !collapsed }, true)}
       >
         {collapsed ? '▸ Show nodes' : '▾ Hide nodes'}
-      </button>
+      </Button>
       <span className="node-editor-bar-grip" aria-hidden="true" />
     </div>
   );

@@ -14,7 +14,14 @@ import { checkFiles, listFiles } from './lib/uiKitCheck.mjs';
  * Only surfaces that are not parts (a handle on the photo, a curve point) and data / computed
  * colours belong here (docs/design/silverbox.md).
  */
-export const EXCEPTIONS = [];
+export const EXCEPTIONS = [
+  {
+    file: 'src/renderer/ui/Filmstrip.tsx',
+    kind: 'elements',
+    match: /<button ref=\{cellRef\}/,
+    reason: 'A filmstrip cell: the thumbnail itself is the button (a picture with badges, not a labelled part).',
+  },
+];
 
 /**
  * Counts left on the screens that have not moved to the kit yet (T02-T06 of
@@ -24,21 +31,16 @@ export const EXCEPTIONS = [];
 export const PENDING = {
   'src/renderer/styles/canvas.css': { elements: 0, imports: 0, colors: 121 },
   'src/renderer/styles/dialogs.css': { elements: 0, imports: 0, colors: 18 },
-  'src/renderer/styles/filmstrip.css': { elements: 0, imports: 0, colors: 28 },
   'src/renderer/styles/inspector.css': { elements: 0, imports: 0, colors: 91 },
-  'src/renderer/styles/node-editor.css': { elements: 0, imports: 0, colors: 39 },
   'src/renderer/styles/toolbar.css': { elements: 0, imports: 0, colors: 38 },
   'src/renderer/ui/CanvasView.tsx': { elements: 5, imports: 0, colors: 2 },
   'src/renderer/ui/ColorWheel.tsx': { elements: 1, imports: 0, colors: 0 },
   'src/renderer/ui/CropOverlay.tsx': { elements: 7, imports: 0, colors: 4 },
   'src/renderer/ui/ExportDialog.tsx': { elements: 11, imports: 0, colors: 0 },
   'src/renderer/ui/FamilyScopeDialog.tsx': { elements: 3, imports: 0, colors: 0 },
-  'src/renderer/ui/Filmstrip.tsx': { elements: 7, imports: 0, colors: 0 },
   'src/renderer/ui/HistogramPanel.tsx': { elements: 1, imports: 0, colors: 14 },
   'src/renderer/ui/InspectorPanel.tsx': { elements: 59, imports: 0, colors: 3 },
   'src/renderer/ui/MaskShapePreview.tsx': { elements: 0, imports: 0, colors: 2 },
-  'src/renderer/ui/NodeEditorPanel.tsx': { elements: 3, imports: 0, colors: 0 },
-  'src/renderer/ui/PanelSplitters.tsx': { elements: 1, imports: 0, colors: 0 },
   'src/renderer/ui/PixelLoupe.tsx': { elements: 0, imports: 0, colors: 4 },
   'src/renderer/ui/PresetsMenu.tsx': { elements: 11, imports: 0, colors: 0 },
   'src/renderer/ui/SettingsDialog.tsx': { elements: 7, imports: 0, colors: 0 },

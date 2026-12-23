@@ -12,6 +12,7 @@ import {
   type RenderPlan,
 } from '../engine/graph/graphDoc';
 import { stripSpatialDevelopParams } from '../engine/graph/developNode';
+import { Button, Select } from './kit';
 
 /**
  * Develop-aware thumbnail plan builder (docs/brief-bank/
@@ -90,8 +91,8 @@ async function buildDevelopPlanForLook(lookPath: string): Promise<RenderPlan | n
  * `fingerprint` if the look has one — appStore.ts's relinkPhoto handles the
  * match/mismatch/no-fingerprint cases) and "Scan folder…" (pick a folder,
  * main fingerprints candidates in it and relinks on the first match —
- * scanFolderForRelink). A plain `<div>`, not a `<button>` (it holds two real
- * `<button>`s of its own — nesting interactive controls inside a `<button>`
+ * scanFolderForRelink). A plain `<div>`, not a `<button>` (it holds real
+ * buttons of its own — nesting interactive controls inside a `<button>`
  * is invalid HTML and would make the inner ones unreachable).
  */
 function MissingFilmstripCell({ entry, playlistIndex }: { entry: FolderImageEntry; playlistIndex: number }) {
@@ -110,10 +111,9 @@ function MissingFilmstripCell({ entry, playlistIndex }: { entry: FolderImageEntr
         ?
       </span>
       <div className="filmstrip-relink-actions">
-        <button
-          type="button"
+        <Button
           data-testid="filmstrip-relink-button"
-          title="Locate this photo's new location"
+          tip="Locate this photo's new location"
           onClick={() => {
             void (async () => {
               const result = await window.silverbox.openImageDialog();
@@ -122,11 +122,10 @@ function MissingFilmstripCell({ entry, playlistIndex }: { entry: FolderImageEntr
           }}
         >
           Relink…
-        </button>
-        <button
-          type="button"
+        </Button>
+        <Button
           data-testid="filmstrip-scan-folder-button"
-          title="Scan a folder for this photo (matched by content, not just filename)"
+          tip="Scan a folder for this photo (matched by content, not just filename)"
           onClick={() => {
             void (async () => {
               const result = await window.silverbox.openFolderDialog();
@@ -135,15 +134,14 @@ function MissingFilmstripCell({ entry, playlistIndex }: { entry: FolderImageEntr
           }}
         >
           Scan folder…
-        </button>
-        <button
-          type="button"
+        </Button>
+        <Button
           data-testid="filmstrip-remove-button"
-          title="Remove this row from the project's playlist (never deletes the photo file; a look file, if any, stays on disk)"
+          tip="Remove this row from the project's playlist (never deletes the photo file; a look file, if any, stays on disk)"
           onClick={() => void removeFromProject([entry.path])}
         >
           Remove from project
-        </button>
+        </Button>
       </div>
     </div>
   );
@@ -291,8 +289,8 @@ function FilmstripCell({
 
   return (
     <div className="filmstrip-cell-container">
-      <button
-        ref={cellRef}
+      {/* The thumbnail is itself the button: an EXCEPTIONS entry of scripts/check-ui-kit.mjs, matched on this line. */}
+      <button ref={cellRef}
         type="button"
         className={`filmstrip-cell${current ? ' filmstrip-cell--current' : ''}${secondary ? ' filmstrip-cell--secondary-selected' : ''}`}
         data-testid="filmstrip-cell"
@@ -381,7 +379,7 @@ function FilmstripCell({
         // wrapper, don't re-parse here" pattern as the rating span above.
         // Bottom-right so it never collides with the edited-dot (top-right)
         // or the rating stars (bottom-left). Coloring is the shared
-        // .flag-glyph--pick/--reject rule (styles.css) also used by the
+        // .flag-glyph--pick/--reject rule (styles/base.css) also used by the
         // toolbar's own flag button (UX pack item 3) — one rule, not a copy.
         <span
           className={`filmstrip-flag flag-glyph flag-glyph--${entry.flag}`}
@@ -395,29 +393,29 @@ function FilmstripCell({
       </button>
       {menuPos && (
         <>
-          <div className="add-node-menu-backdrop" onClick={() => setMenuPos(null)} />
+          <div className="filmstrip-popup-backdrop" onClick={() => setMenuPos(null)} />
           <div
-            className="add-node-menu-list filmstrip-cell-menu"
+            className="filmstrip-popup filmstrip-cell-menu"
             data-testid="filmstrip-cell-menu"
             style={{ position: 'fixed', left: menuPos.x, top: menuPos.y, transform: 'translateY(-100%)' }}
           >
-            <button
-              type="button"
+            <Button
+              variant="ghost"
               data-testid="filmstrip-remove-button"
-              title="Never deletes/moves the photo file — a look file, if any, stays on disk (recoverable by re-dropping the photo)"
+              tip="Never deletes/moves the photo file — a look file, if any, stays on disk (recoverable by re-dropping the photo)"
               onClick={() => {
                 setMenuPos(null);
                 void removeFromProject(removalPaths);
               }}
             >
               Remove from project{removalPaths.length > 1 ? ` (${removalPaths.length})` : ''}
-            </button>
+            </Button>
           </div>
         </>
       )}
       {outputPopoverPos && entry.outputs && (
         <div
-          className="add-node-menu-list filmstrip-output-popover"
+          className="filmstrip-popup filmstrip-output-popover"
           data-testid="filmstrip-output-popover"
           style={{ position: 'fixed', left: outputPopoverPos.x, top: outputPopoverPos.y, transform: 'translateY(-100%)' }}
           onMouseLeave={() => setOutputPopoverPos(null)}
@@ -453,8 +451,9 @@ function FilmstripCell({
 function RatingFilter({ value, onChange }: { value: number; onChange: (rating: number) => void }) {
   return (
     <label className="filmstrip-rating-filter" title="Show only images rated at least this high (view only — not saved)">
-      <select
+      <Select
         data-testid="filmstrip-rating-filter"
+        aria-label="Rating filter"
         value={value}
         onChange={(ev) => onChange(Number(ev.target.value))}
       >
@@ -464,7 +463,7 @@ function RatingFilter({ value, onChange }: { value: number; onChange: (rating: n
             {'★'.repeat(n)}+
           </option>
         ))}
-      </select>
+      </Select>
     </label>
   );
 }
@@ -483,15 +482,16 @@ type FlagFilterValue = 'all' | 'hideRejected' | 'picksOnly';
 function FlagFilter({ value, onChange }: { value: FlagFilterValue; onChange: (value: FlagFilterValue) => void }) {
   return (
     <label className="filmstrip-flag-filter" title="Show only picked/non-rejected images (view only — not saved)">
-      <select
+      <Select
         data-testid="filmstrip-flag-filter"
+        aria-label="Flag filter"
         value={value}
         onChange={(ev) => onChange(ev.target.value as FlagFilterValue)}
       >
         <option value="all">All</option>
         <option value="hideRejected">Hide rejected</option>
         <option value="picksOnly">Picks only</option>
-      </select>
+      </Select>
     </label>
   );
 }

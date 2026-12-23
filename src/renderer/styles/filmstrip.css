@@ -14,20 +14,15 @@
   flex: 0 0 auto;
   display: flex;
   justify-content: flex-end;
-  gap: 6px;
-  padding: 2px 6px;
-  background: #1a1a1a;
-  border-top: 1px solid #111;
+  gap: var(--vn-gap-related);
+  padding: 3px 6px 2px;
+  background: var(--vn-panel);
 }
 
-.filmstrip-rating-filter select,
-.filmstrip-flag-filter select {
-  background: #2a2a2a;
-  color: #d4d4d4;
-  border: 1px solid #444;
-  border-radius: 3px;
-  font-size: 11px;
-  padding: 1px 4px;
+/* the kit Select inside sets the height; flex drops the line box around it */
+.filmstrip-rating-filter,
+.filmstrip-flag-filter {
+  display: flex;
 }
 
 .filmstrip {
@@ -38,7 +33,7 @@
   padding: 6px;
   overflow-x: auto;
   overflow-y: hidden;
-  background: #1a1a1a;
+  background: var(--vn-panel);
 }
 
 /* Wraps a non-missing FilmstripCell's <button> + its "Remove from project"
@@ -60,13 +55,24 @@
   width: 96px;
   padding: 0;
   border: 2px solid transparent;
-  border-radius: 4px;
-  background: #2a2a2a;
+  border-radius: var(--vn-radius);
+  background: var(--vn-input);
+  color: var(--vn-text);
+  font: inherit;
   overflow: hidden;
 }
 
+button.filmstrip-cell {
+  cursor: pointer;
+}
+
 .filmstrip-cell:hover {
-  border-color: #666;
+  border-color: var(--vn-text-inert);
+}
+
+.filmstrip-cell:focus-visible {
+  outline: var(--vn-ring-width) solid var(--vn-focus);
+  outline-offset: 1px;
 }
 
 /* Specificity note: `.filmstrip-cell:hover` is a class + pseudo-class (0,2,0)
@@ -74,64 +80,84 @@
    to it while hovered, so both selectors below repeat `.filmstrip-cell` to
    match specificity (0,2,0) and win by source order instead. */
 .filmstrip-cell.filmstrip-cell--current {
-  border-color: #6a9fe8;
+  border-color: var(--vn-accent);
 }
 
 /* Multi-select (docs/brief-bank/multi-select-sync.md): a ⌘/⇧-selected
    SECONDARY cell. Round-2 UX pack item D ("色がわかりづらかっただけか" — the
    user initially thought multi-select was broken because the reduced-
-   intensity border alone read as "basically nothing"): a bright, distinct
-   (amber, never confusable with --current's blue) border PLUS a translucent
-   tint overlay across the whole cell — unmistakable at a glance, still
-   clearly a different, lesser state than the primary's full --current ring. */
+   intensity border alone read as "basically nothing"): a bright white border
+   (never confusable with --current's accent) PLUS a translucent veil across
+   the whole cell — unmistakable at a glance, still clearly a different,
+   lesser state than the primary's accent ring. Neutral on purpose: a tint
+   would shift the thumbnail's colours. */
 .filmstrip-cell.filmstrip-cell--secondary-selected {
-  border-color: #e8b23a;
+  border-color: var(--vn-text);
 }
 
 .filmstrip-cell--secondary-selected::after {
   content: '';
   position: absolute;
   inset: 0;
-  background: rgba(232, 178, 58, 0.28);
+  background: color-mix(in srgb, var(--vn-text) 28%, transparent);
   pointer-events: none;
 }
 
-/* "Remove from project" cell context menu (item C, `.filmstrip-cell-menu`
-   in Filmstrip.tsx): positioned INLINE (`position:fixed`, anchored to the
-   click point, growing upward via `translateY(-100%)`), NOT `.add-node-menu-
-   list`'s default `position:absolute` relative to the cell — the strip
-   itself clips overflow vertically (`.filmstrip`'s `overflow-y: hidden`),
-   which would clip an absolutely-positioned popup regardless of which
-   direction it opened (clipping applies to the ancestor's box on every
-   side); `position:fixed` escapes that ancestor entirely. No dedicated CSS
-   rule needed here — the class is a test/readability marker only, all its
-   styling comes from `.add-node-menu-list` + the inline position. */
+/* The strip's two popups: the "Remove from project" cell context menu (item
+   C, `.filmstrip-cell-menu`) and the output names (`.filmstrip-output-
+   popover`). Filmstrip.tsx positions them INLINE (`position:fixed`, anchored
+   to the pointer, growing upward via `translateY(-100%)`), not absolutely
+   relative to the cell — the strip itself clips overflow vertically
+   (`.filmstrip`'s `overflow-y: hidden`), which would clip an absolutely-
+   positioned popup regardless of which direction it opened (clipping applies
+   to the ancestor's box on every side); `position:fixed` escapes that
+   ancestor entirely. */
+.filmstrip-popup-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 20;
+}
+
+.filmstrip-popup {
+  z-index: 21;
+  display: flex;
+  flex-direction: column;
+  min-width: 140px;
+  padding: 4px;
+  border-radius: calc(var(--vn-radius) + 4px);
+  background: var(--vn-input);
+  box-shadow: 0 4px 14px var(--sb-overlay-shadow);
+}
+
+.filmstrip-cell-menu .vn-btn {
+  justify-content: flex-start;
+}
 
 .filmstrip-selection-count {
-  font-size: 11px;
-  color: #ccc;
+  font-size: var(--vn-font-size);
+  color: var(--vn-text-muted);
   align-self: center;
   margin-right: auto;
 }
 
 /* Missing-photo placeholder (project-storage migration §"Missing photos"):
    the playlist row's path no longer resolves — shown, never silently
-   dropped. Stage 3 adds the relink affordances (.filmstrip-relink-actions)
-   below the "?" badge, so this is a flex column, not the old absolute-
-   centered single glyph. */
+   dropped. The "?" sits beside the relink actions (.filmstrip-relink-
+   actions), and the cell is as wide as their words: three buttons of the
+   control height leave no room for it above them, and the words must stay
+   readable (docs/design/silverbox.md, "文字で説明する行を残す場所"). */
 .filmstrip-cell--missing {
   display: flex;
-  flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 3px;
-  padding: 3px 2px;
-  opacity: 0.85;
+  gap: var(--vn-gap-related);
+  width: auto;
+  padding: 0 4px 0 8px;
 }
 
 .filmstrip-missing-badge {
   font-size: 15px;
-  color: #999;
+  color: var(--vn-text-inert);
   pointer-events: none;
 }
 
@@ -139,26 +165,6 @@
   display: flex;
   flex-direction: column;
   gap: 2px;
-  width: 100%;
-}
-
-.filmstrip-relink-actions button {
-  font: inherit;
-  font-size: 9px;
-  padding: 1px 3px;
-  background: #333;
-  color: #ddd;
-  border: 1px solid #555;
-  border-radius: 3px;
-  cursor: pointer;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.filmstrip-relink-actions button:hover {
-  background: #444;
-  border-color: #777;
 }
 
 .filmstrip-thumb {
@@ -184,8 +190,8 @@
   width: 9px;
   height: 9px;
   border-radius: 50%;
-  background: #f0a832;
-  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.6);
+  background: var(--sb-overlay-line);
+  box-shadow: 0 0 0 1px var(--sb-overlay-edge);
   pointer-events: none;
 }
 
@@ -195,10 +201,10 @@
   position: absolute;
   left: 3px;
   bottom: 2px;
-  color: #f0d060;
-  font-size: 9px;
+  color: var(--sb-rating);
+  font-size: var(--vn-font-size);
   letter-spacing: -1px;
-  text-shadow: 0 0 2px rgba(0, 0, 0, 0.9);
+  text-shadow: 0 0 2px var(--sb-overlay-edge);
   pointer-events: none;
 }
 
@@ -210,8 +216,8 @@
   position: absolute;
   right: 3px;
   bottom: 2px;
-  font-size: 11px;
-  text-shadow: 0 0 2px rgba(0, 0, 0, 0.9);
+  font-size: var(--vn-font-size);
+  text-shadow: 0 0 2px var(--sb-overlay-edge);
   pointer-events: none;
 }
 
@@ -226,39 +232,28 @@
   left: 3px;
   min-width: 12px;
   padding: 0 3px;
-  border-radius: 3px;
-  background: rgba(106, 159, 232, 0.85);
-  color: #fff;
-  font-size: 9px;
-  font-weight: 600;
+  border-radius: var(--vn-radius);
+  background: var(--sb-overlay-badge-bg);
+  color: var(--sb-overlay-line);
+  font-size: var(--vn-font-size);
   line-height: 14px;
   text-align: center;
-  text-shadow: 0 0 2px rgba(0, 0, 0, 0.6);
   cursor: pointer;
 }
 
-/* Popover listing each output's name + export-override badge (reuses
-   `.add-node-menu-list`'s box styling, same `position:fixed`-anchored-to-the-
-   pointer pattern as `.filmstrip-cell-menu` — see that rule's own comment for
-   why `position:fixed` is required here, not `.add-node-menu-list`'s default
-   `position:absolute`). Informational only — its rows are plain text, not
-   buttons. */
+/* Rows of the popover listing each output's name + export-override badge
+   (`.filmstrip-popup` above). Informational only — plain text, not buttons. */
 .filmstrip-output-popover-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  padding: 3px 8px;
-  font-size: 11px;
-  color: #d4d4d4;
+  gap: var(--vn-gap-control);
+  padding: 2px var(--vn-padding);
+  font-size: var(--vn-font-size);
+  color: var(--vn-text);
   white-space: nowrap;
 }
 
-.filmstrip-output-popover-name {
-  font-weight: 600;
-}
-
 .filmstrip-output-popover-badge {
-  color: #999;
-  font-size: 10px;
+  color: var(--vn-text-muted);
 }
