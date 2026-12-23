@@ -10,41 +10,32 @@ import type { ExportFormat } from '../../../shared/exportFormat';
 import type { ExportOverrides } from '../engine/graph/graphDoc';
 import { useAppStore } from '../store/appStore';
 import { Button, DialogRow, NumberField, Segmented, Select, TextField } from './kit';
-import { capitalized } from './labels';
+import { optionLabel } from './labels';
+import { COLOR_SPACES } from './nodeText';
+import { text, useText } from '../i18n';
 
 /**
  * The settings rows both faces of the export dialog share (one photo: ExportDialog.tsx, the
  * filmstrip selection: BatchExportDialog.tsx), and the state behind them.
  */
 
-const METADATA_ITEMS = [
-  { id: 'all', label: 'All' },
-  { id: 'minimal', label: 'Minimal' },
-  { id: 'none', label: 'None' },
-];
-const COLOR_SPACE_ITEMS = [
-  { id: 'srgb', label: 'sRGB' },
-  { id: 'p3', label: 'Display P3' },
-];
-const SHARPEN_ITEMS = EXPORT_SHARPEN_VALUES.map((id) => ({ id, label: capitalized(id) }));
+const METADATA_VALUES: readonly ExportMetadataPolicy[] = ['all', 'minimal', 'none'];
+const COLOR_SPACE_ITEMS = Object.entries(COLOR_SPACES).map(([id, label]) => ({ id, label }));
+/** Named while rendering: the language can change. */
+const named = (ids: readonly string[]) => ids.map((id) => ({ id, label: optionLabel(id) }));
 
 export type SettingKey = keyof ExportOverrides;
 
 /** The settings in the order of the rows, as the "All outputs" list heads them. */
-export const SETTING_COLUMNS: { key: SettingKey; label: string }[] = [
-  { key: 'quality', label: 'Quality' },
-  { key: 'maxDim', label: 'Long edge' },
-  { key: 'metadata', label: 'Metadata' },
-  { key: 'colorSpace', label: 'Color space' },
-  { key: 'sharpen', label: 'Sharpen' },
-];
+export const SETTING_COLUMNS: SettingKey[] = ['quality', 'maxDim', 'metadata', 'colorSpace', 'sharpen'];
 
 /** A setting's value in the words its own row uses. */
 export function settingText(settings: ExportOverrides, key: SettingKey): string {
+  const t = text('exportDialogs');
   const value = settings[key];
-  if (key === 'maxDim') return value == null ? 'full' : `${value} px`;
-  if (key === 'colorSpace') return COLOR_SPACE_ITEMS.find((i) => i.id === value)?.label ?? String(value);
-  return String(value);
+  if (key === 'maxDim') return value == null ? t.fullSize : `${value} px`;
+  if (key === 'colorSpace') return COLOR_SPACES[String(value)] ?? String(value);
+  return t.value(String(value));
 }
 
 /** The long edge the text stands for; null (full resolution) when empty or not a positive number. */
@@ -62,6 +53,7 @@ export type FieldRowProps<T> = { value: T; disabled: boolean; onChange: (value: 
 
 /** After the field: "→ 80 (output setting)" and the button that removes the override. */
 function OverrideNote({ name, label, override, disabled }: { name: string; label: string; override?: RowOverride; disabled: boolean }) {
+  const t = useText('exportDialogs');
   if (!override) return null;
   const clear = (ev: MouseEvent<HTMLButtonElement>) => {
     // This button goes away with the override; hand its focus to the row's field, not to <body>.
@@ -74,26 +66,27 @@ function OverrideNote({ name, label, override, disabled }: { name: string; label
   };
   return (
     <span className="export-override-note">
-      <span data-testid={`export-effective-${name}`}>→ {override.text} (output setting)</span>
+      <span data-testid={`export-effective-${name}`}>{t.outputSetting(override.text)}</span>
       <Button
         variant="link"
-        aria-label={`Remove override: ${label}`}
-        tip="Remove this output's own value, so it uses the default"
+        aria-label={t.removeOverrideOf(label)}
+        tip={t.removeOverrideTip}
         data-testid={`export-clear-override-${name}`}
         disabled={disabled}
         onClick={clear}
       >
-        Remove
+        {t.removeOverride}
       </Button>
     </span>
   );
 }
 
 function QualityRow({ value, disabled, onChange, override, unusedNote }: FieldRowProps<number> & { unusedNote?: string }) {
+  const t = useText('exportDialogs');
   return (
-    <DialogRow label="Quality" title="JPEG quality (1–100)">
+    <DialogRow label={t.settings.quality} title={t.qualityTip}>
       <NumberField
-        label="Quality"
+        label={t.settings.quality}
         value={value}
         min={1}
         max={100}
@@ -103,76 +96,77 @@ function QualityRow({ value, disabled, onChange, override, unusedNote }: FieldRo
         onChange={(v) => onChange(Math.round(v))}
       />
       {unusedNote !== undefined && <span className="toolbar-dim">{unusedNote}</span>}
-      <OverrideNote name="quality" label="Quality" override={override} disabled={disabled} />
+      <OverrideNote name="quality" label={t.settings.quality} override={override} disabled={disabled} />
     </DialogRow>
   );
 }
 
 function LongEdgeRow({ value, disabled, onChange, override }: FieldRowProps<string>) {
+  const t = useText('exportDialogs');
   return (
-    <DialogRow label="Long edge" title="Long-edge resize in px (empty = full resolution)" htmlFor="export-maxdim">
+    <DialogRow label={t.settings.maxDim} title={t.longEdgeTip} htmlFor="export-maxdim">
       <TextField
         id="export-maxdim"
         numeric
-        placeholder="Full"
+        placeholder={t.longEdgeFull}
         value={value}
         invalid={value.trim() !== '' && parseMaxDim(value) === null}
         data-testid="export-maxdim"
         disabled={disabled}
         onChange={(ev) => onChange(ev.target.value)}
       />
-      <OverrideNote name="maxdim" label="Long edge" override={override} disabled={disabled} />
+      <OverrideNote name="maxdim" label={t.settings.maxDim} override={override} disabled={disabled} />
     </DialogRow>
   );
 }
 
 function MetadataRow({ value, disabled, onChange, override }: FieldRowProps<ExportMetadataPolicy>) {
+  const t = useText('exportDialogs');
   return (
-    <DialogRow
-      label="Metadata"
-      title="EXIF metadata carried into the export ('all' | 'minimal' | 'none' — the color-space ICC profile is always attached regardless)"
-    >
+    <DialogRow label={t.settings.metadata} title={t.metadataTip}>
       <Segmented
-        aria-label="Metadata"
-        items={METADATA_ITEMS}
+        aria-label={t.settings.metadata}
+        items={named(METADATA_VALUES)}
         value={value}
         data-testid="export-metadata"
         disabled={disabled}
         onChange={(id) => onChange(id as ExportMetadataPolicy)}
       />
-      <OverrideNote name="metadata" label="Metadata" override={override} disabled={disabled} />
+      <OverrideNote name="metadata" label={t.settings.metadata} override={override} disabled={disabled} />
     </DialogRow>
   );
 }
 
 function ColorSpaceRow({ value, disabled, onChange, override }: FieldRowProps<ExportColorSpace>) {
+  const t = useText('exportDialogs');
   return (
-    <DialogRow label="Color space" title="Export color space / ICC profile">
+    <DialogRow label={t.settings.colorSpace} title={t.colorSpaceTip}>
       <Segmented
-        aria-label="Color space"
+        aria-label={t.settings.colorSpace}
         items={COLOR_SPACE_ITEMS}
         value={value}
         data-testid="export-colorspace"
         disabled={disabled}
         onChange={(id) => onChange(id as ExportColorSpace)}
       />
-      <OverrideNote name="colorspace" label="Color space" override={override} disabled={disabled} />
+      <OverrideNote name="colorspace" label={t.settings.colorSpace} override={override} disabled={disabled} />
     </DialogRow>
   );
 }
 
 function SharpenRow({ value, disabled, onChange, override }: FieldRowProps<ExportSharpen>) {
+  const t = useText('exportDialogs');
   return (
-    <DialogRow label="Sharpen" title="Output sharpening, applied after the resize">
+    <DialogRow label={t.settings.sharpen} title={t.sharpenTip}>
       <Segmented
-        aria-label="Sharpen"
-        items={SHARPEN_ITEMS}
+        aria-label={t.settings.sharpen}
+        items={named(EXPORT_SHARPEN_VALUES)}
         value={value}
         data-testid="export-sharpen"
         disabled={disabled}
         onChange={(id) => onChange(id as ExportSharpen)}
       />
-      <OverrideNote name="sharpen" label="Sharpen" override={override} disabled={disabled} />
+      <OverrideNote name="sharpen" label={t.settings.sharpen} override={override} disabled={disabled} />
     </DialogRow>
   );
 }
@@ -274,6 +268,7 @@ export function ExportDefaultsRows({
 
 /** Apply a saved export preset, or save the rows' values as one. */
 export function ExportPresetRows({ form, disabled }: { form: ExportForm; disabled: boolean }) {
+  const t = useText('exportDialogs');
   const presets = useAppStore((s) => s.settings.exportPresets);
   const updateSettings = useAppStore((s) => s.updateSettings);
   const { presetName, setPresetName } = form;
@@ -293,7 +288,7 @@ export function ExportPresetRows({ form, disabled }: { form: ExportForm; disable
 
   return (
     <>
-      <DialogRow label="Preset" title="Apply a saved export preset (quality/long edge/metadata/color space/sharpen)" htmlFor="export-preset">
+      <DialogRow label={t.preset} title={t.presetTip} htmlFor="export-preset">
         <Select
           id="export-preset"
           value={presets.some((p) => p.name === presetName) ? presetName : ''}
@@ -314,8 +309,8 @@ export function ExportPresetRows({ form, disabled }: { form: ExportForm; disable
       </DialogRow>
       <DialogRow>
         <TextField
-          aria-label="Preset name"
-          placeholder="Preset name"
+          aria-label={t.presetName}
+          placeholder={t.presetName}
           value={presetName}
           data-testid="export-preset-name"
           disabled={disabled}
@@ -325,9 +320,9 @@ export function ExportPresetRows({ form, disabled }: { form: ExportForm; disable
           onClick={savePreset}
           disabled={disabled || presetName.trim() === ''}
           data-testid="export-save-preset"
-          tip="Save the current quality/long edge/metadata/color space/sharpen as a named preset"
+          tip={t.savePresetTip}
         >
-          Save preset
+          {t.savePreset}
         </Button>
       </DialogRow>
     </>

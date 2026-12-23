@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react';
 import { useAppStore } from '../store/appStore';
 import { Segmented } from './kit';
+import { useText } from '../i18n';
 import type { HistogramData, ScopeSamples } from '../engine/gpu/graphRenderer';
 
 const CSS_WIDTH = 208;
@@ -9,11 +10,11 @@ const CLIP_WARN = 0.001; // light the badge above 0.1% clipped pixels
 
 type ScopeMode = 'histogram' | 'waveform' | 'parade' | 'vectorscope';
 
-const SCOPE_MODES: { id: ScopeMode; label: string; 'data-testid': string }[] = [
-  { id: 'histogram', label: 'Hist', 'data-testid': 'scope-mode-histogram' },
-  { id: 'waveform', label: 'Wave', 'data-testid': 'scope-mode-waveform' },
-  { id: 'parade', label: 'Parade', 'data-testid': 'scope-mode-parade' },
-  { id: 'vectorscope', label: 'Vec', 'data-testid': 'scope-mode-vectorscope' },
+const SCOPE_MODES: { id: ScopeMode; 'data-testid': string }[] = [
+  { id: 'histogram', 'data-testid': 'scope-mode-histogram' },
+  { id: 'waveform', 'data-testid': 'scope-mode-waveform' },
+  { id: 'parade', 'data-testid': 'scope-mode-parade' },
+  { id: 'vectorscope', 'data-testid': 'scope-mode-vectorscope' },
 ];
 
 /**
@@ -199,6 +200,7 @@ function drawVectorscope(ctx: CanvasRenderingContext2D, w: number, h: number, dp
 }
 
 export function HistogramPanel() {
+  const t = useText('canvas');
   const histogram = useAppStore((s) => s.histogram);
   const scopeMode = useAppStore((s) => s.scopeMode);
   const setScopeMode = useAppStore((s) => s.setScopeMode);
@@ -235,11 +237,11 @@ export function HistogramPanel() {
   const highlightLit = histogram.highlightClip > CLIP_WARN;
   const pct = (v: number) => `${(v * 100).toFixed(v >= 0.01 ? 0 : 1)}%`;
   return (
-    <div className="histogram" data-testid="histogram" title="Output scopes (sRGB) — Hist / Wave / Parade / Vec">
+    <div className="histogram" data-testid="histogram" title={t.scopesTip}>
       <div className="scope-mode-row">
         <Segmented
-          aria-label="Scope"
-          items={SCOPE_MODES}
+          aria-label={t.scope}
+          items={SCOPE_MODES.map((m) => ({ ...m, label: t[m.id] }))}
           value={scopeMode}
           onChange={(id) => setScopeMode(id as ScopeMode)}
         />
@@ -253,14 +255,14 @@ export function HistogramPanel() {
         <span
           className={`histogram-clip${shadowLit ? ' lit' : ''}`}
           data-testid="clip-shadows"
-          title="pixels with a channel at 0"
+          title={t.clipShadowsTip}
         >
           ◢ {pct(histogram.shadowClip)}
         </span>
         <span
           className={`histogram-clip${highlightLit ? ' lit' : ''}`}
           data-testid="clip-highlights"
-          title="pixels with a channel at 255"
+          title={t.clipHighlightsTip}
         >
           {pct(histogram.highlightClip)} ◣
         </span>
