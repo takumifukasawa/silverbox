@@ -79,6 +79,12 @@ describe('hazeLevel / dehazeAdaptationOf', () => {
     }
   });
 
+  it("reproduces the strengths fitted to Lightroom's three calibration scenes (within 0.1)", () => {
+    for (const [haze, target] of [[0.01, 0.6], [0.0176, 0.95], [0.0469, 1.5]] as const) {
+      expect(Math.abs(dehazeAdaptationForHaze(haze) - target)).toBeLessThan(0.1);
+    }
+  });
+
   it('does not depend on exposure or on resolution (preview = full-size export)', () => {
     const base = dehazeAdaptationOf(scene(0.85));
     expect(dehazeAdaptationOf(scene(0.85, { gain: 0.25 }))).toBeCloseTo(base, 4);

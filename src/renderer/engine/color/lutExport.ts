@@ -63,6 +63,7 @@ import { EXTERNAL_KIND } from '../graph/externalNode';
 import { lutTableCache } from '../graph/lutSource';
 import { dissolveReroutes } from '../graph/rerouteNode';
 import type { WbModel } from './whiteBalance';
+import { openPhotoDehazeAdaptation } from './dehazeAdaptation';
 import { srgbDecode, srgbEncode } from './srgb';
 import { SRGB_TO_WORK, WORK_TO_SRGB } from './workingSpace';
 
@@ -393,9 +394,10 @@ vec3 applyLut(sampler2D lut, vec3 srgb) {
 
 /**
  * Build every LUT deliverable (task #33) for `doc`'s active output. Pure
- * function of the graph + the per-image WB model — no decoded pixels needed
- * at all, since a LUT captures the color TRANSFORM, not any one image's
- * content. `outputId` mirrors exportImage's rule (undefined = the doc's
+ * function of the graph + the per-image WB model + the open photo's dehaze
+ * strength (dehazeAdaptation.ts) — no other pixel content is needed, since a
+ * LUT captures the color TRANSFORM. With dehaze ≠ 0 the LUT therefore carries
+ * the strength of the photo it was exported from. `outputId` mirrors exportImage's rule (undefined = the doc's
  * first output); `name` becomes the .cube TITLE and the webgl comment.
  *
  * LUT import node (docs/brief-bank/lut-import-node.md): a chain containing
@@ -414,7 +416,7 @@ vec3 applyLut(sampler2D lut, vec3 srgb) {
  * branch), not a skip/failure.
  */
 export function buildLutExport(doc: GraphDoc, wb: WbModel, outputId: string | undefined, name: string): LutExportResult {
-  const ctx: CompileContext = { wb, renderScale: 1, outputId, lutTables: lutTableCache() };
+  const ctx: CompileContext = { wb, renderScale: 1, outputId, lutTables: lutTableCache(), dehazeAdaptation: openPhotoDehazeAdaptation };
   const { doc: reducedDoc, skipped } = reduceGraphForLut(doc, ctx);
   const plan = buildPlan(reducedDoc, ctx);
   return {
