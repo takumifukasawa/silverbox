@@ -37,6 +37,7 @@ import { diffRenderImages } from './diffRender';
 import { denoiseRunCount, runDenoise } from './denoise';
 import { externalToolSpawnCount, runExternalTool } from './externalTool';
 import { checkGoldenImage } from './goldenRender';
+import { BatchWriteGate } from './batchWriteGate';
 import { encodeExport } from './imageExport';
 import { encodeLutExport } from './lutExport';
 import { deletePreset, listPresets, migrateLegacyPresetsIfNeeded, readPreset, writePreset } from './presets';
@@ -227,6 +228,25 @@ function assertSidecarPath(path: unknown, mode: 'read' | 'write'): string {
 // currently open, nothing else." Reference held at module scope (not inside
 // registerIpc) so app-quit/window-close teardown can reach it too.
 let mainWindow: BrowserWindow | null = null;
+
+/**
+ * Batch export close gate (docs/spec/features-next.md A13): a window close or
+ * quit that arrives while a batch file is being written waits for that file,
+ * then goes through (see createWindow's `close` handler).
+ */
+const batchWriteGate = new BatchWriteGate();
+/**
+ * Set by `before-quit` (⌘Q): lets a held close know it was part of a quit —
+ * cancelling the close cancels the quit too, so it has to be re-issued.
+ */
+let quitRequested = false;
+app.on('before-quit', () => {
+  quitRequested = true;
+});
+/** Verify-harness lever (test mode only): hold each batch write this long before its final rename — see encodeExport's `hooks`. */
+const testBatchWriteDelayMs =
+  process.env['SILVERBOX_TEST'] === '1' ? Number.parseInt(process.env['SILVERBOX_TEST_BATCH_WRITE_DELAY_MS'] ?? '', 10) || 0 : 0;
+const delay = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 let sidecarWatcher: FSWatcher | null = null;
 let sidecarWatchDebounce: ReturnType<typeof setTimeout> | null = null;
 
@@ -838,7 +858,14 @@ function registerIpc(): void {
   });
 
   ipcMain.handle(IPC.exportEncode, async (_ev, req: ExportEncodeRequest): Promise<ExportEncodeResult> => {
-    return encodeExport(req);
+    // Only batch writes (noOverwrite) hold a window close — see batchWriteGate.
+    if (!req.noOverwrite) return encodeExport(req);
+    batchWriteGate.begin();
+    try {
+      return await encodeExport(req, testBatchWriteDelayMs > 0 ? { beforeClaim: () => delay(testBatchWriteDelayMs) } : undefined);
+    } finally {
+      batchWriteGate.end();
+    }
   });
 
   ipcMain.handle(IPC.exportLutDialog, async (_ev, defaultPath: unknown): Promise<OpenImageDialogResult> => {
@@ -1042,6 +1069,23 @@ function createWindow(): BrowserWindow {
     },
   });
   mainWindow = win;
+  // Whether the close being held came from a quit: preventing the close
+  // cancels the quit too, so closeWhenIdle re-issues the quit itself.
+  let quitHeld = false;
+  const closeWhenIdle = (): void => {
+    if (quitHeld) {
+      quitHeld = false;
+      app.quit();
+    } else if (!win.isDestroyed()) {
+      win.close();
+    }
+  };
+  win.on('close', (event) => {
+    if (batchWriteGate.requestClose(closeWhenIdle)) return;
+    event.preventDefault();
+    quitHeld = quitHeld || quitRequested;
+    quitRequested = false;
+  });
   win.on('closed', () => {
     teardownSidecarWatch();
     teardownSharedLooksWatch();

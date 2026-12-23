@@ -1277,9 +1277,20 @@ export interface ExportEncodeRequest {
   /** ICC profile attached to the output; defaults to 'srgb' when omitted. */
   colorSpace?: ExportColorSpace;
   meta?: ExportExifMeta;
+  /**
+   * Batch export only (docs/spec/features-next.md A5): never replace an
+   * existing file. Main encodes into a hidden temp file in the destination
+   * directory, then claims `outPath` — or the first free `-2`, `-3`, … name —
+   * with a call that fails when the name is taken (see main/noOverwrite.ts),
+   * and returns the name it got in `ExportEncodeResult.path`. Omitted (every
+   * single-photo export and the CLI): `outPath` is written as given,
+   * overwriting, exactly as before.
+   */
+  noOverwrite?: boolean;
 }
 
 export interface ExportEncodeResult {
+  /** The file actually written — differs from the request's `outPath` only for a `noOverwrite` write that had to number its name. */
   path: string;
   width: number;
   height: number;
