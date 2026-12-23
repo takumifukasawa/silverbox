@@ -19,6 +19,7 @@
  */
 import { randomBytes } from 'node:crypto';
 import { link, open, rename, unlink } from 'node:fs/promises';
+import { join } from 'node:path';
 
 /** Give up after this many taken names — a directory with 10k `IMG-n.jpg` siblings is a bug, not a use case. */
 const MAX_CLAIM_ATTEMPTS = 10_000;
@@ -41,6 +42,36 @@ export function tempPathFor(finalPath: string): string {
   const name = finalPath.slice(slash + 1);
   const ext = /\.[^.]+$/.exec(name)?.[0] ?? '';
   return `${dir}.${name}.silverbox-tmp-${process.pid}-${randomBytes(6).toString('hex')}${ext}`;
+}
+
+/**
+ * Whether a bare file name is one tempPathFor made: `.<name>.silverbox-tmp-
+ * <pid>-<12 hex>[.<ext>]`. Normally such a file lives for one write; a
+ * process killed mid-write leaves it behind, and its `.jpg`/`.tif`
+ * extension would otherwise get it listed as a photo. Matches exactly this
+ * pattern — other hidden files are not ours to hide.
+ */
+export function isExportTempName(name: string): boolean {
+  return /^\..+\.silverbox-tmp-\d+-[0-9a-f]{12}(\.[^.]+)?$/.test(name);
+}
+
+/**
+ * Whether `dir` takes a new file: create a temp file there exclusively and
+ * remove it again (the batch export's check before it renders anything,
+ * docs/spec/features-next.md A5). Null when it can; otherwise the error's
+ * message (ENOENT, EACCES, EROFS, …). The probe uses tempPathFor's naming,
+ * so a probe a crash leaves behind is skipped like any other temp file.
+ */
+export async function checkDirWritable(dir: string): Promise<string | null> {
+  const probe = tempPathFor(join(dir, 'write-check'));
+  try {
+    const handle = await open(probe, 'wx');
+    await handle.close();
+  } catch (err) {
+    return err instanceof Error ? err.message : String(err);
+  }
+  await unlinkQuietly(probe);
+  return null;
 }
 
 function errCode(err: unknown): string | undefined {

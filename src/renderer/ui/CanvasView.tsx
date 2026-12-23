@@ -2,6 +2,9 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import {
   buildSpotPreviewDoc,
   findActiveSpotsNodeId,
+  notePreviewImageFailed,
+  notePreviewImagePosted,
+  notePreviewRendererFailed,
   openingPreviewRevocationLog,
   releaseOpeningPreviewUrl,
   useAppStore,
@@ -558,6 +561,8 @@ export function CanvasView() {
   // only, and `view` (below) is applied to BOTH canvases' transforms.
   const compareCanvasRef = useRef<HTMLCanvasElement>(null);
   const lastImageRef = useRef<unknown>(null);
+  /** The main surface has presented a frame since its client was created (see the error handler below). */
+  const framePresentedRef = useRef(false);
   // --- Flicker fix (NG investigation, 2026-07-17: "A flashes back mid-switch") ---
   //
   // Repro (confirmed with timestamped instrumentation before this fix):
@@ -1065,7 +1070,18 @@ export function CanvasView() {
       // rejecting on the old single-thread path.
       if (!clientRef.current) {
         const client = new RenderWorkerClient(canvas);
-        client.setErrorHandler((message) => setGpuError(message));
+        client.setErrorHandler((message, kind) => {
+          setGpuError(message);
+          // An init failure before the main surface ever presented a frame
+          // is taken as the main renderer not starting: no render request
+          // will ever be answered, so a one-shot render waiting on one must
+          // end — see appStore.ts's notePreviewRendererFailed. (The compare
+          // surface inits in the same pass and reports through the same
+          // path; a frame presented afterwards clears the report.) A runtime
+          // failure leaves the renderer running; renderToPixels uploads its
+          // own source and reports its own failure.
+          if (kind === 'init' && !framePresentedRef.current) notePreviewRendererFailed(message);
+        });
         // External-tool hook node (task #41): the worker only knows WHAT to
         // run (readback + hash + debounce — see GraphRenderer.checkExternalNodes);
         // externalNodeRunner.ts owns the confirm gate + the actual IPC call.
@@ -1139,6 +1155,10 @@ export function CanvasView() {
           // gates this call, always true once any switch has settled) is a
           // no-op React bails out of without a re-render, so this costs
           // nothing on the hot per-edit path.
+          if (!framePresentedRef.current) {
+            framePresentedRef.current = true;
+            notePreviewRendererFailed(null);
+          }
           if (gen >= revealGenRef.current) {
             pendingSwitchRef.current = false;
             setPendingSwitch(false);
@@ -1156,6 +1176,10 @@ export function CanvasView() {
       if (isImageSwitch) {
         client.setImage(image);
         lastImageRef.current = image;
+        // A one-shot render (batch export, CLI) waits for this before it
+        // hands the worker this photo's LUT/image-node files — see
+        // appStore.ts's previewImageDelivered.
+        notePreviewImagePosted(image);
       }
       // Image node (composite/mask-by-another-file feature): decode any
       // referenced file THIS doc needs, lazily, cached per path — see
@@ -1342,7 +1366,12 @@ export function CanvasView() {
         }, NODE_THUMBNAIL_DEBOUNCE_MS);
       }
     } catch (err) {
-      setGpuError(err instanceof Error ? err.message : String(err));
+      const message = err instanceof Error ? err.message : String(err);
+      setGpuError(message);
+      // This pass threw before it posted its image (the client could not be
+      // created, or setImage threw): a one-shot render waiting for that post
+      // must end with this message — see appStore.ts's previewImageDelivered.
+      if (lastImageRef.current !== image) notePreviewImageFailed(image, message);
     }
   }, [
     image,

@@ -16,13 +16,20 @@ import { emptyUndoStackState } from './undoStack';
 const testFlags = { isTest: false, lensProfileAutoDefault: false, baseCurveDefault: false, forceDefaults: false };
 const never = () => new Promise<never>(() => {});
 (globalThis as unknown as { window: unknown }).window = {
-  silverbox: new Proxy({ testFlags } as Record<string, unknown>, {
-    get: (target, key) => (key in target ? target[key as string] : never),
-  }),
+  silverbox: new Proxy(
+    {
+      testFlags,
+      // the destination check before the start passes; everything after it parks
+      exportCheckWritable: (dirs: string[]) => Promise.resolve(dirs.map((dir) => ({ dir, error: null }))),
+    } as Record<string, unknown>,
+    {
+      get: (target, key) => (key in target ? target[key as string] : never),
+    }
+  ),
 };
 
 describe('node edits during a batch export', () => {
-  beforeAll(() => {
+  beforeAll(async () => {
     useAppStore.setState({
       imageStatus: 'ready',
       fileName: 'a.jpg',
@@ -34,6 +41,7 @@ describe('node edits during a batch export', () => {
       renderer: {} as ReturnType<typeof useAppStore.getState>['renderer'],
     });
     void st().startBatchExport({ output: { kind: 'first' }, outDir: null });
+    await new Promise((r) => setTimeout(r, 0)); // past the destination check
     expect(st().batchExport?.running).toBe(true);
   });
 

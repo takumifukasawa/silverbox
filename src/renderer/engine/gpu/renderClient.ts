@@ -128,7 +128,7 @@ export class RenderWorkerClient {
   /** Verify/debug-only: counts render() calls (worker posts) — see CanvasView's __debug.renderPostCount(). */
   renderPostCount = 0;
   viewMode: 'color' | 'grayscale' = 'color';
-  private onError: ((message: string) => void) | null = null;
+  private onError: ((message: string, kind: 'init' | 'runtime') => void) | null = null;
   /** External-tool hook node (task #41): registered by CanvasView.tsx, forwards to externalNodeRunner.ts (the confirm-gate + IPC relay lives there, not here). */
   private onExternalRunRequest:
     | ((req: { nodeId: string; cacheKey: string; command: string; encoded: boolean; width: number; height: number; data: ArrayBuffer }) => void)
@@ -153,18 +153,23 @@ export class RenderWorkerClient {
     w.postMessage(msg, [offscreen]);
   }
 
-  /** Surfaces an async GPU-init failure the same way GraphRenderer.create() rejecting used to (see CanvasView.tsx). */
-  setErrorHandler(fn: (message: string) => void): void {
+  /**
+   * Surfaces an async GPU-init failure the same way GraphRenderer.create()
+   * rejecting used to (see CanvasView.tsx). `kind` tells an init failure
+   * (the main or the compare surface's renderer did not start) from a
+   * fire-and-forget command that failed on a running renderer.
+   */
+  setErrorHandler(fn: (message: string, kind: 'init' | 'runtime') => void): void {
     this.onError = fn;
   }
 
   handleInitError(message: string): void {
-    this.onError?.(message);
+    this.onError?.(message, 'init');
   }
 
   /** Routes an out-of-band worker failure (fire-and-forget 'image'/'render' rejecting) to the same handler as an init failure. */
   handleRuntimeError(message: string): void {
-    this.onError?.(message);
+    this.onError?.(message, 'runtime');
   }
 
   /** External-tool hook node (task #41): registers the handler externalNodeRunner.ts's per-request entry point is wired through (CanvasView.tsx's mount effect). */

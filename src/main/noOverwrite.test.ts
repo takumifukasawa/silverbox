@@ -1,8 +1,8 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs';
+import { chmodSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { claimWithoutOverwrite, numberedPath, tempPathFor } from './noOverwrite';
+import { basename, join } from 'node:path';
+import { checkDirWritable, claimWithoutOverwrite, isExportTempName, numberedPath, tempPathFor } from './noOverwrite';
 
 describe('numberedPath', () => {
   it('keeps the path for n = 1 and inserts -n before the extension otherwise', () => {
@@ -22,6 +22,42 @@ describe('tempPathFor', () => {
     expect(t.startsWith('/out/.')).toBe(true);
     expect(t.endsWith('.jpg')).toBe(true);
     expect(t).not.toBe(tempPathFor('/out/IMG.jpg'));
+  });
+});
+
+describe('isExportTempName', () => {
+  it('matches the names tempPathFor makes, with or without an extension', () => {
+    expect(isExportTempName(basename(tempPathFor('/out/IMG.jpg')))).toBe(true);
+    expect(isExportTempName(basename(tempPathFor('/out/IMG-web.tif')))).toBe(true);
+    expect(isExportTempName(basename(tempPathFor('/out/write-check')))).toBe(true);
+  });
+  it('leaves other names alone, hidden files and look-alikes included', () => {
+    for (const name of ['IMG.jpg', '.IMG.jpg', '.hidden', 'IMG.silverbox-tmp-1-0123456789ab.jpg', '.IMG.jpg.silverbox-tmp-x-0123456789ab.jpg', '.IMG.jpg.silverbox-tmp-12-0123.jpg']) {
+      expect(isExportTempName(name)).toBe(false);
+    }
+  });
+});
+
+describe('checkDirWritable', () => {
+  let dir: string;
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'silverbox-writable-'));
+  });
+  afterEach(() => {
+    chmodSync(dir, 0o755);
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('is null for a writable folder and leaves nothing behind', async () => {
+    expect(await checkDirWritable(dir)).toBe(null);
+    expect(readdirSync(dir)).toEqual([]);
+  });
+  it('names the error for a read-only folder', async () => {
+    chmodSync(dir, 0o555);
+    expect(await checkDirWritable(dir)).toMatch(/EACCES|EPERM|read-only/i);
+  });
+  it('names the error for a missing folder', async () => {
+    expect(await checkDirWritable(join(dir, 'missing'))).toMatch(/ENOENT/);
   });
 });
 

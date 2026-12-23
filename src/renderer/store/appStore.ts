@@ -1,7 +1,9 @@
 import { create } from 'zustand';
 import { OpenSession, StaleOpenError } from './openSession';
 import {
+  batchDestinationDirs,
   batchExportPhotoPaths,
+  resolveDestinationCheck,
   isBlockedBatchUpdate,
   resolveBatchPrecondition,
   resolveBatchTargets,
@@ -104,7 +106,7 @@ import {
 } from '../engine/graph/repairSheetTransform';
 import { parseRepairSheet, serializeRepairSheet, type RepairSheetDoc } from '../engine/graph/repairSheetDoc';
 import { defaultImageParams, dirnameOf, IMAGE_KIND } from '../engine/graph/imageNode';
-import { clearImageNodeSourceCache } from '../engine/graph/imageNodeSource';
+import { clearImageNodeSourceCache, loadImageNodeSources } from '../engine/graph/imageNodeSource';
 import { defaultExternalParams, EXTERNAL_KIND } from '../engine/graph/externalNode';
 import { confirmAndRetry, pendingExternalRequest, setExternalRunsSuspended } from '../engine/graph/externalNodeRunner';
 import { defaultDenoiseParams, DENOISE_KIND } from '../engine/graph/denoiseNode';
@@ -112,7 +114,7 @@ import { retryPendingDenoise } from '../engine/graph/denoiseNodeRunner';
 import { defaultLutParams, LUT_KIND } from '../engine/graph/lutNode';
 import { defaultLocalToneParams, LOCALTONE_KIND, type LocalToneParams } from '../engine/graph/localToneNode';
 import { REROUTE_KIND } from '../engine/graph/rerouteNode';
-import { clearLutSourceCache } from '../engine/graph/lutSource';
+import { clearLutSourceCache, loadLutSources } from '../engine/graph/lutSource';
 import { DENOISE_MODEL_SHA256 } from '../../../shared/denoiseModel';
 import { exportFormatExtension, exportFormatFromPath, type ExportFormat } from '../../../shared/exportFormat';
 import { sha256Hex, type HistogramData, type ScopeSamples } from '../engine/gpu/graphRenderer';
@@ -132,6 +134,7 @@ import {
   makeCustomShaderArtifact,
   seedDefaultCustomShaderArtifact,
   setCustomShaderArtifact,
+  getCustomShaderArtifact,
   WGSL_IDENT_RE,
   type CustomShaderParams,
 } from '../engine/graph/customShaderNode';
@@ -1931,6 +1934,8 @@ interface AppState {
 // actions without a guard in each. The batch's own opens pass the token
 // through openImageByPath's `batchToken` option.
 let batchExportToken: symbol | null = null;
+/** How many times startBatchExport checks the destination folders before giving up on a selection that keeps moving to other folders. */
+const BATCH_DESTINATION_CHECKS = 3;
 /**
  * True only for the duration of a synchronous `set` the batch's OWN flow
  * makes that would otherwise look like an edit — the DCP/acrlook profile
@@ -1950,6 +1955,100 @@ function withBatchSetBypass(fn: () => void): void {
     fn();
   } finally {
     batchSetBypass = false;
+  }
+}
+
+// --- Preview image delivery (one-shot renders, review finding 3) ------------
+//
+// The render worker clears its LUT tables and image-node sources whenever it
+// receives a new main image, and the preview (CanvasView's render effect)
+// is what posts that image, some time after an open commits. A one-shot
+// render (batch export, CLI) may only hand those files to the worker once
+// the image it renders has been posted — otherwise the post wipes them.
+// CanvasView reports each post here, and each failure that means the post,
+// or any render, will not happen — so the wait has an end without a timeout.
+let previewImagePosted: PreparedImage | null = null;
+/** The image whose post threw in CanvasView's render effect, and why. */
+let previewImageFailure: { image: PreparedImage; message: string } | null = null;
+/** Set while the render worker's renderer could not start: no render will ever answer. */
+let previewRendererFailure: string | null = null;
+let previewImageWaiters: (() => void)[] = [];
+/** Rejects the one-shot render calls in flight when the renderer fails (see untilRendererFails). */
+let rendererFailureWaiters: ((message: string) => void)[] = [];
+
+function wakePreviewWaiters(): void {
+  const waiters = previewImageWaiters;
+  previewImageWaiters = [];
+  for (const wake of waiters) wake();
+}
+
+/** CanvasView: the render worker has just been sent `image` as its main image. */
+export function notePreviewImagePosted(image: PreparedImage): void {
+  previewImagePosted = image;
+  if (previewImageFailure?.image === image) previewImageFailure = null;
+  wakePreviewWaiters();
+}
+
+/** CanvasView: its render effect threw before `image` was posted to the render worker. */
+export function notePreviewImageFailed(image: PreparedImage, message: string): void {
+  previewImageFailure = { image, message };
+  wakePreviewWaiters();
+}
+
+/**
+ * CanvasView: the render worker's renderer could not start (`message`), so
+ * no render request will ever be answered; null once a frame has been
+ * presented again. Ends every wait for the preview and every one-shot render
+ * call in flight.
+ */
+export function notePreviewRendererFailed(message: string | null): void {
+  previewRendererFailure = message;
+  if (message === null) return;
+  wakePreviewWaiters();
+  const waiters = rendererFailureWaiters;
+  rendererFailureWaiters = [];
+  for (const fail of waiters) fail(message);
+}
+
+function rendererFailedError(message: string): Error {
+  return new Error(`the renderer failed (${message}) — nothing was written for it`);
+}
+
+/**
+ * `render` (a one-shot renderToPixels call), or a rejection as soon as the
+ * renderer is reported failed: a request the worker never answers would
+ * otherwise hold the batch, and its edit freeze, until the app restarts.
+ * The worker's request stays unanswered in renderClient's pending map.
+ */
+function untilRendererFails<T>(render: Promise<T>): Promise<T> {
+  if (previewRendererFailure !== null) return Promise.reject(rendererFailedError(previewRendererFailure));
+  let fail!: (message: string) => void;
+  const failed = new Promise<never>((_, reject) => {
+    fail = (message) => reject(rendererFailedError(message));
+  });
+  rendererFailureWaiters.push(fail);
+  return Promise.race([render, failed]).finally(() => {
+    rendererFailureWaiters = rendererFailureWaiters.filter((f) => f !== fail);
+  });
+}
+
+/**
+ * Resolve once the preview has posted `image` to the render worker: true,
+ * or false as soon as the store has moved on to another image (the caller's
+ * own staleness check then reports it). Bounded by the preview's own render
+ * effect, which runs for every image the store commits, and either posts
+ * the image or reports why it could not; throws on such a report, or when
+ * the renderer could not start.
+ */
+async function previewImageDelivered(image: PreparedImage): Promise<boolean> {
+  for (;;) {
+    if (previewRendererFailure !== null) throw rendererFailedError(previewRendererFailure);
+    if (previewImagePosted === image) return true;
+    if (previewImageFailure?.image === image) {
+      throw new Error(`the preview could not take this photo (${previewImageFailure.message}) — nothing was written for it`);
+    }
+    if (useAppStore.getState().image !== image) return false;
+    await new Promise<void>((wake) => previewImageWaiters.push(wake));
   }
 }
 
@@ -2116,6 +2215,9 @@ function batchSaveBlockedReason(state: AppState): string | null {
   return null;
 }
 
+/** Start of the notice an open sets when a look file exists but could not be read or parsed (the open then uses the default look). */
+const SIDECAR_IGNORED_NOTICE = 'sidecar ignored:';
+
 /** A9: what a photo whose external node was skipped reports (it still exports, as a success with a warning). */
 const BATCH_EXTERNAL_WARNING = 'external node(s) skipped — external commands never run in a batch export';
 
@@ -2281,7 +2383,9 @@ function flushPendingAutosave(state: AppState): Promise<void> {
     if (OpenSession.currentEpoch() !== epochAtCapture) return;
     if (useAppStore.getState().imagePath !== snapshot.imagePath) return;
     useAppStore.setState({
-      graphDirty: false,
+      // An edit made while the write was in flight is not in the file: the
+      // doc stays dirty for it (same rule as saveGraph).
+      graphDirty: useAppStore.getState().graph === snapshot.graph ? false : useAppStore.getState().graphDirty,
       sidecarCreatedAt: result.createdAt,
       sidecarFingerprint: result.fingerprint,
       sidecarPhotoAtOpen: result.photo,
@@ -3540,6 +3644,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
    * gets its editing source surfaced through the normal path.
    */
   const revalidateShaders = (graph: GraphDoc): void => {
+    const pending: Promise<void>[] = [];
     for (const node of graph.nodes) {
       if (node.kind !== CUSTOM_KIND || !node.shader) continue;
       const { code, params } = node.shader;
@@ -3548,7 +3653,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
       const seq = (validationSeq.get(nodeId) ?? 0) + 1;
       validationSeq.set(nodeId, seq);
       const epoch = shaderEpoch;
-      void (async () => {
+      const validation = (async () => {
         let error: string | null;
         try {
           error = await validateWgsl(wgsl, userLineOffset);
@@ -3569,7 +3674,53 @@ export const useAppStore = create<AppState>((rawSet, get) => {
           void validateShaderSource(nodeId, code.src, { history: false });
         }
       })();
+      pending.push(validation);
     }
+    if (pending.length > 0) {
+      const all = Promise.all(pending).then(() => {
+        pendingShaderValidations.delete(all);
+      });
+      pendingShaderValidations.add(all);
+    }
+  };
+
+  /** revalidateShaders runs still in flight — what prepareReferencedFiles waits for. */
+  const pendingShaderValidations = new Set<Promise<void>>();
+
+  /**
+   * Before a one-shot render (batch export A6, CLI): everything the open
+   * document refers to outside the graph itself — LUT tables, image-node
+   * sources, custom shader artifacts — loaded and in the render worker,
+   * waiting on the loads themselves (no time limit). Resolves to one warning
+   * per thing that did not load (the render then goes on without it, as the
+   * preview does); throws when the open photo changed meanwhile.
+   */
+  const prepareReferencedFiles = async (assertCurrent: () => void): Promise<string[]> => {
+    const { image, imagePath, renderer } = get();
+    if (!image || !imagePath || !renderer) throw new Error('no image open');
+    if (!(await previewImageDelivered(image))) assertCurrent();
+    assertCurrent();
+    const doc = get().graph;
+    const sidecarDir = dirnameOf(imagePath);
+    const stale = (): boolean => get().image !== image;
+    const [badLuts, badImages] = await Promise.all([
+      loadLutSources(doc, sidecarDir, renderer, stale, () => get().bumpLutNodeRev()),
+      loadImageNodeSources(doc, sidecarDir, renderer, stale, () => get().bumpImageNodeRev()),
+      (async () => {
+        while (pendingShaderValidations.size > 0) await Promise.all([...pendingShaderValidations]);
+      })(),
+    ]);
+    assertCurrent();
+    const warnings = [
+      ...badLuts.map((p) => `LUT file could not be loaded (${p}) — exported without it`),
+      ...badImages.map((p) => `image node file could not be loaded (${p}) — exported without it`),
+    ];
+    for (const node of get().graph.nodes) {
+      if (node.kind === CUSTOM_KIND && !getCustomShaderArtifact(node.id)) {
+        warnings.push(`custom shader "${node.id}" did not compile — exported without it`);
+      }
+    }
+    return warnings;
   };
 
   /**
@@ -3864,8 +4015,8 @@ export const useAppStore = create<AppState>((rawSet, get) => {
     // keeps the 8-bit call unchanged.
     const tiff = exportFormatFromPath(targetPath) === 'tiff';
     const { data, width, height } = tiff
-      ? await renderer.renderToPixels16(full, exportGraph, 1, colorSpace, outputId, allowExternal)
-      : await renderer.renderToPixels(full, exportGraph, 1, colorSpace, outputId, allowExternal);
+      ? await untilRendererFails(renderer.renderToPixels16(full, exportGraph, 1, colorSpace, outputId, allowExternal))
+      : await untilRendererFails(renderer.renderToPixels(full, exportGraph, 1, colorSpace, outputId, allowExternal));
     batch?.assertCurrent();
     const cap = full.capture;
     const encodeResult = await window.silverbox.exportEncode({
@@ -3906,6 +4057,37 @@ export const useAppStore = create<AppState>((rawSet, get) => {
   };
 
   /**
+   * Why the photo just opened did not get its own look (review finding 2):
+   * its look file exists but could not be read or parsed, so the open fell
+   * back to the default look (`sidecarUnreadable`, or a read error — both
+   * report through a "sidecar ignored" notice). Null when the look was used
+   * or the photo has none yet.
+   */
+  const unreadableLookReason = (s: AppState): string | null =>
+    s.sidecarUnreadable || s.sidecarNotice?.startsWith(SIDECAR_IGNORED_NOTICE) ? (s.sidecarNotice ?? 'unreadable') : null;
+
+  /**
+   * Warnings for what the profile refreshes and the link check at open could
+   * not load (review finding 2) — read right after them. The render goes on
+   * without each, as the preview does.
+   */
+  const profileAndLinkWarnings = (missingSharedLook: string | null): string[] => {
+    const s = get();
+    const warnings: string[] = [];
+    const profile = s.graph.nodes.find((n) => n.kind === DEVELOP_KIND && n.develop)?.develop?.profile;
+    if (s.dcpProfileStatus === 'error') {
+      warnings.push(`DCP profile could not be loaded (${s.dcpProfileError ?? 'unknown error'}) — exported without it`);
+    }
+    if (profile && profileSource(profile) === 'acrlook' && s.acrLookStatus === 'error') {
+      warnings.push(`Adobe Color profile could not be loaded (${s.acrLookError ?? 'unknown error'}) — exported without it`);
+    }
+    if (missingSharedLook !== null) {
+      warnings.push(`shared look "${missingSharedLook}" is missing — exported with the values saved in this photo's look`);
+    }
+    return warnings;
+  };
+
+  /**
    * One photo of a batch export (docs/spec/features-next.md A2/A4/A6/A9/A12):
    * open it through the ordinary interactive path (its own look, or the
    * default look a fresh open gets — preset-on-open included), let the DCP/
@@ -3928,6 +4110,13 @@ export const useAppStore = create<AppState>((rawSet, get) => {
       const opened = get();
       if (opened.imagePath !== path) throw new Error('a different photo was opened');
       if (opened.imageStatus !== 'ready') throw new Error(opened.imageError ?? `failed to open ${path}`);
+      // A2 covers photos WITHOUT a look; a look that exists but cannot be
+      // read is not replaced by the default look — nothing is written.
+      const unreadable = unreadableLookReason(opened);
+      if (unreadable !== null) {
+        throw new Error(`its look file could not be read, so it was not exported with the default look instead (${unreadable})`);
+      }
+      const missingSharedLook = opened.sharedLookHotReloadNotice?.kind === 'missing' ? opened.sharedLookHotReloadNotice.slug : null;
       // Spec H2: the look as opened — before the profile refreshes below can
       // swap its tone curve (a swap this batch never saves).
       const lookDoc = opened.graph;
@@ -3944,6 +4133,9 @@ export const useAppStore = create<AppState>((rawSet, get) => {
       await get().refreshDcpProfile();
       await get().refreshAcrLook();
       assertCurrent();
+      result.warnings.push(...profileAndLinkWarnings(missingSharedLook));
+      // A6, extended to every file the look refers to (review finding 3).
+      result.warnings.push(...(await prepareReferencedFiles(assertCurrent)));
       const outputs = get()
         .graph.nodes.filter((n) => n.kind === 'output')
         .map((n) => ({ id: n.id, name: outputName(n) }));
@@ -4489,7 +4681,17 @@ export const useAppStore = create<AppState>((rawSet, get) => {
     return { targetCount: targets.length };
   };
 
-  /** reMaterializeSharedLook + the transient 'applied' notice (semantic 3) — shared by the watch handler, the drift checks, and the pending notice's reflect button. Silent (no notice, no undo entry) when nothing follows the look. */
+  /**
+   * Shared-look work a running batch export put off (review finding 1): the
+   * batch exports every photo's look file as it was when the batch started,
+   * so no follower file is written while it runs. `sharedLooksChanged` = the
+   * watcher's handler was called; `slugs` = looks whose re-materialization
+   * was asked for (a batch photo's open found a stale follower). Run once,
+   * after the batch has restored its state — runDeferredSharedLookWork.
+   */
+  const deferredSharedLookWork = { sharedLooksChanged: false, slugs: new Set<string>() };
+
+  /** reMaterializeSharedLook + the transient 'applied' notice (semantic 3) — shared by the watch handler, the drift checks, and the pending notice's reflect button. Silent (no notice, no undo entry) when nothing follows the look. Put off while a batch export runs. */
   const runSharedLookReMaterialization = async (
     slug: string,
     lookName: string,
@@ -4497,6 +4699,10 @@ export const useAppStore = create<AppState>((rawSet, get) => {
     lookTextAfter: string,
     label: string
   ): Promise<void> => {
+    if (batchExportBlocks()) {
+      deferredSharedLookWork.slugs.add(slug);
+      return;
+    }
     const result = await reMaterializeSharedLook(slug, lookTextBefore, lookTextAfter, label);
     if (!result || result.targetCount === 0) return;
     const notice = {
@@ -4570,10 +4776,11 @@ export const useAppStore = create<AppState>((rawSet, get) => {
    * of drift (avoids a false-positive fan-out from the FIRST watch event
    * that lands afterward). No-op without an active project.
    */
-  const checkSharedLookDriftAtOpen = async (): Promise<void> => {
+  const checkSharedLookDriftAtOpen = async (onlySlugs?: ReadonlySet<string>): Promise<void> => {
     const project = get().project;
     if (!project) return;
     for (const { slug, name } of get().sharedLooks) {
+      if (onlySlugs && !onlySlugs.has(slug)) continue;
       let text: string | null;
       try {
         text = await window.silverbox.sharedLookRead(project.dir, slug);
@@ -4607,6 +4814,27 @@ export const useAppStore = create<AppState>((rawSet, get) => {
       set((st) => ({ sharedLookTexts: { ...st.sharedLookTexts, [slug]: text! } }));
       if (!anyMismatch) continue;
       await runSharedLookReMaterialization(slug, name, text, text, `共通ルック「${name}」のドリフトを検出 (project open)`);
+    }
+  };
+
+  /**
+   * After a batch export has restored its state: the shared-look work it put
+   * off, once — the watcher's handler if it was called (it compares each
+   * look with the last text this session saw, so every change during the
+   * batch is caught at once), then the drift check for the looks a batch
+   * photo's open found stale (a no-op for any the handler already brought
+   * up to date). Same code paths as without a batch, so the result is
+   * undoable the same way.
+   */
+  const runDeferredSharedLookWork = async (): Promise<void> => {
+    const { sharedLooksChanged } = deferredSharedLookWork;
+    const slugs = new Set(deferredSharedLookWork.slugs);
+    deferredSharedLookWork.sharedLooksChanged = false;
+    deferredSharedLookWork.slugs.clear();
+    if (sharedLooksChanged) await get().handleSharedLooksChanged();
+    if (slugs.size > 0) {
+      await get().refreshSharedLooks();
+      await checkSharedLookDriftAtOpen(slugs);
     }
   };
 
@@ -4952,7 +5180,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
             sidecarPhotoAtOpen = parsed.photo ?? null;
             usedSidecar = true;
           } catch (err) {
-            sidecarNotice = `sidecar ignored: ${err instanceof Error ? err.message : String(err)}`;
+            sidecarNotice = `${SIDECAR_IGNORED_NOTICE} ${err instanceof Error ? err.message : String(err)}`;
             sidecarUnreadable = true;
             console.warn(`ignoring unreadable sidecar for ${fileName}:`, err);
           }
@@ -4968,7 +5196,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
         // final commit with staleness unchecked — the one path where a stale
         // open could still clobber a newer one's state. Re-check explicitly.
         if (session.stale()) throw new StaleOpenError();
-        sidecarNotice = `sidecar ignored: ${err instanceof Error ? err.message : String(err)}`;
+        sidecarNotice = `${SIDECAR_IGNORED_NOTICE} ${err instanceof Error ? err.message : String(err)}`;
         console.warn(`ignoring invalid sidecar for ${fileName}:`, err);
       }
       // Fresh-open default-look seeding (WB Kelvin resolution, embedded lens
@@ -6042,6 +6270,9 @@ export const useAppStore = create<AppState>((rawSet, get) => {
   shaderRev: 0,
 
   async applyShaderSource(nodeId, src) {
+    // A validated shader reaches the render worker outside `set`, so the
+    // edit freeze alone would let it change a batch photo's pixels.
+    if (batchExportBlocks()) return;
     await validateShaderSource(nodeId, src, { history: true });
   },
 
@@ -6204,6 +6435,9 @@ export const useAppStore = create<AppState>((rawSet, get) => {
   },
 
   async consentDenoiseModel(nodeId) {
+    // Persists a setting and starts a denoise run on the open photo — the
+    // batch's photo while a batch runs.
+    if (batchExportBlocks()) return;
     const { renderer } = get();
     if (!renderer) return;
     // Persisted, install-wide consent (Settings.denoiseModelConsent's doc
@@ -7399,6 +7633,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
   },
 
   async saveRepairSheet(name) {
+    if (batchExportBlocks()) return; // would save the batch's photo, not the user's
     const trimmed = name.trim();
     if (!trimmed) return;
     const s = get();
@@ -7734,6 +7969,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
   },
 
   async savePreset(name, families) {
+    if (batchExportBlocks()) return; // would save the batch's photo, not the user's
     const trimmed = name.trim();
     if (!trimmed) return;
     const { graph, activeOutputId } = get();
@@ -8627,6 +8863,11 @@ export const useAppStore = create<AppState>((rawSet, get) => {
   sharedLookHotReloadNotice: null,
 
   async handleSharedLooksChanged() {
+    if (batchExportBlocks()) {
+      // Review finding 1: run once after the batch (runDeferredSharedLookWork).
+      deferredSharedLookWork.sharedLooksChanged = true;
+      return;
+    }
     const project = get().project;
     if (!project) return;
     await get().refreshSharedLooks();
@@ -8655,6 +8896,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
   },
 
   async reflectPendingSharedLook() {
+    if (batchExportBlocks()) return; // writes follower files (review finding 1)
     const pending = get().sharedLookHotReloadNotice;
     if (!pending || pending.kind !== 'pending') return;
     set({ sharedLookHotReloadNotice: null });
@@ -8750,6 +8992,8 @@ export const useAppStore = create<AppState>((rawSet, get) => {
     if (!target) {
       const result = await window.silverbox.exportImageDialog(imagePath.replace(/\.[^.]+$/, '') + '.jpg');
       if (result.canceled) return;
+      // A batch may have started while the dialog was open; the open photo is then the batch's.
+      if (batchExportBlocks() || get().imagePath !== imagePath) return;
       target = result.path;
     }
     set({ exportStatus: 'working', exportError: null, exportInfo: null });
@@ -8794,6 +9038,8 @@ export const useAppStore = create<AppState>((rawSet, get) => {
     if (!basePath) {
       const result = await window.silverbox.exportImageDialog(imagePath.replace(/\.[^.]+$/, '') + '.jpg');
       if (result.canceled) return;
+      // A batch may have started while the dialog was open; the open photo is then the batch's.
+      if (batchExportBlocks() || get().imagePath !== imagePath) return;
       basePath = result.path;
     }
 
@@ -8841,33 +9087,64 @@ export const useAppStore = create<AppState>((rawSet, get) => {
   },
 
   async startBatchExport(opts) {
-    const pre = get().batchExportPrecondition();
-    if (pre.kind === 'blocked' || pre.kind === 'cannot-save') return { started: false, precondition: pre };
-    if (pre.kind === 'needs-save-confirmation' && !opts.saveFirst) return { started: false, precondition: pre };
-    if (pre.kind !== 'ready') {
+    // Every await below (the destination check, the save) lets the store
+    // move on: an edit, a second start, a selection change. So the loop
+    // evaluates everything again after each one, and the lock is taken
+    // synchronously right after the last evaluation finds nothing left to
+    // await (review of FX1, defect A).
+    let checkedDirs: string[] | null = null;
+    let checks = 0;
+    let saved = false;
+    for (;;) {
+      const pre = get().batchExportPrecondition();
+      if (pre.kind === 'blocked' || pre.kind === 'cannot-save') return { started: false, precondition: pre };
+      if (saved && pre.kind !== 'ready') {
+        return { started: false, precondition: { kind: 'cannot-save', reason: 'the open photo still has unsaved edits after saving' } };
+      }
+      if (pre.kind === 'needs-save-confirmation' && !opts.saveFirst) return { started: false, precondition: pre };
+      // A5: a destination that takes no file fails every photo after its
+      // render — check each folder (main creates and removes a temp file)
+      // and do not start, before the save and before any render. Checked
+      // again only when the folders differ from the ones last checked.
+      const s = get();
+      const dirs = batchDestinationDirs(batchExportPhotoPaths(s.imagePath, s.filmstripSelection), opts.outDir);
+      if (checkedDirs === null || dirs.length !== checkedDirs.length || dirs.some((d, i) => d !== checkedDirs![i])) {
+        if (checks >= BATCH_DESTINATION_CHECKS) {
+          return {
+            started: false,
+            precondition: { kind: 'cannot-save', reason: 'the selection kept changing while its folders were checked — try again' },
+          };
+        }
+        checks++;
+        const unwritable = resolveDestinationCheck(await window.silverbox.exportCheckWritable(dirs), opts.outDir);
+        if (unwritable) return { started: false, precondition: unwritable };
+        checkedDirs = dirs;
+        continue;
+      }
+      if (pre.kind === 'ready') break;
       // A3: autosave ON waits for the save, autosave OFF saves on the
       // user's "保存して書き出す" — the same awaited saveGraph either way,
       // then the doc must actually be clean before anything starts.
+      // saveGraph writes the graph as it is right now; an edit that lands
+      // while it writes is not in the file (saveGraph keeps the doc dirty
+      // for it), and the batch must not start over it.
+      const savedGraph = get().graph;
       try {
         await get().saveGraph();
       } catch (err) {
         const reason = `saving the open photo failed: ${err instanceof Error ? err.message : String(err)}`;
         return { started: false, precondition: { kind: 'cannot-save', reason } };
       }
-      const after = get().batchExportPrecondition();
-      if (after.kind !== 'ready') {
-        const precondition: BatchExportPrecondition =
-          after.kind === 'blocked' || after.kind === 'cannot-save'
-            ? after
-            : { kind: 'cannot-save', reason: 'the open photo still has unsaved edits after saving' };
-        return { started: false, precondition };
+      if (get().graph !== savedGraph) {
+        return {
+          started: false,
+          precondition: { kind: 'cannot-save', reason: 'the open photo was edited while it was being saved — try again' },
+        };
       }
+      saved = true;
     }
 
-    // Take the lock synchronously, right after the last check (A11).
     const token = Symbol('batch-export');
-    batchExportToken = token;
-    setExternalRunsSuspended(true);
     const start = get();
     const photos = batchExportPhotoPaths(start.imagePath, start.filmstripSelection);
     // Spec G9: the caller's format, else the stored export default ('jpeg'
@@ -8887,8 +9164,13 @@ export const useAppStore = create<AppState>((rawSet, get) => {
     };
     const results: BatchExportPhotoResult[] = [];
     let restoreError: string | null = null;
-    set({ batchExport: { running: true, total: photos.length, completed: 0, currentPath: null, cancelRequested: false, summary: null } });
     try {
+      // Take the lock synchronously, right after the last check (A11) —
+      // inside the try, so the finally below always releases it and the
+      // external-run suspension, whatever throws from here on.
+      batchExportToken = token;
+      setExternalRunsSuspended(true);
+      set({ batchExport: { running: true, total: photos.length, completed: 0, currentPath: null, cancelRequested: false, summary: null } });
       for (const path of photos) {
         // A7: cancel takes effect between photos only.
         if (get().batchExport?.cancelRequested) {
@@ -8940,6 +9222,12 @@ export const useAppStore = create<AppState>((rawSet, get) => {
         const summary = summarizeBatchResults(results, results.some((r) => r.status === 'skipped'), restoreError);
         set((s) => ({ batchExport: { ...(s.batchExport ?? { total: photos.length, completed: photos.length, cancelRequested: false }), running: false, currentPath: null, summary } }));
         if (restoreError) raiseNotice('projectNotice', { kind: 'error', message: restoreError });
+        // Review finding 1: the shared-look updates the batch put off.
+        try {
+          await runDeferredSharedLookWork();
+        } catch (err) {
+          console.warn('shared-look update after the batch export failed:', err);
+        }
       }
     }
     return { started: true, summary: get().batchExport!.summary! };
@@ -9037,6 +9325,13 @@ export const useAppStore = create<AppState>((rawSet, get) => {
         if (get().imageStatus !== 'ready') {
           throw new Error(get().imageError ?? `failed to open ${openTarget}`);
         }
+        // Same detection as the batch export (review finding 2), reported as
+        // warnings: the CLI keeps rendering such a photo, exit code unchanged.
+        const cliWarnings: string[] = [];
+        const unreadable = lookGraphText === null && job.preset === null ? unreadableLookReason(get()) : null;
+        if (unreadable !== null) cliWarnings.push(`look file could not be read — rendered with the default look (${unreadable})`);
+        const cliNotice = get().sharedLookHotReloadNotice;
+        const missingSharedLook = cliNotice?.kind === 'missing' ? cliNotice.slug : null;
 
         if (lookGraphText !== null) {
           // Full graph replace (geometry included) — the same "this text IS
@@ -9081,6 +9376,15 @@ export const useAppStore = create<AppState>((rawSet, get) => {
         // deliberately NOT called — see its own doc comment (5-scene
         // validation showed a regression; left implemented but dormant).
         await get().refreshAcrLook();
+        cliWarnings.push(...profileAndLinkWarnings(missingSharedLook));
+        // LUT / image-node / custom-shader files in the render worker before
+        // the render (review finding 3) — the same wait as the batch export.
+        const cliImage = get().image;
+        cliWarnings.push(
+          ...(await prepareReferencedFiles(() => {
+            if (get().image !== cliImage) throw new Error('the photo changed while its files were loading');
+          }))
+        );
 
         const outputs = get().graph.nodes.filter((n) => n.kind === 'output');
         const targets =
@@ -9121,6 +9425,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
             undefined,
             lookDoc
           );
+          const warnings = [...cliWarnings, ...(result.warnings ?? [])];
           onResult({
             input,
             output: outPath,
@@ -9128,7 +9433,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
             height: result.height,
             bytes: result.bytes,
             ms: Date.now() - startedAt,
-            ...(result.warnings ? { warnings: result.warnings } : {}),
+            ...(warnings.length > 0 ? { warnings } : {}),
             ...(result.reproduction ? { reproduction: result.reproduction } : {}),
           });
         }
@@ -9953,8 +10258,10 @@ export const useAppStore = create<AppState>((rawSet, get) => {
     // disk, resolving whatever pending/malformed conflict was showing (see
     // AppState.sidecarHotReloadNotice's doc comment). The fs-watch echo of
     // THIS write will read back identical text and be ignored silently.
+    // An edit made while the write was in flight is not in the file, so the
+    // doc stays dirty for it — its own autosave (or the next ⌘S) writes it.
     set({
-      graphDirty: false,
+      graphDirty: get().graph === snapshot.graph ? false : get().graphDirty,
       sidecarCreatedAt: result.createdAt,
       sidecarFingerprint: result.fingerprint,
       sidecarPhotoAtOpen: result.photo,
@@ -10335,6 +10642,14 @@ export const useAppStore = create<AppState>((rawSet, get) => {
   },
 
   async updateSettings(partial) {
+    // Every photo of a running batch is decoded with the baselineExposureEV
+    // it started with; a change to it is dropped (the dialog shows the value
+    // that is in effect). The other settings apply as usual.
+    if (batchExportBlocks() && partial.baselineExposureEV !== undefined) {
+      const { baselineExposureEV: _frozen, ...rest } = partial;
+      if (Object.keys(rest).length === 0) return;
+      partial = rest;
+    }
     const before = get().settings;
     const settings = await window.silverbox.settingsUpdate(partial);
     set({ settings });

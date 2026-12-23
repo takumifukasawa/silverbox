@@ -7,7 +7,8 @@
  * --look-hash` — so the value can never drift between them.
  *
  * Procedure: run the document through serializeGraphDoc (the look file's
- * own writer), keep only `{ schemaVersion, graph }` from the result —
+ * own writer) and back through parseGraphDoc (its reader), write it once
+ * more, keep only `{ schemaVersion, graph }` from the result —
  * dropping timestamps, rating, flag, photo, fingerprint and unknown wrapper
  * keys, none of which change the render — and hash `JSON.stringify` of that
  * (no indentation, keys in the order serializeGraphDoc writes them) as
@@ -18,9 +19,27 @@
  */
 import { DEVELOP_KIND, parseGraphDoc, serializeGraphDoc, type GraphDoc } from './graphDoc';
 
-/** The exact text that is hashed (exported for tests and for anyone re-deriving a hash by hand). */
+/**
+ * The exact text that is hashed (exported for tests and for anyone
+ * re-deriving a hash by hand). The document first makes one round trip
+ * through the look file — written by serializeGraphDoc, read back by
+ * parseGraphDoc — so an in-memory document hashes the same as the file it
+ * saves to even where the reader normalizes what the writer wrote (an
+ * output name emptied in the Inspector is written as `"name": ""` and
+ * read back as no name). The writer's output is at the current schema
+ * version, so the read needs no photo dimensions.
+ */
 export function lookHashPayload(doc: GraphDoc): string {
-  const wrapper = JSON.parse(serializeGraphDoc(doc, null, null)) as { schemaVersion: unknown; graph: unknown };
+  const written = serializeGraphDoc(doc, null, null);
+  let normalized: GraphDoc;
+  try {
+    normalized = parseGraphDoc(written).graph;
+  } catch {
+    // A document its own file could not be read back as has no file to
+    // agree with; hash it as written rather than fail the export over it.
+    normalized = doc;
+  }
+  const wrapper = JSON.parse(normalized === doc ? written : serializeGraphDoc(normalized, null, null)) as { schemaVersion: unknown; graph: unknown };
   return JSON.stringify({ schemaVersion: wrapper.schemaVersion, graph: wrapper.graph });
 }
 

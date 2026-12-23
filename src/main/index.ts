@@ -40,6 +40,7 @@ import { externalToolSpawnCount, runExternalTool } from './externalTool';
 import { checkGoldenImage } from './goldenRender';
 import { BatchWriteGate } from './batchWriteGate';
 import { encodeExport, type EncodeHooks } from './imageExport';
+import { checkDirWritable, isExportTempName } from './noOverwrite';
 import { encodeLutExport } from './lutExport';
 import { deletePreset, listPresets, migrateLegacyPresetsIfNeeded, readPreset, writePreset } from './presets';
 import { deleteSharedLook, listSharedLooks, readSharedLook, writeSharedLook } from './sharedLooks';
@@ -249,6 +250,23 @@ app.on('before-quit', () => {
 const testBatchWriteDelayMs =
   process.env['SILVERBOX_TEST'] === '1' ? Number.parseInt(process.env['SILVERBOX_TEST_BATCH_WRITE_DELAY_MS'] ?? '', 10) || 0 : 0;
 const delay = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+/**
+ * Verify-harness lever (test mode only): SILVERBOX_TEST_SLOW_READ =
+ * "<suffix>:<ms>[,<suffix>:<ms>…]" holds every readFile of a path ending in
+ * <suffix> that long — a slow disk for the files a look refers to (.cube,
+ * image-node sources), so a check can tell "waited for the load" from
+ * "won the race".
+ */
+const testSlowReads: { suffix: string; ms: number }[] =
+  process.env['SILVERBOX_TEST'] === '1'
+    ? (process.env['SILVERBOX_TEST_SLOW_READ'] ?? '')
+        .split(',')
+        .map((entry) => {
+          const at = entry.lastIndexOf(':');
+          return { suffix: entry.slice(0, at), ms: Number.parseInt(entry.slice(at + 1), 10) || 0 };
+        })
+        .filter((e) => e.suffix !== '' && e.ms > 0)
+    : [];
 /**
  * Verify-harness lever (test mode only): SILVERBOX_TEST_EXPORT_FAULT =
  * 'encoded' | 'icc-attached' fails every TIFF write right after that stage
@@ -524,6 +542,8 @@ function registerIpc(): void {
       if (!dirent.isFile()) continue;
       const ext = extname(dirent.name).slice(1).toLowerCase();
       if (!IMAGE_EXTENSIONS.includes(ext)) continue;
+      // An export's temp file a killed process left behind (noOverwrite.ts) is not a photo.
+      if (isExportTempName(dirent.name)) continue;
       const path = join(dir, dirent.name);
       const st = await stat(path);
       // outputCount: 1 — same "no look yet" implicit-single-output default
@@ -541,6 +561,8 @@ function registerIpc(): void {
 
   ipcMain.handle(IPC.readFile, async (_ev, path: unknown): Promise<ArrayBuffer> => {
     if (typeof path !== 'string') throw new Error('readFile: path must be a string');
+    const slow = testSlowReads.find((e) => path.endsWith(e.suffix));
+    if (slow) await delay(slow.ms);
     const buf = await readFile(path);
     return buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength) as ArrayBuffer;
   });
@@ -729,6 +751,7 @@ function registerIpc(): void {
         if (!dirent.isFile()) continue;
         const ext = extname(dirent.name).slice(1).toLowerCase();
         if (!IMAGE_EXTENSIONS.includes(ext)) continue;
+        if (isExportTempName(dirent.name)) continue; // same as listImages
         candidates.push(join(dir, dirent.name));
       }
       // Basename-matching candidates first, then the rest in filename order
@@ -896,6 +919,11 @@ function registerIpc(): void {
     } finally {
       batchWriteGate.end();
     }
+  });
+
+  ipcMain.handle(IPC.exportCheckWritable, async (_ev, dirs: unknown): Promise<{ dir: string; error: string | null }[]> => {
+    if (!Array.isArray(dirs) || !dirs.every((d) => typeof d === 'string')) throw new Error('exportCheckWritable: dirs must be strings');
+    return Promise.all((dirs as string[]).map(async (dir) => ({ dir, error: await checkDirWritable(dir) })));
   });
 
   ipcMain.handle(IPC.exportLutDialog, async (_ev, defaultPath: unknown): Promise<OpenImageDialogResult> => {

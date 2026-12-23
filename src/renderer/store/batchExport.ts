@@ -39,13 +39,16 @@ export interface BatchExportOptions {
  * - `needs-save-confirmation`: unsaved edits, autosave OFF — ask "保存して書き出す / キャンセル"; start again with `saveFirst`.
  * - `cannot-save`: unsaved edits that cannot be saved (e.g. the look file is unreadable) — do not start, show `reason`.
  * - `blocked`: something else prevents a start (fewer than 2 photos, a batch or export already running, …).
+ * - `destination-unwritable`: a folder the run would write into does not take a new file (checked once per
+ *   folder before anything renders) — do not start, show `reason`; `dirs` lists each failing folder and why.
  */
 export type BatchExportPrecondition =
   | { kind: 'ready' }
   | { kind: 'will-autosave' }
   | { kind: 'needs-save-confirmation' }
   | { kind: 'cannot-save'; reason: string }
-  | { kind: 'blocked'; reason: string };
+  | { kind: 'blocked'; reason: string }
+  | { kind: 'destination-unwritable'; reason: string; dirs: { dir: string; error: string }[] };
 
 export interface BatchPreconditionInput {
   photoCount: number;
@@ -100,6 +103,33 @@ export interface BatchExportState {
 /** The photos a batch covers (A1): the open photo first, then the secondary selection, duplicates removed. */
 export function batchExportPhotoPaths(imagePath: string | null, selection: readonly string[]): string[] {
   return Array.from(new Set([...(imagePath ? [imagePath] : []), ...selection]));
+}
+
+/** The folders a run writes into (A5): the chosen folder, or each photo's own folder once. */
+export function batchDestinationDirs(photos: readonly string[], outDir: string | null): string[] {
+  if (outDir !== null) return [outDir];
+  return Array.from(new Set(photos.map((p) => p.slice(0, Math.max(p.lastIndexOf('/'), 1)))));
+}
+
+/**
+ * The start-or-not verdict of the destination check: null when every folder
+ * takes a new file. With no chosen folder (`outDir` null) a photo folder
+ * that does not exist is not a reason to stop the run — that photo is
+ * missing and fails on its own (A8), like any other missing photo.
+ */
+export function resolveDestinationCheck(
+  checks: readonly { dir: string; error: string | null }[],
+  outDir: string | null
+): Extract<BatchExportPrecondition, { kind: 'destination-unwritable' }> | null {
+  const failing = checks.filter(
+    (c): c is { dir: string; error: string } => c.error !== null && !(outDir === null && /ENOENT/.test(c.error))
+  );
+  if (failing.length === 0) return null;
+  const reason =
+    failing.length === 1
+      ? `cannot write to ${failing[0]!.dir}: ${failing[0]!.error}`
+      : `cannot write to ${failing.length} folders: ${failing.map((f) => f.dir).join(', ')}`;
+  return { kind: 'destination-unwritable', reason, dirs: failing };
 }
 
 export function resolveBatchPrecondition(i: BatchPreconditionInput): BatchExportPrecondition {
