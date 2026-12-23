@@ -16,6 +16,10 @@
   ignore the key and keep it when they save.
 - "Snapshots" menu in the toolbar: save the current edit under a name, then
   apply (one undo step), rename or delete it. Delete asks first.
+- Soft proof: the Proof menu in the canvas bar clips the preview to sRGB or
+  Display P3 and paints the pixels outside that color space magenta (the Gamut
+  button turns the paint off). A view only: exports, scopes and look files do
+  not change.
 - Compare view: a Wipe layout next to the two-pane one, with a draggable divider (Before, or the picked output, on the left; the current edit on the right).
 
 ### Changed

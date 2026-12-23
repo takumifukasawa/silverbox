@@ -47,6 +47,7 @@ import {
 } from '../engine/graph/anchorSpace';
 import { useCanvasViewport, type ViewportState } from './useCanvasViewport';
 import { useCompareViewStore } from '../store/compareViewStore';
+import { useProofViewStore } from '../store/proofViewStore';
 import { WipeDivider } from './WipeDivider';
 import { HistogramPanel } from './HistogramPanel';
 import { CropOverlay } from './CropOverlay';
@@ -89,6 +90,7 @@ import { nodeName } from './nodeText';
 import { useText } from '../i18n';
 import { Button, controlOwnsKey, IconButton, modalBlocksShortcut } from './kit';
 import { PixelLoupe, type LoupePoint } from './PixelLoupe';
+import { ProofControls } from './ProofControls';
 import { localToImagePixel } from './loupeGeometry';
 import type { BaseToneId } from '../engine/color/baseTone';
 import type { ExportColorSpace, ExportMetadataPolicy, Settings } from '../../../shared/ipc';
@@ -745,6 +747,7 @@ export function CanvasView() {
   const compareOutputId = useAppStore((s) => s.compareOutputId);
   const compareLayout = useCompareViewStore((s) => s.layout);
   const wipePosition = useCompareViewStore((s) => s.wipePosition);
+  const proof = useProofViewStore((s) => s.proof);
   // Sidecar visual diff's "Compare visually" (git-native completion brief
   // §1): a transient whole-graph override for pane B — see appStore.ts's
   // compareDocOverride doc comment. Takes priority over the ordinary
@@ -1269,6 +1272,7 @@ export function CanvasView() {
       // not reach across the transfer).
       if (outputDims) client.resize(outputDims.width, outputDims.height);
       client.viewMode = grayscaleView ? 'grayscale' : 'color';
+      client.proof = proof;
       // Before/After: show the unedited decode (readbacks follow, so the
       // histogram describes what is on screen — LR behavior); the worker
       // applies this same override after building its own plan. outputId
@@ -1404,6 +1408,7 @@ export function CanvasView() {
     wbModel,
     showBefore,
     grayscaleView,
+    proof,
     cropMode,
     spotMode,
     maskDrawMode,
@@ -2972,6 +2977,7 @@ export function CanvasView() {
           >
             {t.grayscale}
           </Button>
+          <ProofControls />
           <Button onClick={fit} data-testid="view-fit">
             {t.fit}
           </Button>
