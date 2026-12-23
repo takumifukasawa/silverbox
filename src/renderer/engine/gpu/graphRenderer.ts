@@ -1299,6 +1299,10 @@ export interface RendererStats {
   stepTextureCount: number;
   /** Whether the perspective resample pipeline (resampleShader(true)) has been created — false for as long as no plan carried perspective. */
   resamplePerspectivePipelineCreated: boolean;
+  /** Resample (geometry+lens) passes recorded so far, both variants, every consumer (preview, export, cut-point capture, thumbnails). */
+  resamplePassesRecorded: number;
+  /** The most resample passes any single command encoder has recorded — 1 while every chain re-reads the decoded image exactly once (docs/spec/perspective.md item 6). */
+  resamplePassesMaxPerEncoder: number;
 }
 
 export class GraphRenderer {
@@ -1306,6 +1310,9 @@ export class GraphRenderer {
   // --- live-resource counters (diagnostics only, see RendererStats above) ---
   private buffersCreated = 0;
   private buffersDestroyed = 0;
+  private resamplePassesRecorded = 0;
+  private resamplePassesMaxPerEncoder = 0;
+  private resamplePassesByEncoder = new WeakMap<GPUCommandEncoder, number>();
   private texturesCreated = 0;
   private texturesDestroyed = 0;
   private stepTextures: GPUTexture[] = [];
@@ -1487,6 +1494,8 @@ export class GraphRenderer {
       execStepCount: this.steps.length,
       stepTextureCount: this.stepTextures.length,
       resamplePerspectivePipelineCreated: this.resamplePerspectivePipelineCache !== null,
+      resamplePassesRecorded: this.resamplePassesRecorded,
+      resamplePassesMaxPerEncoder: this.resamplePassesMaxPerEncoder,
     };
   }
 
@@ -2744,6 +2753,12 @@ export class GraphRenderer {
     pass.setBindGroup(0, this.device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries }));
     pass.draw(3);
     pass.end();
+    if (pipeline === this.resamplePipelineCache || pipeline === this.resamplePerspectivePipelineCache) {
+      const n = (this.resamplePassesByEncoder.get(encoder) ?? 0) + 1;
+      this.resamplePassesByEncoder.set(encoder, n);
+      this.resamplePassesRecorded++;
+      this.resamplePassesMaxPerEncoder = Math.max(this.resamplePassesMaxPerEncoder, n);
+    }
   }
 
   /**
