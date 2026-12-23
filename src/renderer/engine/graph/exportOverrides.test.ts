@@ -1,5 +1,12 @@
 import { describe, it, expect } from 'vitest';
-import { describeExportOverridesRaw, resolveExportSettings, sanitizeExportOverrides, type GraphNode } from './graphDoc';
+import {
+  describeExportOverridesRaw,
+  hasExportOverride,
+  resolveExportSettings,
+  sanitizeExportOverrides,
+  withoutExportOverride,
+  type GraphNode,
+} from './graphDoc';
 
 // Per-output export overrides and output sharpening
 // (docs/spec/features-next-2.md F3/F4).
@@ -57,5 +64,20 @@ describe('describeExportOverridesRaw sharpen', () => {
   it('shows the sharpen override last', () => {
     expect(describeExportOverridesRaw({ quality: 80, sharpen: 'standard' })).toBe('q80 · sharpen:standard');
     expect(describeExportOverridesRaw({ futureKey: 1 } as never)).toBeNull();
+  });
+});
+
+describe('removing one override', () => {
+  it('drops that key only, keeps the unknown ones, and leaves the node alone', () => {
+    const node = outputNode({ quality: 80, maxDim: null, futureKey: { a: 1 } });
+    expect(withoutExportOverride(node, 'quality')).toEqual({ maxDim: null, futureKey: { a: 1 } });
+    expect(node.export).toEqual({ quality: 80, maxDim: null, futureKey: { a: 1 } });
+    expect(withoutExportOverride(outputNode(), 'quality')).toEqual({});
+  });
+
+  it('a present null (full resolution) counts as an override', () => {
+    expect(hasExportOverride(outputNode({ maxDim: null }), 'maxDim')).toBe(true);
+    expect(hasExportOverride(outputNode({ maxDim: null }), 'quality')).toBe(false);
+    expect(hasExportOverride(undefined, 'quality')).toBe(false);
   });
 });

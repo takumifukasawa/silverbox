@@ -39,6 +39,7 @@ import { IMAGE_KIND, imageBaseName } from '../engine/graph/imageNode';
 import { defaultExternalParams, EXTERNAL_KIND } from '../engine/graph/externalNode';
 import { defaultDenoiseParams, DENOISE_KIND } from '../engine/graph/denoiseNode';
 import { denoiseModelSizeLabel } from '../../../shared/denoiseModel';
+import { EXPORT_SHARPEN_VALUES } from '../../../shared/ipc';
 import { defaultLutParams, LUT_KIND } from '../engine/graph/lutNode';
 import { defaultLocalToneParams, LOCALTONE_KIND, LOCALTONE_SIGMA_R_DEFAULT } from '../engine/graph/localToneNode';
 import { anchorRadiusToOutput, outputRadiusToAnchor } from '../engine/graph/anchorSpace';
@@ -1160,7 +1161,7 @@ function ExportOverridesSection({ node }: { node: GraphNode }) {
   };
 
   /** A choice; pressing the current one is not an edit. */
-  const pick = <K extends 'metadata' | 'colorSpace'>(key: K, value: ExportOverrides[K]) => {
+  const pick = <K extends 'metadata' | 'colorSpace' | 'sharpen'>(key: K, value: ExportOverrides[K]) => {
     if (value !== overrides[key]) commit({ ...overrides, [key]: value }, null);
   };
 
@@ -1236,6 +1237,28 @@ function ExportOverridesSection({ node }: { node: GraphNode }) {
             value={overrides.colorSpace}
             onChange={(id) => pick('colorSpace', id as ExportOverrides['colorSpace'])}
           />
+        )}
+      </OverrideRow>
+      <OverrideRow
+        name="sharpen"
+        label="Sharpen"
+        enabled={'sharpen' in overrides}
+        onToggle={(on) => toggle('sharpen', on, dialogDefaults.sharpen ?? 'none')}
+      >
+        {overrides.sharpen !== undefined && (
+          // a Select: four words side by side do not fit the value column at the default panel width
+          <Select
+            aria-label="Sharpen"
+            data-testid="export-override-sharpen"
+            value={overrides.sharpen}
+            onChange={(ev) => pick('sharpen', ev.target.value as ExportOverrides['sharpen'])}
+          >
+            {EXPORT_SHARPEN_VALUES.map((v) => (
+              <option key={v} value={v}>
+                {v}
+              </option>
+            ))}
+          </Select>
         )}
       </OverrideRow>
     </Section>

@@ -1856,6 +1856,12 @@ interface AppState {
   /** Set after a successful exportSelectedOutputs batch — how many files, and their paths (dialog display / verify). */
   exportBatchInfo: { count: number; paths: string[] } | null;
   /**
+   * What the last exportImage / exportSelectedOutputs left out or could not do (a bypassed denoise
+   * node, metadata it could not embed), one line each, led by the output's name when several
+   * outputs were written. Kept when a later output fails: the files before it are on disk.
+   */
+  exportWarnings: string[];
+  /**
    * Batch export of the filmstrip selection (docs/spec/features-next.md, A):
    * progress while it runs, then the summary until `clearBatchExport()`.
    * null when no batch has run (or its result was dismissed). While
@@ -2555,6 +2561,7 @@ function emptyPhotoFields(): Partial<AppState> {
     sidecarDiffDialog: null,
     sharedLookHotReloadNotice: null,
     exportInfo: null,
+    exportWarnings: [],
     wbModel: DEFAULT_WB_MODEL,
     activeOutputId: null,
     maskOverlay: false,
@@ -4948,6 +4955,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
   exportDialogOpen: false,
   settingsDialogOpen: false,
   exportBatchInfo: null,
+  exportWarnings: [],
   batchExport: null,
   exportLutInfo: null,
   histogram: null,
@@ -9015,7 +9023,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
       if (batchExportBlocks() || get().imagePath !== imagePath) return;
       target = result.path;
     }
-    set({ exportStatus: 'working', exportError: null, exportInfo: null });
+    set({ exportStatus: 'working', exportError: null, exportInfo: null, exportWarnings: [] });
     try {
       // Export honors the currently SELECTED output (named outputs, spec §6)
       // unless the caller overrides it — undefined = the doc's first, same
@@ -9024,6 +9032,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
       set({
         exportStatus: 'idle',
         exportInfo: { width: result.width, height: result.height, bytes: result.bytes },
+        exportWarnings: result.warnings ?? [],
       });
     } catch (err) {
       set({ exportStatus: 'error', exportError: err instanceof Error ? err.message : String(err) });
@@ -9062,7 +9071,8 @@ export const useAppStore = create<AppState>((rawSet, get) => {
       basePath = result.path;
     }
 
-    set({ exportStatus: 'working', exportError: null, exportInfo: null, exportBatchInfo: null });
+    set({ exportStatus: 'working', exportError: null, exportInfo: null, exportBatchInfo: null, exportWarnings: [] });
+    const exportWarnings: string[] = [];
     try {
       const paths: string[] = [];
       const used = new Set<string>();
@@ -9078,16 +9088,19 @@ export const useAppStore = create<AppState>((rawSet, get) => {
         let outPath = targets.length > 1 ? suffixExportPath(basePath, outputName(node)) : basePath;
         for (let n = 2; used.has(outPath); n++) outPath = suffixExportPath(basePath, `${outputName(node)}-${n}`);
         used.add(outPath);
-        last = await exportOnePath(outPath, node.id, opts);
+        const { warnings = [], ...written } = await exportOnePath(outPath, node.id, opts);
+        last = written;
         paths.push(outPath);
+        exportWarnings.push(...(targets.length > 1 ? warnings.map((w) => `${outputName(node)}: ${w}`) : warnings));
       }
       set({
         exportStatus: 'idle',
         exportInfo: last,
         exportBatchInfo: { count: paths.length, paths },
+        exportWarnings,
       });
     } catch (err) {
-      set({ exportStatus: 'error', exportError: err instanceof Error ? err.message : String(err) });
+      set({ exportStatus: 'error', exportError: err instanceof Error ? err.message : String(err), exportWarnings });
     }
   },
 

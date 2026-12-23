@@ -12,6 +12,75 @@
   margin-top: calc(var(--vn-gap-related) - var(--vn-gap-control));
 }
 
+/* ---- ExportDialog: wider than the default frame, so an override note fits beside its field; it
+   wraps below the field in a narrow window ---- */
+
+.export-dialog {
+  width: 520px;
+}
+
+.export-dialog .sb-dialog-field {
+  flex-wrap: wrap;
+}
+
+.export-dialog .sb-dialog-field > :is(.sb-num, .sb-select, .vn-text) {
+  min-width: 100px;
+}
+
+.export-override-note {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--vn-gap-related);
+  white-space: nowrap;
+}
+
+.export-effective {
+  overflow-x: auto;
+}
+
+.export-effective table {
+  width: 100%;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+
+.export-effective caption {
+  padding-bottom: var(--vn-gap-related);
+  text-align: left;
+  color: var(--vn-text-muted);
+}
+
+.export-effective :is(th, td) {
+  padding: 2px var(--vn-gap-control) 2px 0;
+  text-align: left;
+  vertical-align: top;
+  font-weight: 400;
+  color: var(--vn-text-muted);
+}
+
+.export-effective tbody th {
+  max-width: 110px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.export-effective :is(tbody th, td.overridden) {
+  color: var(--vn-text);
+}
+
+.export-warnings {
+  color: var(--vn-warning);
+}
+
+/* a warning can hold a path or an error text without spaces: wrap it, and let it be copied */
+.export-warnings ul {
+  margin: var(--vn-gap-related) 0 0;
+  padding-left: var(--vn-gap-section);
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
 /* ---- FamilyScopeDialog (preset-scoping brief §1) ---- */
 
 .family-scope-target {
