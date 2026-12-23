@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import {
   buildSpotPreviewDoc,
   findActiveSpotsNodeId,
+  notePreviewImagePosted,
   openingPreviewRevocationLog,
   releaseOpeningPreviewUrl,
   useAppStore,
@@ -1156,6 +1157,10 @@ export function CanvasView() {
       if (isImageSwitch) {
         client.setImage(image);
         lastImageRef.current = image;
+        // A one-shot render (batch export, CLI) waits for this before it
+        // hands the worker this photo's LUT/image-node files — see
+        // appStore.ts's previewImageDelivered.
+        notePreviewImagePosted(image);
       }
       // Image node (composite/mask-by-another-file feature): decode any
       // referenced file THIS doc needs, lazily, cached per path — see

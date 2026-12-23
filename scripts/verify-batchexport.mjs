@@ -27,6 +27,18 @@
  * 10. Cancel (A7): the photo in progress is written in full, the rest skipped.
  * 11. Window close during a write (A13): the file being written is finished,
  *     no temp file is left, nothing after it is written.
+ * 12. Files a look refers to (LUT, custom shader, image node) are loaded
+ *     and in the render even when the disk is slow; a missing LUT or image
+ *     file is a warning (review finding 3).
+ * 13. A shared look changing before and during a batch: no follower file
+ *     changes while it runs, every follower exports its look as it was at
+ *     the start, the update runs once afterwards and is undoable (finding 1).
+ * 14. An unreadable look file fails that photo; a missing DCP profile or
+ *     shared look is a warning (finding 2).
+ * 15. A single export with an emptied output name carries the hash
+ *     `--look-hash` prints for its saved look (finding 4).
+ * 16. A read-only destination does not start the run (finding 9); a
+ *     leftover export temp file is not listed as a photo (finding 8).
  * Reproduction info (docs/spec/features-next-2.md H; in 2. and 8.): every
  * file carries the look hash of its OWN photo's look — recomputed here from
  * that photo's saved look file with node:crypto alone (docs/sidecar-spec.md
@@ -34,15 +46,15 @@
  * bypass, and both outputs of a two-output photo (virtual copies) carry
  * that photo's one hash.
  */
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { _electron as electron } from 'playwright';
 import sharp from 'sharp';
-import { ensureTestProjectEnv, seedLibraryDir } from './lib/testProject.mjs';
+import { ensureTestProjectEnv, seedLibraryDir, sharedLookPathFor } from './lib/testProject.mjs';
 
 process.env.SILVERBOX_TEST = '1';
 
@@ -86,6 +98,25 @@ const P3 = photo(dirA, 'P3.JPG');
 const P4 = photo(dirA, 'P4.JPG'); // never part of a batch — the "other photo" opened mid-run
 const P5 = photo(dirA, 'P5.JPG'); // deleted after it is on the playlist — a per-photo failure
 const P6 = photo(dirA, 'P6.JPG'); // gets an unreadable look file
+const P7 = photo(dirA, 'P7.JPG'); // its DCP profile file is missing
+const P8 = photo(dirA, 'P8.JPG'); // single export with an emptied output name (look hash)
+const dirC = join(work, 'c');
+const dirQ = join(work, 'q');
+for (const d of [dirC, dirQ]) mkdirSync(d, { recursive: true });
+const L1 = photo(dirC, 'L1.JPG'); // L1–L3 follow one shared look
+const L2 = photo(dirC, 'L2.JPG');
+const L3 = photo(dirC, 'L3.JPG');
+const Q0 = photo(dirQ, 'Q0.JPG'); // Q0–Q4: looks that refer to files (12.)
+const Q1 = photo(dirQ, 'Q1.JPG');
+const Q2 = photo(dirQ, 'Q2.JPG');
+const Q3 = photo(dirQ, 'Q3.JPG');
+const Q4 = photo(dirQ, 'Q4.JPG');
+const INVERT_CUBE = join(work, 'invert.cube');
+{
+  const rows = [];
+  for (const b of [0, 1]) for (const g of [0, 1]) for (const r of [0, 1]) rows.push(`${1 - r} ${1 - g} ${1 - b}`);
+  writeFileSync(INVERT_CUBE, `LUT_3D_SIZE 2\n${rows.join('\n')}\n`);
+}
 
 const FIXTURE = join(projectRoot, 'scripts', 'fixtures', 'external-transform.mjs');
 const CMD_OK = `${process.execPath} ${FIXTURE} {in} {out} 0.1`;
@@ -117,6 +148,18 @@ const fileLookHash = async (path) => {
   return m ? JSON.parse(m[1].replace(/&quot;/g, '"').replace(/&amp;/g, '&')).lookHash : null;
 };
 const tempFilesIn = (dir) => readdirSync(dir).filter((n) => n.includes('.silverbox-tmp-'));
+/** Decoded pixels of two same-sized files: mean |a - b| and mean |a - (255 - b)| per channel byte. */
+const pixelDistance = async (a, b) => {
+  const [pa, pb] = await Promise.all([sharp(a).raw().toBuffer(), sharp(b).raw().toBuffer()]);
+  if (pa.length !== pb.length) return { same: Infinity, inverse: Infinity };
+  let same = 0;
+  let inverse = 0;
+  for (let i = 0; i < pa.length; i++) {
+    same += Math.abs(pa[i] - pb[i]);
+    inverse += Math.abs(pa[i] - (255 - pb[i]));
+  }
+  return { same: same / pa.length, inverse: inverse / pa.length };
+};
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 async function launch(extraEnv = {}) {
@@ -127,6 +170,9 @@ async function launch(extraEnv = {}) {
   return { app, page };
 }
 
+/** Set in 15., checked against `--look-hash` once the app has closed (15b.). */
+let singleLookPath = null;
+let singleExport = null;
 const { app, page } = await launch();
 try {
   const S = (fn, arg) => page.evaluate(fn, arg);
@@ -460,6 +506,202 @@ try {
   check('exactly one file, complete', written.length === 1 && (await decodes(join(outDir3, written[0]))), written);
   check('the original photo is back after a cancel', (await S(() => window.__storeForVerify.getState().imagePath)) === P1A, null);
   await S(() => window.__storeForVerify.getState().clearBatchExport());
+
+  // ---------------------------------------------------------------------
+  console.log('verify-batchexport (13. a shared look that changes before and during a batch):');
+  // Review finding 1: the open follower is dirty when the shared look file
+  // changes (the change waits behind a "pending" notice); the batch then
+  // opens the other followers (stale materializedFrom) and the file changes
+  // again mid-run. No follower file may change while the batch runs, every
+  // follower exports the look as its file was at the start, and the update
+  // runs once afterwards, undoable.
+  await S(() => window.__debug.updateSettings({ autosaveSidecar: true }));
+  for (const p of [L2, L3, L1]) await openAndWait(p);
+  await S(([id]) => {
+    window.__debug.updateNodeParam(id, 'basic.temp', 5200);
+    window.__debug.updateNodeParam(id, 'basic.ev', 0.6);
+  }, [await devId()]);
+  await waitClean();
+  await S(() => window.__storeForVerify.getState().createSharedLook('Batch Look', ['basic-tone', 'wb']));
+  const slug = await S(() => window.__storeForVerify.getState().sharedLooks.find((l) => l.name === 'Batch Look')?.slug);
+  check('fixture: shared look created', !!slug, slug);
+  await S(([paths, sl]) => window.__storeForVerify.getState().linkPhotosToLook(paths, sl), [[L2, L3], slug]);
+  await waitClean();
+  const lookOf = (p) => S((x) => window.__storeForVerify.getState().lookPathForPhoto(x), p);
+  const followerLooks = [await lookOf(L2), await lookOf(L3)];
+  const linkedNode = (path) => JSON.parse(readFileSync(path, 'utf8')).graph.nodes.find((n) => n.link?.look === slug);
+  check(
+    'fixture: L2 and L3 follow the look at EV 0.6',
+    followerLooks.every((f) => f && linkedNode(f)?.develop?.basic?.ev === 0.6),
+    followerLooks.map((f) => f && linkedNode(f))
+  );
+  const rewriteSharedEv = (ev) => {
+    const path = sharedLookPathFor(slug);
+    const doc = JSON.parse(readFileSync(path, 'utf8'));
+    const dev = doc.look.graph.nodes.find((n) => n.develop);
+    dev.develop.basic = { ...(dev.develop.basic ?? {}), ev };
+    const tmp = `${path}.ext-${process.pid}`;
+    writeFileSync(tmp, JSON.stringify(doc, null, 2) + '\n');
+    renameSync(tmp, path);
+  };
+  await S(() => window.__debug.updateSettings({ autosaveSidecar: false }));
+  const outIdL1 = await S(() => window.__debug.graphState().nodes.find((n) => n.kind === 'output').id);
+  await S((id) => window.__storeForVerify.getState().renameOutput(id, 'edited', null), outIdL1); // dirty, same pixels
+  rewriteSharedEv(1.6);
+  await page
+    .waitForFunction(() => window.__storeForVerify.getState().sharedLookHotReloadNotice?.kind === 'pending', null, { timeout: 15_000 })
+    .catch(() => {});
+  check('fixture: the change waits behind the pending notice (open follower is dirty)', (await S(() => window.__storeForVerify.getState().sharedLookHotReloadNotice?.kind)) === 'pending', null);
+  const followerBytes = followerLooks.map((f) => readFileSync(f, 'utf8'));
+  const undoBefore = await S(() => window.__debug.undoStackState().undo.length);
+  const outDir5 = join(work, 'out5');
+  mkdirSync(outDir5);
+  await S((paths) => window.__debug.setFilmstripSelection(paths), [L2, L3]);
+  await startBatch({ output: { kind: 'first' }, outDir: outDir5, saveFirst: true });
+  // While it runs: the file changes again, and the watcher's handler runs.
+  await page.waitForFunction(
+    (p) => {
+      const s = window.__storeForVerify.getState();
+      return s.batchExport?.running && s.imagePath !== p;
+    },
+    L1,
+    { timeout: 60_000 }
+  ).catch(() => {});
+  rewriteSharedEv(1.9);
+  await S(() => {
+    void window.__storeForVerify.getState().handleSharedLooksChanged();
+  });
+  let changedWhileRunning = false;
+  for (;;) {
+    const now = followerLooks.map((f) => readFileSync(f, 'utf8'));
+    const running = await S(() => window.__storeForVerify.getState().batchExport?.running === true);
+    if (!running) break;
+    if (now.some((t, i) => t !== followerBytes[i])) changedWhileRunning = true;
+    await sleep(25);
+  }
+  const r13 = (await waitBatch()).summary;
+  check('no follower look file changed while the batch ran', !changedWhileRunning, null);
+  check('3 photos ok', r13?.succeeded === 3, r13);
+  {
+    const outs = [L1, L2, L3].map((p) => r13?.results.find((r) => r.input === p)?.outputs[0]);
+    const d12 = outs.every(Boolean) ? await pixelDistance(outs[0], outs[1]) : null;
+    const d13 = outs.every(Boolean) ? await pixelDistance(outs[0], outs[2]) : null;
+    check('every follower exported the look as its file was at the start (same pixels)', !!d12 && d12.same < 1 && d13.same < 1, { d12, d13 });
+  }
+  await page
+    .waitForFunction((n) => window.__debug.undoStackState().undo.length > n, undoBefore, { timeout: 15_000 })
+    .catch(() => {});
+  check('afterwards the follower files carry the latest shared look (EV 1.9)', followerLooks.every((f) => linkedNode(f)?.develop?.basic?.ev === 1.9), followerLooks.map((f) => linkedNode(f)?.develop?.basic));
+  check('the update ran once, as one undo entry', (await S(() => window.__debug.undoStackState().undo.length)) === undoBefore + 1, {
+    undoBefore,
+    after: await S(() => window.__debug.undoStackState().undo.length),
+  });
+  await S(() => window.__storeForVerify.getState().undo());
+  for (let i = 0; i < 100 && !followerLooks.every((f) => linkedNode(f)?.develop?.basic?.ev === 0.6); i++) await sleep(100);
+  check('and undo puts the follower files back (EV 0.6)', followerLooks.every((f) => linkedNode(f)?.develop?.basic?.ev === 0.6), followerLooks.map((f) => linkedNode(f)?.develop?.basic));
+  await S(() => window.__storeForVerify.getState().clearBatchExport());
+
+  // ---------------------------------------------------------------------
+  console.log('verify-batchexport (14. looks and profiles that cannot be loaded):');
+  // Review finding 2. P6's look file is unreadable (9.); P7's DCP file is
+  // missing; L2's shared look is deleted below.
+  await S(() => window.__debug.updateSettings({ autosaveSidecar: true }));
+  await openAndWait(P7);
+  await S(([id, dcp]) => {
+    window.__debug.setDevelopProfileDcpPath(id, dcp);
+    window.__debug.setDevelopProfileSource(id, 'dcp');
+  }, [await devId(), join(work, 'no-such-profile.dcp')]);
+  await waitClean();
+  await openAndWait(P1A);
+  unlinkSync(sharedLookPathFor(slug));
+  await S((paths) => window.__debug.setFilmstripSelection(paths), [P6, P7, L2]);
+  const outDir6 = join(work, 'out6');
+  mkdirSync(outDir6);
+  await startBatch({ output: { kind: 'first' }, outDir: outDir6 });
+  const r14 = (await waitBatch()).summary;
+  const by14 = Object.fromEntries((r14?.results ?? []).map((r) => [r.input, r]));
+  check('an unreadable look file: failed, says so, nothing written', by14[P6]?.status === 'failed' && /look file/i.test(by14[P6]?.error ?? '') && by14[P6]?.outputs.length === 0, by14[P6]);
+  check('a missing DCP profile: written, with a warning', by14[P7]?.status === 'warning' && by14[P7].outputs.length === 1 && /DCP/i.test(by14[P7].warnings.join(' ')), by14[P7]);
+  check('a missing shared look: written, with a warning', by14[L2]?.status === 'warning' && by14[L2].outputs.length === 1 && /shared look|共通ルック/i.test(by14[L2].warnings.join(' ')), by14[L2]);
+  check('the open photo is fine', by14[P1A]?.status === 'ok', by14[P1A]);
+  check('nothing else in the folder', readdirSync(outDir6).length === 3, readdirSync(outDir6));
+  await S(() => window.__storeForVerify.getState().clearBatchExport());
+
+  // ---------------------------------------------------------------------
+  console.log('verify-batchexport (15. single export with an emptied output name — look hash):');
+  // Review finding 4: compared with `--look-hash` of the saved file after the app has closed.
+  await openAndWait(P8);
+  const outId8 = await S(() => window.__debug.graphState().nodes.find((n) => n.kind === 'output').id);
+  await S(([dev, out]) => {
+    window.__debug.updateNodeParam(dev, 'basic.temp', 5200);
+    window.__storeForVerify.getState().renameOutput(out, 'tmp', null);
+    window.__storeForVerify.getState().renameOutput(out, '', null);
+  }, [await devId(), outId8]);
+  await waitClean();
+  singleLookPath = await lookPathOf();
+  singleExport = join(work, 'single-p8.jpg');
+  await S((p) => window.__storeForVerify.getState().exportImage(p), singleExport);
+  check('the single export was written', existsSync(singleExport), singleExport);
+
+  // ---------------------------------------------------------------------
+  console.log('verify-batchexport (16. destination and leftover temp files):');
+  // Review finding 9: a read-only destination stops the run before anything renders.
+  const roDir = join(work, 'readonly');
+  mkdirSync(roDir);
+  chmodSync(roDir, 0o555);
+  await openAndWait(P1A);
+  await S((paths) => window.__debug.setFilmstripSelection(paths), [P2]);
+  const opensBefore = await S(() => {
+    window.__opens16 = 0;
+    let last = window.__storeForVerify.getState().imagePath;
+    window.__unsub16 = window.__storeForVerify.subscribe((s) => {
+      if (s.imagePath !== last) {
+        last = s.imagePath;
+        window.__opens16++;
+      }
+    });
+    return 0;
+  });
+  const r16 = await S((o) => window.__storeForVerify.getState().startBatchExport(o), { output: { kind: 'first' }, outDir: roDir });
+  const opens16 = await S(() => {
+    window.__unsub16();
+    return window.__opens16;
+  });
+  chmodSync(roDir, 0o755);
+  check('a read-only destination does not start, and says which folder', r16.started === false && r16.precondition?.kind === 'destination-unwritable' && r16.precondition.reason.includes(roDir), r16);
+  check('no photo was opened and nothing written', opens16 === opensBefore && readdirSync(roDir).length === 0, { opens16, files: readdirSync(roDir) });
+  // Review finding 8: a temp file a killed export left behind is not listed as a photo.
+  const leftover = join(dirA, '.P1.jpg.silverbox-tmp-4242-0123456789ab.jpg');
+  copyFileSync(JPG_PATH, leftover);
+  const listed = await S((d) => window.silverbox.listImages(d).then((es) => es.map((e) => e.name)), dirA);
+  check('a leftover export temp file is not listed', !listed.includes('.P1.jpg.silverbox-tmp-4242-0123456789ab.jpg') && listed.includes('P1.JPG'), listed);
+  unlinkSync(leftover);
+
+  // ---------------------------------------------------------------------
+  console.log('verify-batchexport (fixtures for 12.: looks that refer to files):');
+  const addNode = async (kind) => {
+    await S((k) => window.__storeForVerify.getState().addOpNode(k), kind);
+    return S((k) => window.__debug.graphState().nodes.filter((n) => n.kind === k).at(-1)?.id, kind);
+  };
+  await openAndWait(Q1);
+  await S(([id, p]) => window.__debug.setLutPath(id, p), [await addNode('lut'), INVERT_CUBE]);
+  await waitClean();
+  await openAndWait(Q2);
+  {
+    const id = await addNode('custom');
+    await S((n) => window.__storeForVerify.getState().applyShaderSource(n, 'return color * 0.05;'), id);
+    await waitClean();
+    const lastValid = await S((n) => window.__debug.graphState().nodes.find((x) => x.id === n)?.shader?.code?.lastValidSrc, id);
+    check('fixture: the dark shader validated', lastValid === 'return color * 0.05;', lastValid);
+  }
+  await openAndWait(Q3);
+  await S(([id, p]) => window.__debug.setLutPath(id, p), [await addNode('lut'), join(work, 'no-such.cube')]);
+  await waitClean();
+  await openAndWait(Q4);
+  await S(([id, p]) => window.__debug.setImagePath(id, p), [await addNode('image'), join(work, 'no-such-source.png')]);
+  await waitClean();
+  await openAndWait(Q0);
+  await openAndWait(P1A);
 } finally {
   await app.close();
 }
@@ -507,6 +749,66 @@ console.log('verify-batchexport (11. window close during a write):');
     await app2.close().catch(() => {});
   }
 }
+
+// -----------------------------------------------------------------------
+console.log('verify-batchexport (12. LUT, custom shader and image node are loaded before the render):');
+{
+  // Review finding 3: .cube and image-node reads held 2.5 s (main's test-mode
+  // SILVERBOX_TEST_SLOW_READ), far longer than a JPEG's decode and render.
+  const { app: app3, page: page3 } = await launch({ SILVERBOX_TEST_SLOW_READ: '.cube:2500,.png:2500' });
+  try {
+    await page3.evaluate((p) => {
+      void window.__openImageByPath(p);
+    }, P1A);
+    await page3.waitForFunction(
+      (p) => window.__storeForVerify?.getState().imagePath === p && window.__debug?.imageState().status === 'ready',
+      P1A,
+      { timeout: 120_000 }
+    );
+    await page3.evaluate((paths) => window.__debug.setFilmstripSelection(paths), [Q0, Q1, Q2, Q3, Q4]);
+    const outDir7 = join(work, 'out7');
+    mkdirSync(outDir7);
+    await page3.evaluate((o) => {
+      window.__batchResult = undefined;
+      void window.__storeForVerify
+        .getState()
+        .startBatchExport(o)
+        .then((r) => {
+          window.__batchResult = r;
+        });
+    }, { output: { kind: 'first' }, outDir: outDir7 });
+    await page3.waitForFunction(() => window.__batchResult !== undefined, null, { timeout: 300_000 });
+    const r12 = (await page3.evaluate(() => window.__batchResult)).summary;
+    const by12 = Object.fromEntries((r12?.results ?? []).map((r) => [r.input, r]));
+    const out = (p) => by12[p]?.outputs[0];
+    check('the plain photo, the LUT photo and the shader photo are ok', [Q0, Q1, Q2].every((p) => by12[p]?.status === 'ok'), [Q0, Q1, Q2].map((p) => by12[p]));
+    const dInv = out(Q0) && out(Q1) ? await pixelDistance(out(Q1), out(Q0)) : null;
+    check('the LUT from a slow disk is in the file (the inverting .cube inverts it)', !!dInv && dInv.inverse < 6 && dInv.same > 30, dInv);
+    const [m0, m2] = out(Q0) && out(Q2) ? await Promise.all([fileMean(out(Q0)), fileMean(out(Q2))]) : [null, null];
+    check('the custom shader is in the file (darker than the plain photo)', m0 !== null && m2 < m0 * 0.5, { m0, m2 });
+    check('a missing .cube: written, with a warning naming the LUT', by12[Q3]?.status === 'warning' && by12[Q3].outputs.length === 1 && /LUT/.test(by12[Q3].warnings.join(' ')), by12[Q3]);
+    check('a missing image-node file: written, with a warning', by12[Q4]?.status === 'warning' && by12[Q4].outputs.length === 1 && /image/i.test(by12[Q4].warnings.join(' ')), by12[Q4]);
+  } finally {
+    await app3.close().catch(() => {});
+  }
+}
+
+// -----------------------------------------------------------------------
+console.log('verify-batchexport (15b. the single export carries what --look-hash prints for its saved look):');
+{
+  const r = spawnSync(join(projectRoot, 'node_modules', '.bin', 'electron'), [projectRoot, '--render', '--look-hash', '--json', singleLookPath], {
+    env: { ...process.env },
+    encoding: 'utf8',
+    timeout: 120_000,
+  });
+  const printed = r.stdout
+    .split('\n')
+    .filter((l) => l.trim().startsWith('{'))
+    .map((l) => JSON.parse(l))[0]?.lookHash;
+  const inFile = await fileLookHash(singleExport);
+  check('--look-hash of the saved look equals the hash in the single export', !!printed && printed === inFile, { printed, inFile, stderr: r.stderr });
+}
+
 
 if (failures > 0) {
   console.log(`\n${failures} check(s) failed`);

@@ -48,6 +48,9 @@
  *     leak; an injected embedding failure still writes the file with its
  *     EXIF and a warning; `--look-hash` refuses photo-dependent looks; a
  *     TIFF reads back at 72 ppi (sips).
+ *  8. Files a look refers to are loaded before the render (a LUT read from a
+ *     slow disk is still in the file); a missing .cube and an unreadable
+ *     sidecar each render with a warning, exit code unchanged.
  *  5. Windowless: a plain invocation completes cleanly — there is no way to
  *     assert invisibility from a script; this documents that main/index.ts's
  *     `headless` flag reuses the exact SILVERBOX_TEST windowless machinery
@@ -637,6 +640,69 @@ try {
     });
     check("a pre-v4 look needing the photo's dimensions is an error, not a hash", /photo's dimensions/.test(refuse[oldLook]?.error ?? ''), refuse[oldLook]);
     check('a look at the as-shot white balance placeholder is an error, not a hash', /as-shot placeholder/.test(refuse[placeholderLook]?.error ?? ''), refuse[placeholderLook]);
+  }
+
+  // =========================================================================
+  console.log('verify-cli (8. referenced files are loaded before the render; unreadable looks warn):');
+  if (!jpgLinked) {
+    console.log('  SKIP  no test JPEG');
+  } else {
+    // A slow disk for .cube files (main's test-mode SILVERBOX_TEST_SLOW_READ):
+    // the render must wait for the LUT instead of rendering without it.
+    const slow = { SILVERBOX_TEST_SLOW_READ: '.cube:2500' };
+    const cliOut = join(workDir, 'refs-out');
+    mkdirSync(cliOut, { recursive: true });
+    const invertCube = join(workDir, 'invert.cube');
+    const rows = [];
+    for (const b of [0, 1]) for (const g of [0, 1]) for (const r of [0, 1]) rows.push(`${1 - r} ${1 - g} ${1 - b}`);
+    writeFileSync(invertCube, `LUT_3D_SIZE 2\n${rows.join('\n')}\n`);
+    /** A JPEG with an adjacent sidecar: the identity develop, then (optionally) a LUT node before the output. */
+    const jpegWithLook = (name, lutPath) => {
+      const dst = link(name, SRC_JPG);
+      const { nodes, edges } = simpleLook({ basic: { temp: 5200, tint: 3 } });
+      if (lutPath !== null) {
+        nodes.splice(2, 0, { id: 'lut', type: 'lut', position: { x: 320, y: 60 }, lut: { path: lutPath, inputSpace: 'srgb', amount: 1 } });
+        edges.splice(1, 1, { id: 'e1', from: 'dev', to: 'lut' }, { id: 'e2', from: 'lut', to: 'out' });
+      }
+      writeFileSync(dst + '.silverbox.json', JSON.stringify(graphWrapper(nodes, edges), null, 2) + '\n');
+      return dst;
+    };
+    const plain = jpegWithLook('refs-plain.JPG', null);
+    const inverted = jpegWithLook('refs-invert.JPG', invertCube);
+    const missingLut = jpegWithLook('refs-missing.JPG', join(workDir, 'no-such.cube'));
+    const unreadable = link('refs-unreadable.JPG', SRC_JPG);
+    writeFileSync(unreadable + '.silverbox.json', '{');
+    const r = runCli(['--json', '--max-dim', '400', '--out', cliOut, plain, inverted, missingLut, unreadable], slow);
+    check('exit 0 (warnings do not change the exit code)', r.status === 0, { status: r.status, stderr: r.stderr });
+    const lines = Object.fromEntries(
+      r.stdout
+        .split('\n')
+        .filter((l) => l.trim().startsWith('{'))
+        .map((l) => JSON.parse(l))
+        .map((l) => [l.input, l])
+    );
+    const pix = async (p) => (p ? sharp(p).raw().toBuffer() : null);
+    const [pPlain, pInv] = await Promise.all([pix(lines[plain]?.output), pix(lines[inverted]?.output)]);
+    let toInverse = Infinity;
+    let toPlain = 0;
+    if (pPlain && pInv && pPlain.length === pInv.length) {
+      let a = 0;
+      let b = 0;
+      for (let i = 0; i < pPlain.length; i++) {
+        a += Math.abs(pInv[i] - (255 - pPlain[i]));
+        b += Math.abs(pInv[i] - pPlain[i]);
+      }
+      toInverse = a / pPlain.length;
+      toPlain = b / pPlain.length;
+    }
+    check('a LUT on a slow disk is in the render (the inverting .cube inverts it)', toInverse < 6 && toPlain > 30, { toInverse, toPlain });
+    check('a missing .cube: rendered, with a warning naming the LUT', !!lines[missingLut]?.output && /LUT/.test((lines[missingLut]?.warnings ?? []).join(' ')), lines[missingLut]);
+    check(
+      'an unreadable sidecar: rendered with the default look, with a warning',
+      !!lines[unreadable]?.output && /look file/i.test((lines[unreadable]?.warnings ?? []).join(' ')),
+      lines[unreadable]
+    );
+    check('the plain look renders without warnings', !!lines[plain]?.output && !lines[plain]?.warnings, lines[plain]);
   }
 
   // =========================================================================
