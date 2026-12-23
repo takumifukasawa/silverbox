@@ -156,6 +156,7 @@
     "react": "^19.2.7",
     "react-dom": "^19.2.7",
     "typescript": "^6.0.3",
+    "vernia-ui": "^0.3.6",
     "vite": "^7.3.6",
     "vitest": "^3.2.7",
     "zustand": "^5.0.14"

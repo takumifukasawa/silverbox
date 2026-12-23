@@ -4,6 +4,12 @@
  * import order is the cascade order: rules that tie on specificity were
  * ordered this way when the single styles.css was split, so keep it.
  */
+@import './fonts.css';
+/* vernia-ui's parts, in a layer: the app's unlayered rules below win over them on purpose (a
+   screen may adjust a part's layout), and every library rule is scoped to its `vn` / `vn-*`
+   classes. The theme root is <html> (kit/theme.ts). */
+@import 'vernia-ui/styles.css' layer(vernia);
+@import './tokens.css';
 @import './base.css';
 @import './toolbar.css';
 @import './filmstrip.css';

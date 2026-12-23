@@ -1,0 +1,53 @@
+/*
+ * silverbox's own colours (docs/design/silverbox.md "silverbox だけの色"): the ones vernia-ui's
+ * theme has no slot for. Everything else reads the theme's --vn-* variables (kit/theme.ts). This
+ * file and kit/theme.ts are the only places that spell a colour (scripts/check-ui-kit.mjs).
+ *
+ * - On the photo (crop, masks, spots, loupe, badges over the image): never the accent, which
+ *   sinks into sunsets and skin; each line has a dark edge so it reads on any photo.
+ * - Colours with a meaning (pick, reject, rating, the inspected node) are the same wherever they
+ *   show up.
+ * - Warnings and unsaved state use --vn-warning, errors --vn-error (not the old amber #f0a832,
+ *   which is too close to the orange accent).
+ */
+:root {
+  /* ---- on the photo ---- */
+  /* lines, handles, outlines */
+  --sb-overlay-line: #fff;
+  /* the dark edge under every line and handle */
+  --sb-overlay-edge: rgba(0, 0, 0, 0.6);
+  --sb-overlay-shadow: rgba(0, 0, 0, 0.5);
+  /* the darkened area outside a crop */
+  --sb-overlay-shade: rgba(0, 0, 0, 0.6);
+  --sb-overlay-grid: rgba(255, 255, 255, 0.5);
+  --sb-overlay-grid-strong: rgba(255, 255, 255, 0.8);
+  --sb-overlay-grid-fine: rgba(255, 255, 255, 0.28);
+  --sb-overlay-hover-ring: rgba(255, 255, 255, 0.35);
+  /* the handle being dragged */
+  --sb-overlay-active: #6a9fe8;
+  --sb-overlay-active-ring: rgba(106, 159, 232, 0.45);
+  /* spot removal: the healed area (destination) and the sample (source) */
+  --sb-spot-dst: #8ab4f8;
+  --sb-spot-dst-fill: rgba(138, 180, 248, 0.18);
+  --sb-spot-src: #f0c674;
+  --sb-spot-src-fill: rgba(240, 198, 116, 0.12);
+  --sb-spot-connector: rgba(240, 198, 116, 0.6);
+  /* the LR-style red mask preview */
+  --sb-mask-fill: rgba(255, 60, 50, 0.28);
+  /* badges and readouts over the photo */
+  --sb-overlay-badge-bg: rgba(20, 20, 20, 0.72);
+  --sb-before: #f0c674;
+  /* the pixel loupe */
+  --sb-loupe-bg: #1b1c1e;
+  --sb-loupe-border: #000;
+  --sb-loupe-text: #e7e6e2;
+  --sb-loupe-text-dim: #9b9da1;
+  /* behind a drop target over the whole window */
+  --sb-scrim: rgba(0, 0, 0, 0.45);
+
+  /* ---- colours with a meaning ---- */
+  --sb-pick: #6bcb77;
+  --sb-reject: #e06c75;
+  --sb-rating: #f0d060;
+  --sb-inspect: #c299f0;
+}

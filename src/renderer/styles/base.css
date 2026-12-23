@@ -12,34 +12,42 @@ body,
   overflow: hidden;
 }
 
+/* <html> is the vernia-ui theme root (kit/theme.ts), and the library's `.vn { font-size }` would
+   make 1rem the 11 px text size; the page keeps the UA root size so rem keeps its meaning. */
+html.vn {
+  font-size: 100%;
+}
+
+/* the theme's face, size and greys (docs/design/silverbox.md); tabular digits keep values from
+   jittering while they change */
 body {
-  background: #1e1e1e;
-  color: #d4d4d4;
-  font:
-    13px -apple-system,
-    BlinkMacSystemFont,
-    'Segoe UI',
-    Helvetica,
-    Arial,
-    sans-serif;
+  background: var(--vn-panel);
+  color: var(--vn-text);
+  font-family: var(--vn-font);
+  font-size: var(--vn-font-size);
+  font-weight: var(--vn-font-weight);
+  font-variant-numeric: tabular-nums;
   user-select: none;
 }
 
-button {
-  background: #3a3a3a;
-  color: #e0e0e0;
-  border: 1px solid #555;
-  border-radius: 4px;
+/* Buttons the screens have not moved to the kit yet. `:where()` keeps vernia-ui's own buttons
+   (class vn-*) out without raising the specificity, so every screen rule that overrides a plain
+   button still wins. */
+button:where(:not([class*='vn-'])) {
+  background: var(--vn-control);
+  color: var(--vn-text);
+  border: 1px solid var(--vn-control);
+  border-radius: var(--vn-radius);
   padding: 5px 14px;
   font: inherit;
   cursor: pointer;
 }
 
-button:hover:not(:disabled) {
-  background: #4a4a4a;
+button:where(:not([class*='vn-'])):hover:not(:disabled) {
+  background: var(--vn-control-hover);
 }
 
-button:disabled {
+button:where(:not([class*='vn-'])):disabled {
   opacity: 0.5;
   cursor: default;
 }
@@ -58,11 +66,11 @@ button:disabled {
    or "reject" always reads as the same color regardless of where it shows
    up — one shared rule, not a copy per surface. */
 .flag-glyph--pick {
-  color: #6bcb77;
+  color: var(--sb-pick);
 }
 
 .flag-glyph--reject {
-  color: #e06c75;
+  color: var(--sb-reject);
 }
 
 .drop-overlay {
@@ -72,26 +80,26 @@ button:disabled {
   display: flex;
   align-items: center;
   justify-content: center;
-  background: rgba(20, 30, 45, 0.45);
+  background: var(--sb-scrim);
   pointer-events: none;
 }
 
 .drop-overlay-inner {
-  border: 2px dashed #6ea8dc;
+  border: 2px dashed var(--vn-accent);
   border-radius: 8px;
-  color: #cfe3f5;
+  color: var(--vn-text);
   font-size: 15px;
   padding: 28px 48px;
 }
 
 .toolbar-error {
-  color: #e06c75;
-  font-size: 12px;
+  color: var(--vn-error);
+  font-size: var(--vn-font-size);
 }
 
 .toolbar-dim {
-  color: #777;
-  font-size: 12px;
+  color: var(--vn-text-inert);
+  font-size: var(--vn-font-size);
 }
 
 .main-row {
@@ -125,7 +133,7 @@ button:disabled {
 }
 .panel-splitter--vertical:hover,
 body.panel-dragging .panel-splitter--vertical:active {
-  background: #4a6fa5;
+  background: var(--vn-accent);
 }
 /* keep the cursor and stop text selection while a panel drag is in flight */
 body.panel-dragging {
