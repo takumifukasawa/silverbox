@@ -321,6 +321,8 @@ try {
     const sips = execFileSync('sips', ['-g', 'all', srgbTiff], { encoding: 'utf8' });
     for (const l of sips.split('\n').slice(1)) if (l.trim()) info(`sips: ${l.trim()}`);
     check('sips: bitsPerSample 16, profile sRGB', /bitsPerSample: 16/.test(sips) && /profile: sRGB/.test(sips), sips);
+    // 72 ppi like the JPEG output, not sharp's default 1 px/mm (25.4 ppi).
+    check('sips: 72 ppi', /dpiWidth: 72\.0+\b/.test(sips) && /dpiHeight: 72\.0+\b/.test(sips), sips);
   } catch (err) {
     info(`sips not run: ${String(err).slice(0, 120)}`);
   }
@@ -393,6 +395,10 @@ try {
     check("'all': tiff:Make, tiff:Model, tiff:Software, exif:ISOSpeedRatings, exif:FNumber in XMP", !!all.xmp && all.xmp.includes(`<tiff:Model>${cap.cameraModel}</tiff:Model>`) && all.xmp.includes('<tiff:Make>') && all.xmp.includes('<tiff:Software>silverbox</tiff:Software>') && all.xmp.includes('<exif:ISOSpeedRatings>') && all.xmp.includes('<exif:FNumber>'), all.xmp);
     check("'minimal': model and exposure only (no Make, Software, dates, focal length)", !!minimal.xmp && minimal.xmp.includes('<tiff:Model>') && !/tiff:Make|tiff:Software|DateTime|FocalLength/.test(minimal.xmp), minimal.xmp);
     check("'none': no XMP", none.xmp === null, none.xmp);
+    // Spec H: the reproduction info rides in the SAME packet as the camera
+    // properties under 'all', and nowhere under 'minimal'/'none'.
+    check("'all': one packet with the camera properties and silverbox:Reproduction", (all.xmp?.match(/<x:xmpmeta/g) ?? []).length === 1 && /<silverbox:Reproduction>\{&quot;appVersion&quot;/.test(all.xmp ?? ''), all.xmp);
+    check("'minimal': no reproduction info", !(minimal.xmp ?? '').includes('silverbox:Reproduction'), minimal.xmp);
     check('no EXIF block under any policy', !all.exif && !minimal.exif && !none.exif, [all.exif, minimal.exif, none.exif]);
   }
 
