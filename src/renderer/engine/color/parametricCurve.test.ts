@@ -84,9 +84,9 @@ describe('parametric curve: shape', () => {
     }
   });
 
-  it('is strictly local: shadows never reaches the highlights, and the reverse', () => {
-    expect(reach(pc({ shadows: 100 }))[1]).toBeLessThan(62.5);
-    expect(reach(pc({ highlights: 100 }))[0]).toBeGreaterThan(37.5);
+  it('is strictly local: a slider ends at the middle of the neighbouring region', () => {
+    expect(reach(pc({ shadows: 100 }))[1]).toBeLessThan(37.5);
+    expect(reach(pc({ highlights: 100 }))[0]).toBeGreaterThan(62.5);
   });
 
   it('moving a split changes the range each neighbouring slider acts on', () => {

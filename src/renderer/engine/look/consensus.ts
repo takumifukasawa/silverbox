@@ -34,6 +34,8 @@ import {
   GRADING_REGIONS,
   HSL_BANDS,
   defaultDevelopParams,
+  PARAMETRIC_REGIONS,
+  PARAMETRIC_SPLITS,
   type CurvePoints,
   type DevelopParams,
   type HslBand,
@@ -101,7 +103,7 @@ function linField(
   return { label, family, kind: 'linear', min, max, get, set, skipZero };
 }
 
-/** Every scalar Develop field the 'develop' preset families cover — toneCurve is handled separately (curve consensus, not a scalar median). Ranges lifted from InspectorPanel.tsx's own slider defs (the single source of truth for "what's the full domain of this control"). */
+/** Every scalar Develop field the 'develop' preset families cover — toneCurve's POINT curves are handled separately (curve consensus, not a scalar median). Ranges lifted from InspectorPanel.tsx's own slider defs (the single source of truth for "what's the full domain of this control"). */
 const FIELD_SPECS: FieldSpec[] = [
   // basic-tone (pickDevelopFamilies: profile + basic MINUS temp/tint)
   linField('profile.amount', 'basic-tone', 0, 100, (p) => p.profile.amount, (p, v) => (p.profile.amount = v)),
@@ -116,6 +118,13 @@ const FIELD_SPECS: FieldSpec[] = [
   // wb (pickDevelopFamilies: temp/tint only)
   linField('basic.temp', 'wb', 2000, 50000, (p) => p.basic.temp, (p, v) => (p.basic.temp = v), true),
   linField('basic.tint', 'wb', -150, 150, (p) => p.basic.tint, (p, v) => (p.basic.tint = v)),
+  // curves: the parametric sliders and splits (the point curves have their own consensus)
+  ...PARAMETRIC_REGIONS.map((k) =>
+    linField(`toneCurve.parametric.${k}`, 'curves', -100, 100, (p) => p.toneCurve.parametric[k], (p, v) => (p.toneCurve.parametric[k] = v))
+  ),
+  ...PARAMETRIC_SPLITS.map((k) =>
+    linField(`toneCurve.parametric.${k}`, 'curves', 0, 100, (p) => p.toneCurve.parametric[k], (p, v) => (p.toneCurve.parametric[k] = v))
+  ),
   // bw
   boolField('bw.enabled', 'bw', (p) => p.bw.enabled, (p, v) => (p.bw.enabled = v)),
   ...HSL_BANDS.map((band, i) =>
@@ -278,6 +287,7 @@ export function computeLookConsensus(
     curveChannelConsensus(`toneCurve.${ch}`, paramsList.map((p) => p.toneCurve[ch]))
   );
   consensusParams.toneCurve = {
+    ...consensusParams.toneCurve,
     rgb: curveChannels[0]!.points,
     r: curveChannels[1]!.points,
     g: curveChannels[2]!.points,
@@ -288,14 +298,19 @@ export function computeLookConsensus(
   const reports: FamilyConsensusReport[] = familyOrder.map((family) => {
     const isFilteredOut = allowed !== null && !allowed.has(family);
     if (family === 'curves') {
-      const agreement = curveChannels.reduce((s, c) => s + c.agreement, 0) / curveChannels.length;
+      const fields = byFamily.get(family) ?? [];
+      const pointAgreement = curveChannels.reduce((s, c) => s + c.agreement, 0) / curveChannels.length;
+      // the worse of the two stages, so agreement on one cannot hide a spread
+      // in the other; the splits only shape active sliders and do not vote
+      const sliders = fields.slice(0, PARAMETRIC_REGIONS.length);
+      const agreement = Math.min(pointAgreement, sliders.reduce((s, f) => s + f.agreement, 0) / sliders.length);
       const included = !isFilteredOut && agreement >= threshold;
       return {
         family,
         agreement,
         included,
         reason: isFilteredOut ? 'excluded-by-filter' : included ? 'ok' : 'below-threshold',
-        fields: [],
+        fields,
         curves: curveChannels,
       };
     }
@@ -325,10 +340,13 @@ export function formatConsensusReport(reports: FamilyConsensusReport[]): string[
     lines.push(`${r.family}: ${status} — agreement ${r.agreement.toFixed(2)}`);
     if (r.curves) {
       for (const c of r.curves) lines.push(`  ${c.label.padEnd(16)} agreement ${c.agreement.toFixed(2)}`);
-    } else {
-      for (const f of r.fields) {
-        lines.push(`  ${f.label.padEnd(28)} median ${fmtNum(f.center)}  values [${f.values.map(fmtNum).join(', ')}]  agreement ${f.agreement.toFixed(2)}`);
-      }
+    }
+    // a parametric value nobody touched is left out, so looks without one read as before
+    const untouched = defaultDevelopParams();
+    for (const f of r.fields) {
+      const spec = FIELD_SPECS.find((s) => s.label === f.label);
+      if (r.curves && spec && f.values.every((v) => v === spec.get(untouched))) continue;
+      lines.push(`  ${f.label.padEnd(28)} median ${fmtNum(f.center)}  values [${f.values.map(fmtNum).join(', ')}]  agreement ${f.agreement.toFixed(2)}`);
     }
   }
   return lines;
