@@ -90,8 +90,14 @@ const SPACES = {
   p3: { toRgb: inverse(rgbToXyz([[0.68, 0.32], [0.265, 0.69], [0.15, 0.06]])), curve: srgbCurve },
   adobergb: { toRgb: inverse(rgbToXyz([[0.64, 0.33], [0.21, 0.71], [0.15, 0.06]])), curve: (v) => v ** (256 / 563) },
 };
+/** The renderer holds linear pixels as half floats (11 significant bits), which can tip a value across a rounding boundary. */
+const halfFloat = (v) => {
+  if (v === 0) return 0;
+  const step = 2 ** (Math.floor(Math.log2(v)) - 10);
+  return Math.round(v / step) * step;
+};
 const expected = (space, rgb) =>
-  apply(SPACES[space].toRgb, apply(REC2020, rgb)).map((v) => SPACES[space].curve(Math.min(1, Math.max(0, v))));
+  apply(SPACES[space].toRgb, apply(REC2020, rgb.map(halfFloat))).map((v) => SPACES[space].curve(Math.min(1, Math.max(0, v))));
 
 // Linear Rec.2020. The last two lie outside sRGB; the pure green lies outside AdobeRGB too.
 const PATCHES = { grey: [0.18, 0.18, 0.18], white: [1, 1, 1], skin: [0.45, 0.3, 0.2], dark: [0.004, 0.006, 0.01], red: [0.627, 0.069, 0.016], cyan: [0.1, 0.6, 0.55], green: [0, 1, 0] };
@@ -163,10 +169,9 @@ try {
           const height = 16;
           const data = new Float32Array(width * height * 4);
           for (let i = 0; i < data.length; i += 4) data.set([...c, 1], i);
-          const image = { data, width, height };
           for (const [ext, outPath] of Object.entries(paths)) {
             const bits = ext === 'tif' ? 16 : 8;
-            const r = await window.__debug.exportPixelsForVerify({ bits, colorSpace: cs, image });
+            const r = await window.__debug.exportPixelsForVerify({ bits, colorSpace: cs, image: { data: data.slice(), width, height } }); // the worker takes the buffer
             await window.silverbox.exportEncode({
               data: r.data.buffer,
               pixelFormat: bits === 16 ? 'rgb16' : 'rgba8',
