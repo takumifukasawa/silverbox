@@ -39,15 +39,22 @@
  */
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { existsSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { existsSync, mkdtempSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { _electron as electron } from 'playwright';
-import { ensureTestProjectEnv, lookPathFor } from './lib/testProject.mjs';
+import { ensureTestProjectEnv, lookPathFor, seedLibraryDir } from './lib/testProject.mjs';
 
 process.env.SILVERBOX_TEST = '1';
 
 const projectRoot = fileURLToPath(new URL('..', import.meta.url));
 const ARW_PATH = process.env.SILVERBOX_TEST_ARW ?? 'test-assets/test.ARW';
 ensureTestProjectEnv();
+// This script writes settings.json (autosave off): never the user's own.
+if (!process.env.SILVERBOX_USER_DATA) {
+  process.env.SILVERBOX_USER_DATA = mkdtempSync(join(tmpdir(), 'silverbox-hotreload-userdata-'));
+  seedLibraryDir(process.env.SILVERBOX_USER_DATA);
+}
 const SIDECAR = lookPathFor(ARW_PATH);
 
 if (process.env.SILVERBOX_SKIP_BUILD !== '1') {
@@ -119,6 +126,10 @@ try {
   }, ARW_PATH);
   await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', { timeout: 120_000 });
   await page.waitForFunction(() => window.__debug.histogramState() !== null, { timeout: 15_000 });
+
+  // The unsaved edits below must stay unsaved until the external write is noticed: with autosave
+  // on, a slow machine saves them after 1 s, over that write, and no conflict is ever reported.
+  await page.evaluate(() => window.__debug.updateSettings({ autosaveSidecar: false }));
 
   const setDev = (value) => page.evaluate((v) => window.__debug.updateNodeParam('dev', 'basic.ev', v), value);
   const devEv = () =>
