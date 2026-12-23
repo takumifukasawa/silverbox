@@ -70,3 +70,5 @@
 - 2026-12-23: F2 完了（`7eb3b2e`）。`verify:batchexport` 57 項目。画面（F4b）が使う store の入口は `batchExportPrecondition` / `startBatchExport` / `cancelBatchExport` / `clearBatchExport`。ダイアログを開いているだけの間の Esc と ←→、実行中に開くネイティブのダイアログの無効化は F4b で扱う。次は F3a。
 - 2026-12-23: 遠近補正の設計を作成（`docs/spec/perspective.md`、`docs/brief-bank/perspective.md`）。Fable のレビュー待ち。タスクは K1〜K7。
 - 2026-12-23: 第 2 段階の spec に Fable のレビューを反映。P3 の二重変換・16-bit TIFF・EXIF の指摘は sharp を直接呼んで再現した。順番は S0（ICC の修正）と G0（Electron での 16-bit の確認）→ F → G → H。`exportOnePath` の配線（`appStore.ts`）は F3a・F3b と同時に進めない。
+- 2026-12-23: G1（合成モードの描画、`a14a081`）と F3a（ノードの複数操作、`16a62be`）を merge。画面用の store の入口は `moveNodes` / `removeNodesAndEdges` / `toggleNodesDisabled` / `addNodeFromPort`、メニューの一覧は `addableKindsForPort`。合成モードの選択欄は `nodeBlendMode` と `BLEND_MODES` を使う。
+- 2026-12-23: 遠近補正の設計に Fable のレビューを反映。K2（計算だけの新規モジュール）を先に始める。次は F3b と K2、F3b の後に K1。
