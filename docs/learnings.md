@@ -24,3 +24,8 @@
 - 症状: 非公開フォルダ名を検査スクリプトに書くと、それ自体が漏洩になる。
 - 原因: 検査対象と検査定義が同じリポジトリにある。
 - 対処 / 再発したら: 汎用パターン（ホームディレクトリ配下の絶対パス等）だけ `scripts/check-no-personal-paths.sh` に置き、固有名は gitignore 済みの `.harness/private-patterns.local`（1 行 1 ERE）へ。別 PC では空なので、その PC で作り直す。
+
+## 2026-12-23 sharp の 16-bit TIFF は呼び方を 1 つ欠くと黙って 8-bit や別の値になる
+- 症状: `src/main/externalTool.ts` に「同梱の sharp 0.35.3 では 16-bit TIFF の往復が壊れる」と記録されていた。G0 で Electron 43 の main で測ると、0〜65535 の全値と 7008×4672 の乱数画像が完全に一致した。
+- 原因: エラーにならずに結果だけが変わる箇所が 4 つある。書くときに `toColourspace('rgb16')` が無いと 8-bit になる。`tiff()` の圧縮を指定しないと JPEG になり、これも 8-bit になる。読むときに `.raw({ depth: 'ushort' })` の前に `toColourspace('rgb16')` が無いと値が変わる。16-bit の画像に `withIccProfile('srgb')` を付けると、sharp は元を P3 とみなして変換する（`withIccProfile('p3')` は画素を変えない）。ICC 付きの 16-bit TIFF を既定のまま読むと、P3 への変換が掛かる。
+- 対処 / 再発したら: 書きは `sharp(Uint16Array, { raw }).toColourspace('rgb16').tiff({ compression: 'deflate', predictor: 'horizontal' })`、読みは `sharp(file, { ignoreIcc: true }).toColourspace('rgb16').raw({ depth: 'ushort' })` を `Uint16Array` で見る。sRGB の ICC は、ICC なしで書いたファイルの IFD0 にタグ 34675 を足して付ける（G0 で画素が変わらないこと、sharp・sips・tiffinfo が読めることを確認した）。8-bit の書き出しの ICC が画素を変える件は `docs/decisions/0007-export-icc-attach-only.md`。

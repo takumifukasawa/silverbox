@@ -8,7 +8,10 @@
  *  3. Metadata policy: 'all' carries EXIF, 'none' carries none; both carry
  *     an ICC profile regardless (color-space correctness, not metadata).
  *  4. Color space: sRGB vs Display P3 exports differ in ICC profile and
- *     pixel bytes, with a sane (not garbage) P3 mean.
+ *     pixel bytes, with a sane (not garbage) P3 mean. The ICC profile is
+ *     attached, never applied (S0, docs/decisions/0007): a P3 PNG's stored
+ *     pixels equal the renderer's P3 encode, which this script recomputes
+ *     independently from the sRGB PNG's in-gamut pixels.
  *  5. Export presets: saving one via the UI persists to settings.json;
  *     re-selecting it restores the toolbar controls.
  *
@@ -40,6 +43,8 @@ const OUT_ALL = join(projectRoot, 'test-artifacts', 'exportsettings-metadata-all
 const OUT_NONE = join(projectRoot, 'test-artifacts', 'exportsettings-metadata-none.jpg');
 const OUT_SRGB = join(projectRoot, 'test-artifacts', 'exportsettings-srgb.jpg');
 const OUT_P3 = join(projectRoot, 'test-artifacts', 'exportsettings-p3.jpg');
+const OUT_SRGB_PNG = join(projectRoot, 'test-artifacts', 'exportsettings-srgb.png');
+const OUT_P3_PNG = join(projectRoot, 'test-artifacts', 'exportsettings-p3.png');
 
 if (process.env.SILVERBOX_SKIP_BUILD !== '1') {
   console.log('building…');
@@ -56,7 +61,71 @@ const check = (name, cond, actual) => {
   }
 };
 
-for (const p of [OUT_ALL, OUT_NONE, OUT_SRGB, OUT_P3]) if (existsSync(p)) unlinkSync(p);
+// --- S0 expectation helpers (independent of the app's color code) ---------
+const SRGB_PRIMARIES = [[0.64, 0.33], [0.3, 0.6], [0.15, 0.06]];
+const P3_PRIMARIES = [[0.68, 0.32], [0.265, 0.69], [0.15, 0.06]];
+const D65 = [0.3127, 0.329];
+const inv3 = (m) => {
+  const [a, b, c] = m[0];
+  const [d, e, f] = m[1];
+  const [g, h, i] = m[2];
+  const A = e * i - f * h;
+  const B = -(d * i - f * g);
+  const C = d * h - e * g;
+  const det = a * A + b * B + c * C;
+  return [
+    [A / det, -(b * i - c * h) / det, (b * f - c * e) / det],
+    [B / det, (a * i - c * g) / det, -(a * f - c * d) / det],
+    [C / det, -(a * h - b * g) / det, (a * e - b * d) / det],
+  ];
+};
+const mul3 = (m, n) => m.map((row) => [0, 1, 2].map((j) => row[0] * n[0][j] + row[1] * n[1][j] + row[2] * n[2][j]));
+/** RGB → XYZ from xy primaries and the white point (white maps to Y = 1). */
+const rgbToXyz = (prim) => {
+  const P = [0, 1, 2].map((r) => prim.map(([x, y]) => [x / y, 1, (1 - x - y) / y][r]));
+  const w = [D65[0] / D65[1], 1, (1 - D65[0] - D65[1]) / D65[1]];
+  const Pi = inv3(P);
+  const S = Pi.map((row) => row[0] * w[0] + row[1] * w[1] + row[2] * w[2]);
+  return P.map((row) => row.map((v, j) => v * S[j]));
+};
+const SRGB_TO_P3 = mul3(inv3(rgbToXyz(P3_PRIMARIES)), rgbToXyz(SRGB_PRIMARIES));
+const eotf = (v) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
+const oetf = (v) => (v <= 0.0031308 ? v * 12.92 : 1.055 * v ** (1 / 2.4) - 0.055);
+const EOTF_LUT = Float64Array.from({ length: 256 }, (_, i) => eotf(i / 255));
+/**
+ * Compare a P3 file's stored pixels with oetf(SRGB_TO_P3 * eotf(sRGB file))
+ * over the pixels whose sRGB value is clipped on no channel (in sRGB gamut).
+ */
+function expectedP3Stats(srgb, p3) {
+  const { width, height, channels } = srgb.info;
+  if (width !== p3.info.width || height !== p3.info.height || channels !== p3.info.channels) {
+    return { error: 'size mismatch', srgb: srgb.info, p3: p3.info };
+  }
+  let compared = 0;
+  let exact = 0;
+  let maxDiff = 0;
+  const M = SRGB_TO_P3;
+  for (let i = 0; i < width * height * channels; i += channels) {
+    const r8 = srgb.data[i];
+    const g8 = srgb.data[i + 1];
+    const b8 = srgb.data[i + 2];
+    if (r8 === 0 || r8 === 255 || g8 === 0 || g8 === 255 || b8 === 0 || b8 === 255) continue;
+    const r = EOTF_LUT[r8];
+    const g = EOTF_LUT[g8];
+    const b = EOTF_LUT[b8];
+    let d = 0;
+    for (let c = 0; c < 3; c++) {
+      const lin = Math.min(1, Math.max(0, M[c][0] * r + M[c][1] * g + M[c][2] * b));
+      d = Math.max(d, Math.abs(Math.round(oetf(lin) * 255) - p3.data[i + c]));
+    }
+    compared++;
+    if (d === 0) exact++;
+    if (d > maxDiff) maxDiff = d;
+  }
+  return { compared, maxDiff, exactFraction: compared ? exact / compared : 0 };
+}
+
+for (const p of [OUT_ALL, OUT_NONE, OUT_SRGB, OUT_P3, OUT_SRGB_PNG, OUT_P3_PNG]) if (existsSync(p)) unlinkSync(p);
 mkdirSync(join(projectRoot, 'test-artifacts'), { recursive: true });
 if (existsSync(SIDECAR)) unlinkSync(SIDECAR);
 
@@ -247,8 +316,10 @@ try {
     p3IccLength: metaP3.icc?.length,
   });
 
+  // ignoreIcc: read the bytes as stored — without it sharp converts a tagged
+  // file to sRGB on read, which would hide what the encoder wrote
   const rawMeanAndSample = async (path) => {
-    const { data, info } = await sharp(path).raw().toBuffer({ resolveWithObject: true });
+    const { data, info } = await sharp(path, { ignoreIcc: true }).raw().toBuffer({ resolveWithObject: true });
     let r = 0;
     let g = 0;
     let b = 0;
@@ -269,6 +340,39 @@ try {
     'P3 mean is a sane (non-garbage) value within 0.1 of the sRGB mean',
     Math.abs(p3Pixels.mean - srgbPixels.mean) < 0.1,
     { srgbMean: srgbPixels.mean, p3Mean: p3Pixels.mean }
+  );
+
+  // ---------------------------------------------------------------------
+  console.log('verify-exportsettings (4b. the ICC profile is attached, not applied — S0):');
+  // The renderer's export exit is clamp(M * linear) then the sRGB OETF, with
+  // M = WORK_TO_SRGB or WORK_TO_P3 (graphRenderer.ts buildEncodeShader). For
+  // a pixel whose sRGB encode is not clipped on any channel, the linear color
+  // is inside the sRGB gamut, so the P3 encode equals
+  // oetf(SRGB_TO_P3 * eotf(srgb)) up to the 8-bit rounding of the sRGB file.
+  // SRGB_TO_P3 is rebuilt here from the published primaries (not the app's
+  // matrices), so this expectation is independent of both the app and sharp.
+  // The sRGB file's own rounding (±0.5/255) leaves about half the pixels
+  // 1/255 off (measured: 49% exact, max 1); the pre-S0 double conversion
+  // moved them by up to tens of /255.
+  // PNG, full resolution: no JPEG loss and no resize in between.
+  const srgbPngState = await exportAndWait(OUT_SRGB_PNG, { metadata: 'none', colorSpace: 'srgb', maxDim: null });
+  const p3PngState = await exportAndWait(OUT_P3_PNG, { metadata: 'none', colorSpace: 'p3', maxDim: null });
+  check('sRGB and P3 PNG exports complete', srgbPngState.status === 'idle' && p3PngState.status === 'idle', {
+    srgbPngState,
+    p3PngState,
+  });
+  const p3PngMeta = await sharp(OUT_P3_PNG).metadata();
+  check('the P3 PNG carries the P3 profile', !!p3PngMeta.icc && metaP3.icc && p3PngMeta.icc.equals(metaP3.icc), {
+    p3PngIccLength: p3PngMeta.icc?.length,
+  });
+  const stored = async (path) => sharp(path, { ignoreIcc: true }).raw().toBuffer({ resolveWithObject: true });
+  const srgbPng = await stored(OUT_SRGB_PNG);
+  const p3Png = await stored(OUT_P3_PNG);
+  const p3Expect = expectedP3Stats(srgbPng, p3Png);
+  check(
+    'P3 PNG stored pixels match the independently computed P3 encode (in-gamut pixels: max |diff| <= 1/255)',
+    p3Expect.compared > 100_000 && p3Expect.maxDiff <= 1,
+    p3Expect
   );
 
   // ---------------------------------------------------------------------
