@@ -50,6 +50,7 @@ import {
   GRADING_REGIONS,
   HSL_BAND_CENTER_DEG,
   HSL_BANDS,
+  PARAMETRIC_SPLIT_RANGE,
   PARAMETRIC_SPLITS,
   parametricSplitRange,
   type DevelopParams,
@@ -203,12 +204,27 @@ const SPLIT_LABELS: Record<ParametricSplit, string> = {
   highlightSplit: 'Highlight Split',
 };
 
-/** Where the regions meet; each split stops short of its neighbours. */
-function splitDefs(parametric: ParametricCurveParams): DevelopRowDef[] {
+/**
+ * Where the regions meet. A row keeps its whole range, so its bar does not move when a neighbour
+ * does; a value past a neighbour is committed as the nearest one allowed.
+ */
+function SplitRows({ nodeId, parametric }: { nodeId: string; parametric: ParametricCurveParams }) {
+  const updateNodeParam = useAppStore((s) => s.updateNodeParam);
   const defaults = defaultParametricCurve();
   return PARAMETRIC_SPLITS.map((split) => {
-    const [min, max] = parametricSplitRange(parametric, split);
-    return develop(`toneCurve.parametric.${split}`, SPLIT_LABELS[split], min, max, 1, defaults[split], `curve-split-row-${split}`);
+    const [min, max] = PARAMETRIC_SPLIT_RANGE[split];
+    return (
+      <ParamRow
+        key={split}
+        def={{ label: SPLIT_LABELS[split], min, max, step: 1, default: defaults[split] }}
+        value={parametric[split]}
+        data-testid={`curve-split-row-${split}`}
+        onChange={(v) => {
+          const [lo, hi] = parametricSplitRange(parametric, split);
+          updateNodeParam(nodeId, `toneCurve.parametric.${split}`, Math.min(hi, Math.max(lo, v)));
+        }}
+      />
+    );
   });
 }
 
@@ -690,7 +706,7 @@ function DevelopInspector({ node }: { node: GraphNode }) {
         <ToneCurveEditor nodeId={node.id} params={params} />
         <div className="detail-group-label">Region</div>
         <DevelopRows nodeId={node.id} params={params} defs={REGION_DEFS} />
-        <DevelopRows nodeId={node.id} params={params} defs={splitDefs(params.toneCurve.parametric)} />
+        <SplitRows nodeId={node.id} parametric={params.toneCurve.parametric} />
       </Section>
       <Section title="HSL" badge={familyBadge('hsl')}>
         <HslSection node={node} params={params} />

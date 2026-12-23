@@ -286,7 +286,7 @@ export function defaultParametricCurve(): ParametricCurveParams {
 }
 
 /** Each split's own range (Lightroom's), and the least distance between two splits. */
-const PARAMETRIC_SPLIT_RANGE: Record<ParametricSplit, readonly [number, number]> = {
+export const PARAMETRIC_SPLIT_RANGE: Record<ParametricSplit, readonly [number, number]> = {
   shadowSplit: [10, 70],
   midtoneSplit: [20, 80],
   highlightSplit: [30, 90],
