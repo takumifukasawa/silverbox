@@ -14,6 +14,11 @@
  *     independently from the sRGB PNG's in-gamut pixels.
  *  5. Export presets: saving one via the UI persists to settings.json;
  *     re-selecting it restores the toolbar controls.
+ *  7c. Output sharpening (docs/spec/features-next-2.md F): 'none' and an
+ *     absent value write the same bytes; 'high' raises the luma gradient
+ *     energy; an output's own `sharpen` override beats the dialog value in
+ *     both directions; settings.export.sharpen and an unknown override key
+ *     survive their round trips.
  *
  * Isolation: points Electron's userData dir at a fresh temp directory via
  * SILVERBOX_USER_DATA (see testUserData handling in src/main/index.ts;
@@ -179,6 +184,7 @@ try {
       onDiskFirstRun?.export?.maxDim === null &&
       onDiskFirstRun?.export?.metadata === 'all' &&
       onDiskFirstRun?.export?.colorSpace === 'srgb' &&
+      onDiskFirstRun?.export?.sharpen === 'none' &&
       Array.isArray(onDiskFirstRun?.exportPresets) &&
       onDiskFirstRun.exportPresets.length === 0,
     onDiskFirstRun
@@ -715,6 +721,94 @@ try {
     reloadedOverrideNode?.quality === 60 && reloadedOverrideNode?.maxDim === 1024,
     reloadedOverrideNode
   );
+
+  // ---------------------------------------------------------------------
+  console.log('verify-exportsettings (7c. output sharpening: none is a no-op, the output override beats the dialog):');
+  {
+    // 'out' (main) carries no override yet. PNG so the pixel comparisons are
+    // exact; 1024 px keeps the encode cheap (the render is full-res anyway).
+    const sharpenOut = (name) => join(projectRoot, 'test-artifacts', `exportsettings-sharpen-${name}.png`);
+    const exportMain = async (name, opts) => {
+      const path = sharpenOut(name);
+      if (existsSync(path)) unlinkSync(path);
+      await page.evaluate(([p, o]) => window.__debug.exportOutputsTo('out', p, o), [
+        path,
+        { quality: 90, maxDim: 1024, metadata: 'none', colorSpace: 'srgb', ...opts },
+      ]);
+      await page.waitForFunction(() => window.__debug.exportState().status !== 'working', { timeout: 300_000 });
+      const state = await page.evaluate(() => window.__debug.exportState());
+      check(`sharpen export '${name}' completes`, state.status === 'idle' && existsSync(path), state);
+      return path;
+    };
+    const lumaEnergy = async (path) => {
+      const { data, info } = await sharp(path, { ignoreIcc: true }).removeAlpha().raw().toBuffer({ resolveWithObject: true });
+      const { width, height } = info;
+      const luma = (i) => 0.2126 * data[i * 3] + 0.7152 * data[i * 3 + 1] + 0.0722 * data[i * 3 + 2];
+      let e = 0;
+      for (let y = 0; y < height - 1; y++) {
+        for (let x = 0; x < width - 1; x++) {
+          const i = y * width + x;
+          const l = luma(i);
+          e += (luma(i + 1) - l) ** 2 + (luma(i + width) - l) ** 2;
+        }
+      }
+      return e;
+    };
+    const sameBytes = (a, b) => Buffer.compare(readFileSync(a), readFileSync(b)) === 0;
+
+    const pAbsent = await exportMain('absent', {});
+    const pNone = await exportMain('none', { sharpen: 'none' });
+    const pHigh = await exportMain('high', { sharpen: 'high' });
+    check("dialog sharpen 'none' writes the same bytes as no sharpen value at all", sameBytes(pAbsent, pNone), {
+      absent: statSync(pAbsent).size,
+      none: statSync(pNone).size,
+    });
+    const eNone = await lumaEnergy(pNone);
+    const eHigh = await lumaEnergy(pHigh);
+    check("dialog sharpen 'high' raises the luma gradient energy (>= 1.05x of 'none')", eHigh >= eNone * 1.05, { eNone, eHigh });
+
+    await page.evaluate(() => window.__debug.setExportOverrides('out', { sharpen: 'none' }));
+    const pOvrNone = await exportMain('override-none', { sharpen: 'high' });
+    check("output override sharpen:'none' beats the dialog's 'high' (same bytes as a plain 'none' export)", sameBytes(pOvrNone, pNone), {
+      overrideNone: statSync(pOvrNone).size,
+      none: statSync(pNone).size,
+    });
+    await page.evaluate(() => window.__debug.setExportOverrides('out', { sharpen: 'high' }));
+    const pOvrHigh = await exportMain('override-high', { sharpen: 'none' });
+    check("output override sharpen:'high' beats the dialog's 'none' (same bytes as a plain 'high' export)", sameBytes(pOvrHigh, pHigh), {
+      overrideHigh: statSync(pOvrHigh).size,
+      high: statSync(pHigh).size,
+    });
+
+    // Spec F4: an override key this build does not know survives save +
+    // reload next to sharpen, and does not disturb the export.
+    await page.evaluate(() => window.__debug.setExportOverrides('out', { sharpen: 'low', futureKey: { v: 1 } }));
+    await page.keyboard.press('Meta+s');
+    await page.waitForTimeout(300);
+    const savedMain = JSON.parse(readFileSync(SIDECAR, 'utf8')).graph.nodes.find((n) => n.id === 'out');
+    check(
+      'sidecar on disk carries sharpen and the unknown override key',
+      savedMain?.export?.sharpen === 'low' && JSON.stringify(savedMain?.export?.futureKey) === JSON.stringify({ v: 1 }),
+      savedMain?.export
+    );
+    await openAndWait(ARW_PATH);
+    const reloadedMain = await page.evaluate(() => window.__debug.graphState().nodes.find((n) => n.id === 'out')?.export);
+    check(
+      'reloading keeps sharpen and the unknown override key on the node',
+      reloadedMain?.sharpen === 'low' && JSON.stringify(reloadedMain?.futureKey) === JSON.stringify({ v: 1 }),
+      reloadedMain
+    );
+    const pLow = await exportMain('override-low', { sharpen: 'none' });
+    check("the reloaded override (sharpen:'low') still applies", !sameBytes(pLow, pNone), statSync(pLow).size);
+    await page.evaluate(() => window.__debug.setExportOverrides('out', {}));
+
+    await page.evaluate(() =>
+      window.__debug.updateSettings({ export: { quality: 90, maxDim: null, metadata: 'all', colorSpace: 'srgb', sharpen: 'standard' } })
+    );
+    const onDiskSharpen = JSON.parse(readFileSync(settingsPath, 'utf8')).export?.sharpen;
+    check("settings.export.sharpen persists to settings.json ('standard')", onDiskSharpen === 'standard', onDiskSharpen);
+    await page.evaluate(() => window.__debug.updateSettings({ export: { sharpen: 'none' } }));
+  }
 
   // ---------------------------------------------------------------------
   console.log('verify-exportsettings (8. All outputs with COLLIDING names still writes distinct files):');

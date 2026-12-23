@@ -352,7 +352,7 @@ function diffOutput(out: string[], id: string, a: GraphNode, b: GraphNode): void
   strPush(out, `${id}: name`, outputName(a), outputName(b));
   const ea = a.export ?? {};
   const eb = b.export ?? {};
-  const keys: (keyof ExportOverrides)[] = ['quality', 'maxDim', 'metadata', 'colorSpace'];
+  const keys: (keyof ExportOverrides)[] = ['quality', 'maxDim', 'metadata', 'colorSpace', 'sharpen'];
   for (const k of keys) {
     const av = ea[k];
     const bv = eb[k];

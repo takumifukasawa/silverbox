@@ -355,6 +355,12 @@ describe('diffLook', () => {
       const b = doc([outputNode('out', { export: { maxDim: null } })]);
       expect(diffLook(a, b)).toContain('out: export.maxDim inherit → full-res');
     });
+
+    it('export sharpen override is reported (spec F)', () => {
+      const a = doc([outputNode('out')]);
+      const b = doc([outputNode('out', { export: { sharpen: 'standard' } })]);
+      expect(diffLook(a, b)).toContain('out: export.sharpen inherit → standard');
+    });
   });
 
   it('legacy op-kind node param change', () => {

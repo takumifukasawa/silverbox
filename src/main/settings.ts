@@ -21,7 +21,9 @@ import {
   type ExportMetadataPolicy,
   type ExportPreset,
   type ExportSettingsShape,
+  type ExportSharpen,
   type Settings,
+  isExportSharpen,
 } from '../../shared/ipc';
 
 function settingsPath(): string {
@@ -39,6 +41,13 @@ async function atomicWriteFile(target: string, content: string): Promise<void> {
   }
 }
 
+/**
+ * Known export fields are validated with a default fallback; any OTHER key
+ * rides through unchanged (spec F4 — a newer build's export field survives
+ * this build's read→save round-trip, the same promise sanitizeSettings makes
+ * for top-level keys). The renderer only ever reads the known fields off
+ * this shape, so an unknown key never reaches the encoder.
+ */
 function sanitizeExportSettings(raw: unknown): ExportSettingsShape {
   const src = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
   const defaults = DEFAULT_SETTINGS.export;
@@ -54,7 +63,10 @@ function sanitizeExportSettings(raw: unknown): ExportSettingsShape {
     src.metadata === 'all' || src.metadata === 'minimal' || src.metadata === 'none' ? src.metadata : defaults.metadata;
   const colorSpace: ExportColorSpace =
     src.colorSpace === 'srgb' || src.colorSpace === 'p3' ? src.colorSpace : defaults.colorSpace;
-  return { quality, maxDim, metadata, colorSpace };
+  // Absent (a settings.json or preset from before output sharpening) or
+  // invalid → 'none', which exports byte-identically to before.
+  const sharpen: ExportSharpen = isExportSharpen(src.sharpen) ? src.sharpen : 'none';
+  return { ...src, quality, maxDim, metadata, colorSpace, sharpen };
 }
 
 function sanitizeExportPresets(raw: unknown): ExportPreset[] {
@@ -62,7 +74,7 @@ function sanitizeExportPresets(raw: unknown): ExportPreset[] {
   const presets: ExportPreset[] = [];
   for (const p of raw) {
     if (!p || typeof p !== 'object' || typeof (p as Record<string, unknown>).name !== 'string') continue;
-    presets.push({ name: (p as Record<string, unknown>).name as string, ...sanitizeExportSettings(p) });
+    presets.push({ ...sanitizeExportSettings(p), name: (p as Record<string, unknown>).name as string });
   }
   return presets;
 }

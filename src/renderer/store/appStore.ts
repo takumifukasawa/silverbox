@@ -3825,6 +3825,9 @@ export const useAppStore = create<AppState>((rawSet, get) => {
       maxDim: effective.maxDim ?? null,
       metadata: effective.metadata ?? 'all',
       colorSpace,
+      // Absent everywhere (no override, no dialog/CLI value) → 'none': main
+      // never calls sharpen and the file is byte-identical to before (spec F1).
+      sharpen: effective.sharpen ?? 'none',
       meta: {
         ...(cap?.cameraMake ? { cameraMake: cap.cameraMake } : {}),
         ...(cap?.cameraModel ? { cameraModel: cap.cameraModel } : {}),
@@ -8975,6 +8978,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
               maxDim: job.maxDim,
               metadata: job.metadata,
               colorSpace: job.colorSpace,
+              sharpen: job.sharpen,
             },
             job.allowExternal
           );

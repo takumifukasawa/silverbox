@@ -3,8 +3,8 @@
  *
  * The renderer runs the graph at full resolution and reads back display-
  * encoded RGBA8 pixels (sRGB or Display P3 primaries, per `req.colorSpace`);
- * this module packages them with sharp: optional long-edge resize, JPEG
- * (quality) or PNG encode, a matching ICC profile, and an EXIF block copied
+ * this module packages them with sharp: optional long-edge resize, optional
+ * output sharpening (exportSharpen.ts), JPEG (quality) or PNG encode, a matching ICC profile, and an EXIF block copied
  * from the decode metadata (filtered by `req.metadata`). sharp is a native
  * addon, hence main-process only.
  *
@@ -19,7 +19,8 @@
  */
 import { rm } from 'node:fs/promises';
 import { type OutputInfo, type Sharp } from 'sharp';
-import { exportSourceImage, iccProfileName } from './exportIcc';
+import { exportSourceImage, exportSourceImageRgb8, iccProfileName } from './exportIcc';
+import { sharpenParams } from './exportSharpen';
 import { claimWithoutOverwrite, tempPathFor } from './noOverwrite';
 import type {
   ExportColorSpace,
@@ -89,14 +90,34 @@ function buildExif(meta: ExportExifMeta, policy: ExportMetadataPolicy): Record<s
   return { IFD0: ifd0, IFD2: ifd2 };
 }
 
-function buildPipeline(req: ExportEncodeRequest, attachExif: boolean): Sharp {
-  const { width, height, quality, maxDim } = req;
+/**
+ * The source pixels, resized and (spec F) sharpened, ready for the encoder.
+ * Without sharpening this is the pre-sharpen pipeline unchanged. With it,
+ * the sharpen always runs on 8-bit pixels (see exportSharpen.ts for why);
+ * sRGB stays one pipeline, while Display P3 is resized and sharpened in
+ * 8-bit, read back, and only then widened to 16-bit for its attach-only ICC.
+ */
+async function preparedSource(req: ExportEncodeRequest): Promise<Sharp> {
+  const { width, height, maxDim } = req;
+  const colorSpace: ExportColorSpace = req.colorSpace ?? 'srgb';
+  const sharpen = sharpenParams(req.sharpen);
+  const resize = (img: Sharp): Sharp =>
+    maxDim && maxDim > 0 && maxDim < Math.max(width, height)
+      ? img.resize({ width: maxDim, height: maxDim, fit: 'inside', withoutEnlargement: true })
+      : img;
+  if (!sharpen) return resize(exportSourceImage(req.data, width, height, colorSpace));
+  // sharp always applies `sharpen` after `resize`, whatever the call order.
+  const sharpened = resize(exportSourceImage(req.data, width, height, 'srgb')).sharpen(sharpen);
+  if (colorSpace === 'srgb') return sharpened;
+  const { data, info } = await sharpened.raw().toBuffer({ resolveWithObject: true });
+  return exportSourceImageRgb8(new Uint8Array(data.buffer, data.byteOffset, data.length), info.width, info.height, colorSpace);
+}
+
+async function buildPipeline(req: ExportEncodeRequest, attachExif: boolean): Promise<Sharp> {
+  const { quality } = req;
   const policy: ExportMetadataPolicy = req.metadata ?? 'all';
   const colorSpace: ExportColorSpace = req.colorSpace ?? 'srgb';
-  let img = exportSourceImage(req.data, width, height, colorSpace);
-  if (maxDim && maxDim > 0 && maxDim < Math.max(width, height)) {
-    img = img.resize({ width: maxDim, height: maxDim, fit: 'inside', withoutEnlargement: true });
-  }
+  let img = await preparedSource(req);
   if (/\.png$/i.test(req.outPath)) {
     img = img.png();
   } else {
@@ -129,6 +150,7 @@ export async function encodeExport(
   if (!/\.(jpg|jpeg|png)$/i.test(req.outPath)) {
     throw new Error('exportEncode: outPath must end with .jpg/.jpeg/.png');
   }
+  sharpenParams(req.sharpen); // reject an unknown strength before anything is written
   // No-overwrite (batch export): encode into a hidden temp file next to the
   // destination, then claim the final name atomically — see noOverwrite.ts.
   // The format is still picked from `req.outPath` (buildPipeline), and the
@@ -155,12 +177,12 @@ export async function encodeExport(
 
 async function encodeTo(req: ExportEncodeRequest, path: string): Promise<OutputInfo> {
   try {
-    return await buildPipeline(req, true).toFile(path);
+    return await (await buildPipeline(req, true)).toFile(path);
   } catch (err) {
     if (!req.meta || req.metadata === 'none') throw err;
     // EXIF strings are parsed by libvips at encode time — metadata problems
     // must never sink the export itself.
     console.warn('exportEncode: EXIF embedding failed, retrying without EXIF:', err);
-    return buildPipeline(req, false).toFile(path);
+    return (await buildPipeline(req, false)).toFile(path);
   }
 }
