@@ -9,9 +9,11 @@ import {
   GEOMETRY_MIN_CROP_SIZE,
   type GeometryCrop,
   type GeometryOrientation,
+  type GeometryParams,
 } from '../engine/graph/graphDoc';
 import { clampMoveToRotatedFrame, constrainRectAlongPath, fitRotatedCrop } from '../engine/graph/cropFit';
 import { flipPerspective, rotatePerspective90 } from '../engine/graph/perspective';
+import { Button, IconButton, ParamRow, Select, type ParamDef } from './kit';
 import type { ViewportState } from './useCanvasViewport';
 
 /** Corners + edges, clockwise from north-west (drag target ids double as CSS class suffixes). */
@@ -31,6 +33,29 @@ const RATIO_OPTIONS: { key: string; label: string; ar: number | null }[] = [
   { key: '4:3', label: '4:3', ar: 4 / 3 },
   { key: '16:9', label: '16:9', ar: 16 / 9 },
 ];
+
+/** The straighten row, in the displayed (Lightroom) sign: + is clockwise. */
+const ANGLE_DEF: ParamDef = { label: 'Angle', min: -45, max: 45, step: 0.1, default: 0, unit: '°' };
+
+/** A quarter turn: counter-clockwise, or its mirror image. */
+function RotateIcon({ clockwise = false }: { clockwise?: boolean }) {
+  return (
+    <svg
+      viewBox="0 0 10 10"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <g transform={clockwise ? 'matrix(-1 0 0 1 10 0)' : undefined}>
+        <path d="M2 3.2A3.8 3.8 0 1 1 1.3 6" />
+        <path d="M1.7 0.9v2.5h2.5" />
+      </g>
+    </svg>
+  );
+}
 
 /**
  * Caps a resize handle's driving axis/axes at the FIXED anchor edge(s)
@@ -222,6 +247,8 @@ export function CropOverlay({ view, canvasWidth, canvasHeight, setViewFree }: Pr
   const dragRef = useRef<{ crop: GeometryCrop; startX: number; startY: number } | null>(null);
   const sessionRef = useRef<number | null>(null);
   const angleSessionRef = useRef<number | null>(null);
+  /** The geometry the current angle-field drag started from, for Escape (endAngleDrag), and whether the drag wrote one. */
+  const angleDragRef = useRef<{ start: GeometryParams; wrote: boolean } | null>(null);
   const cropRectRef = useRef<HTMLDivElement>(null);
 
   // Alt/center-resize UI legibility (round-7 UX pack G §1): the center dot
@@ -398,17 +425,18 @@ export function CropOverlay({ view, canvasWidth, canvasHeight, setViewFree }: Pr
   };
 
   /**
-   * Angle slider: keeps the SAME no-void invariant as the rotate gesture, so a
+   * Angle field: keeps the SAME no-void invariant as the rotate gesture, so a
    * cropped/straightened image can't develop void corners when you drag the
    * slider. Runs the shared anchor+fit (cropFit.ts) seeded from the CURRENT
    * rect+angle and writes crop+angle together — but with NO view compensation
    * (this isn't a screen-anchored gesture, so the viewport is left alone). The
-   * shrink is capped at scale 1, so the slider never GROWS the rect back;
+   * shrink is capped at scale 1, so the field never GROWS the rect back;
    * that's fine — reversibility is only promised for the drag gesture, which
    * reseeds from a fixed drag-start rect.
    */
   const onAngleChange = (value: number) => {
     angleSessionRef.current ??= Date.now();
+    if (angleDragRef.current) angleDragRef.current.wrote = true;
     const { crop: nextCrop } = fitRotatedCrop({
       W: canvasWidth,
       H: canvasHeight,
@@ -419,6 +447,16 @@ export function CropOverlay({ view, canvasWidth, canvasHeight, setViewFree }: Pr
     setGeometry({ crop: nextCrop, angle: value, orientation, perspective }, `geometry:${angleSessionRef.current}`);
   };
 
+  // Escape puts the angle back by itself, but each step of the drag may have
+  // shrunk the crop (onAngleChange above): restore the whole geometry, in the
+  // drag's own undo entry.
+  const endAngleDrag = (end: 'commit' | 'cancel' | 'lost') => {
+    const drag = angleDragRef.current;
+    if (end === 'cancel' && drag?.wrote) setGeometry(drag.start, `geometry:${angleSessionRef.current}`);
+    angleDragRef.current = null;
+    angleSessionRef.current = null;
+  };
+
   /**
    * LR-style rotate (UX pack B §2), the real thing: dragging the zone just
    * OUTSIDE a corner straightens the photo. The crop rect's on-screen box
@@ -427,7 +465,7 @@ export function CropOverlay({ view, canvasWidth, canvasHeight, setViewFree }: Pr
    * contains void; dragging back toward the start angle reverses the zoom.
    *
    * Two coupled writes per pointer-move (batched into one undo entry via the
-   * shared `angleSessionRef` session key — same coalescing the slider uses):
+   * shared `angleSessionRef` session key — same coalescing the angle field uses):
    *  1. geometry: crop+angle from fitRotatedCrop (cropFit.ts) — the rect
    *     re-centers on the same source detail (perceived rect-center pivot,
    *     converting the shader's frame-center pivot) and auto-shrinks by the
@@ -636,7 +674,7 @@ export function CropOverlay({ view, canvasWidth, canvasHeight, setViewFree }: Pr
               {/* Round-10 fix pack item 6a: 26px -> 34px (still hard to see on
                   this user's machine at 26px) plus the item-5 two-tone
                   convention made explicit — #000 stroke pinned to 0.6 opacity
-                  (was 0.55) and the idle GROUP opacity raised in CSS (below)
+                  (was 0.55; now --sb-overlay-edge) and the idle GROUP opacity raised in CSS (below)
                   so the pairing actually reads at rest instead of only on
                   hover. Round-12 fix pack item 4: 34px -> 40px (user:
                   "まだ小さい気がしないでもない") — .crop-rotate-zone in styles.css
@@ -650,10 +688,10 @@ export function CropOverlay({ view, canvasWidth, canvasHeight, setViewFree }: Pr
                 aria-hidden="true"
                 focusable="false"
               >
-                <path d="M11 3a8 8 0 1 1-6.5 3.3" fill="none" stroke="#000" strokeOpacity="0.6" strokeWidth="2.6" strokeLinecap="round" />
-                <path d="M11 3a8 8 0 1 1-6.5 3.3" fill="none" stroke="#fff" strokeWidth="1.3" strokeLinecap="round" />
-                <path d="M2.5 4.5l1.7 2.3 2.3-1" fill="none" stroke="#000" strokeOpacity="0.6" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
-                <path d="M2.5 4.5l1.7 2.3 2.3-1" fill="none" stroke="#fff" strokeWidth="1.1" strokeLinecap="round" strokeLinejoin="round" />
+                <path d="M11 3a8 8 0 1 1-6.5 3.3" fill="none" className="crop-rotate-glyph-under" strokeWidth="2.6" strokeLinecap="round" />
+                <path d="M11 3a8 8 0 1 1-6.5 3.3" fill="none" className="crop-rotate-glyph-line" strokeWidth="1.3" strokeLinecap="round" />
+                <path d="M2.5 4.5l1.7 2.3 2.3-1" fill="none" className="crop-rotate-glyph-under" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
+                <path d="M2.5 4.5l1.7 2.3 2.3-1" fill="none" className="crop-rotate-glyph-line" strokeWidth="1.1" strokeLinecap="round" strokeLinejoin="round" />
               </svg>
             </div>
           ))}
@@ -683,75 +721,76 @@ export function CropOverlay({ view, canvasWidth, canvasHeight, setViewFree }: Pr
           pointer capture on ANY pointerdown, see useCanvasViewport) from
           swallowing clicks/drags meant for these controls */}
       <div className="crop-controls" data-testid="crop-controls" onPointerDown={(ev) => ev.stopPropagation()}>
-        <label>
-          Angle
+        <div className="crop-controls-row">
           {/* UI sign matches Lightroom (2026-07-12 calibration: LR shows +
               for a CLOCKWISE straighten), which is the OPPOSITE of the
               internal "+angle rotates the image CCW on screen" shader
               convention (RESAMPLE_SHADER — deliberately untouched, verify
               pins it). Negate exactly at this boundary: displayed = −doc,
-              slider writes −value. The corner-rotate gesture already
+              the field writes −value. The corner-rotate gesture already
               produces "clockwise drag ⇒ internal angle decreases", so its
-              readout here goes POSITIVE, matching LR muscle memory. */}
-          <input
-            type="range"
-            min={-45}
-            max={45}
-            step={0.1}
-            value={-angle}
-            data-testid="crop-angle-slider"
-            onPointerDown={() => {
-              angleSessionRef.current = Date.now();
-            }}
-            onPointerUp={() => {
-              angleSessionRef.current = null;
-            }}
-            onChange={(ev) => onAngleChange(-Number(ev.target.value))}
-          />
-          <span className="crop-angle-value" data-testid="crop-angle">
-            {(-angle).toFixed(1)}°
+              readout here goes POSITIVE, matching LR muscle memory.
+              `0 - angle`, not `-angle`: the latter is −0 at rest. */}
+          <div data-testid="crop-angle">
+            <ParamRow
+              def={ANGLE_DEF}
+              value={0 - angle}
+              data-testid="crop-angle-slider"
+              onDragStart={() => {
+                angleSessionRef.current = Date.now();
+                angleDragRef.current = { start: geometry, wrote: false };
+              }}
+              onDragEnd={endAngleDrag}
+              onChange={(v) => onAngleChange(0 - v)}
+            />
+          </div>
+          <div className="crop-controls-group">
+            <IconButton data-testid="crop-rotate-left" onClick={() => rotateBy(1)} label="Rotate left 90°">
+              <RotateIcon />
+            </IconButton>
+            <IconButton data-testid="crop-rotate-right" onClick={() => rotateBy(3)} label="Rotate right 90°">
+              <RotateIcon clockwise />
+            </IconButton>
+            <IconButton data-testid="crop-flip" onClick={flipH} label="Flip horizontal">
+              <svg viewBox="0 0 10 10" fill="currentColor" aria-hidden="true">
+                <path d="M4 1.5v7H0.5zM6 1.5v7h3.5z" />
+              </svg>
+            </IconButton>
+          </div>
+          <label className="crop-controls-group">
+            Ratio
+            <Select
+              data-testid="crop-ratio"
+              value={ratioKey}
+              onChange={(ev) => onRatioChange(ev.target.value)}
+              title="Lock the crop to an aspect ratio"
+            >
+              {RATIO_OPTIONS.map((o) => (
+                <option key={o.key} value={o.key}>
+                  {o.label}
+                </option>
+              ))}
+            </Select>
+          </label>
+          <div className="crop-controls-group">
+            <Button
+              data-testid="crop-reset"
+              onClick={() => setGeometry(defaultGeometryParams(), null)}
+              tip="Reset crop, straighten, rotate and flip"
+            >
+              Reset
+            </Button>
+            <Button variant="primary" data-testid="crop-done" onClick={toggleCropMode} tip="Exit crop mode">
+              Done
+            </Button>
+          </div>
+          {/* Always-on discoverability half of the alt/center-resize affordance
+              (UX pack G §1) — cheap, and the only part of the affordance
+              visible before the pointer ever reaches a handle. */}
+          <span className="crop-hint" data-testid="crop-alt-hint">
+            ⌥ = resize from center
           </span>
-        </label>
-        <button data-testid="crop-rotate-left" onClick={() => rotateBy(1)} title="Rotate left 90°">
-          ⟲
-        </button>
-        <button data-testid="crop-rotate-right" onClick={() => rotateBy(3)} title="Rotate right 90°">
-          ⟳
-        </button>
-        <button data-testid="crop-flip" onClick={flipH} title="Flip horizontal">
-          ⇋
-        </button>
-        <label>
-          Ratio
-          <select
-            data-testid="crop-ratio"
-            value={ratioKey}
-            onChange={(ev) => onRatioChange(ev.target.value)}
-            title="Lock the crop to an aspect ratio"
-          >
-            {RATIO_OPTIONS.map((o) => (
-              <option key={o.key} value={o.key}>
-                {o.label}
-              </option>
-            ))}
-          </select>
-        </label>
-        <button
-          data-testid="crop-reset"
-          onClick={() => setGeometry(defaultGeometryParams(), null)}
-          title="Reset crop, straighten, rotate and flip"
-        >
-          Reset
-        </button>
-        <button data-testid="crop-done" onClick={toggleCropMode} title="Exit crop mode">
-          Done
-        </button>
-        {/* Always-on discoverability half of the alt/center-resize affordance
-            (UX pack G §1) — cheap, and the only part of the affordance
-            visible before the pointer ever reaches a handle. */}
-        <span className="crop-hint" data-testid="crop-alt-hint">
-          ⌥ = resize from center
-        </span>
+        </div>
       </div>
     </>
   );

@@ -50,4 +50,16 @@
   --sb-reject: #e06c75;
   --sb-rating: #f0d060;
   --sb-inspect: #c299f0;
+
+  /* ---- on the photo, continued ---- */
+  /* the badge of a compared picture (the two compare panes, the camera's own preview) */
+  --sb-compare: #7ec8e3;
+  --sb-preview-text: #cdeeff;
+  /* a badge or chip that must read over a bright photo at once */
+  --sb-overlay-badge-bg-strong: rgba(12, 12, 12, 0.88);
+  --sb-overlay-badge-border: rgba(255, 255, 255, 0.18);
+  /* --sb-mask-fill's hue, for a gradient that fades it out */
+  --sb-mask: rgb(255, 60, 50);
+  /* the lines between the loupe's magnified pixels */
+  --sb-loupe-grid: rgba(0, 0, 0, 0.25);
 }

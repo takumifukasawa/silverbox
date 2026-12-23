@@ -3,7 +3,17 @@ import { useAppStore } from '../store/appStore';
 import { clampSpot, type Spot } from '../engine/graph/spotsNode';
 import type { GeometryParams, GraphNode } from '../engine/graph/graphDoc';
 import { anchorToOutput, outputRadiusToAnchor, outputToAnchor, spotAnchorToOutput } from '../engine/graph/anchorSpace';
+import { ParamRow, type ParamDef } from './kit';
 import type { ViewportState } from './useCanvasViewport';
+
+/** The radius row, in % of the frame's longer side (the readout's unit); resets to the brush's initial size. */
+const RADIUS_DEF: Omit<ParamDef, 'label'> = {
+  min: 0.2,
+  max: 15,
+  step: 0.1,
+  default: useAppStore.getInitialState().spotBrushRadius * 100,
+  unit: '%',
+};
 
 interface Props {
   /** The active chain's spots node (appStore.ts's findActiveSpotsNodeId) — undefined before the first spot is ever created. */
@@ -16,6 +26,16 @@ interface Props {
   geometry: GeometryParams;
   orientedWidth: number;
   orientedHeight: number;
+}
+
+/**
+ * The radius field keeps focus after a drag and owns Backspace / Delete (its reset), and the
+ * canvas's pointerdown handlers preventDefault, which keeps that focus in place. A press on a spot
+ * or on the photo gives the keys back to the canvas, where Backspace removes the selected spot.
+ */
+export function releaseFieldFocus() {
+  const focused = document.activeElement;
+  if (focused instanceof HTMLElement && focused.closest('.sb-num')) focused.blur();
 }
 
 /**
@@ -75,6 +95,7 @@ export function SpotOverlay({ node, view, canvasWidth, canvasHeight, geometry, o
   const select = (index: number) => {
     if (node) selectNode(node.id);
     setSelectedSpotIndex(index);
+    releaseFieldFocus();
   };
 
   const beginDstDrag = (index: number, spot: Spot) => (ev: React.PointerEvent) => {
@@ -245,27 +266,21 @@ export function SpotOverlay({ node, view, canvasWidth, canvasHeight, geometry, o
         })}
       </div>
       <div className="spot-controls" data-testid="spot-controls" onPointerDown={(ev) => ev.stopPropagation()}>
-        <label>
-          {sliderLabel}
-          <input
-            type="range"
-            min={0.002}
-            max={0.15}
-            step={0.001}
-            value={sliderValue}
+        <div data-testid="spot-radius-value">
+          <ParamRow
+            def={{ ...RADIUS_DEF, label: sliderLabel }}
+            value={sliderValue * 100}
             data-testid="spot-radius-slider"
-            onPointerDown={() => {
+            onDragStart={() => {
               if (isEditingSelection) sliderSessionRef.current = Date.now();
             }}
-            onPointerUp={() => {
+            onDragEnd={() => {
               sliderSessionRef.current = null;
             }}
-            onChange={(ev) => handleSliderChange(Number(ev.target.value))}
+            // v / 100 without its float noise (11.3 / 100)
+            onChange={(v) => handleSliderChange(Number((v / 100).toFixed(12)))}
           />
-          <span className="spot-radius-value" data-testid="spot-radius-value">
-            {(sliderValue * 100).toFixed(1)}%
-          </span>
-        </label>
+        </div>
       </div>
     </>
   );

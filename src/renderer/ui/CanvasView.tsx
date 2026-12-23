@@ -73,14 +73,14 @@ import { handleDenoiseRunRequest } from '../engine/graph/denoiseNodeRunner';
 import { LUT_KIND } from '../engine/graph/lutNode';
 import { defaultLocalToneParams, LOCALTONE_KIND } from '../engine/graph/localToneNode';
 import { lutSourceDecodeCount, lutTableCache, syncLutSources } from '../engine/graph/lutSource';
-import { SpotOverlay } from './SpotOverlay';
+import { releaseFieldFocus, SpotOverlay } from './SpotOverlay';
 import { SpotDrawOverlay } from './SpotDrawOverlay';
 import { SpotBrushCursor } from './SpotBrushCursor';
 import { cpuRgb2hsl } from '../engine/graph/developOps';
 import { isDevelopFamily, isKnownFamilyId, type PresetFamilyId } from '../engine/graph/presetFamilies';
 import { parsePresetFile } from '../engine/graph/presetDoc';
 import { isTextEntry } from './textEntry';
-import { controlOwnsKey } from './kit';
+import { Button, controlOwnsKey, IconButton } from './kit';
 import { PixelLoupe, type LoupePoint } from './PixelLoupe';
 import { localToImagePixel } from './loupeGeometry';
 import type { BaseToneId } from '../engine/color/baseTone';
@@ -826,7 +826,7 @@ export function CanvasView() {
     wbPicking || colorKeyPicking || maskDrawMode !== null || spotMode,
     spotMode, // spot mode repurposes the wheel to adjust brush radius (see the dedicated wheel listener below)
     // Crop mode reserves the floating .crop-controls bar's footprint PLUS
-    // the rotate-zone overhang: the bar band is ~48px (bottom 10 + ~38 bar),
+    // the rotate-zone overhang: the bar band is ~40px (bottom 10 + a 30 px one-row bar),
     // and the corner rotate zones hang ~40px OUTSIDE the crop rect — a
     // bottom-edge crop's S handles AND its SE/SW rotate zones must both
     // clear the bar's higher-z hit area (verify-crop caught each in turn:
@@ -2465,6 +2465,7 @@ export function CanvasView() {
   const handleSpotPointerDown = (ev: React.PointerEvent<HTMLCanvasElement>) => {
     if (!spotMode || !outputDims) return;
     ev.preventDefault();
+    releaseFieldFocus();
     const dst = imagePointFromClient(ev.clientX, ev.clientY);
     if (!dst) return;
     setSpotDraft({ dst, src: dst });
@@ -2891,41 +2892,42 @@ export function CanvasView() {
       {!overlayVisible && inspectedNode && (
         <div className="canvas-inspect-badge" data-testid="inspect-badge">
           <span>Inspecting: {nodeLabel(inspectedNode, fileName)}</span>
-          <button
-            type="button"
-            className="canvas-inspect-exit"
+          <IconButton
+            variant="ghost"
+            label="Stop inspecting (Esc)"
             data-testid="inspect-exit"
             onClick={() => setInspectNode(null)}
-            title="Stop inspecting (Esc)"
           >
-            ×
-          </button>
+            <svg viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" aria-hidden="true">
+              <path d="M2 2l6 6M8 2l-6 6" />
+            </svg>
+          </IconButton>
         </div>
       )}
       {!overlayVisible && (
         <div className="canvas-controls">
-          <button
+          <Button
             onClick={toggleBefore}
             data-testid="view-before"
-            className={showBefore ? 'active' : undefined}
-            title="Show the unedited image (\)"
+            aria-pressed={showBefore}
+            tip="Show the unedited image (\)"
           >
             A/B
-          </button>
-          <button
+          </Button>
+          <Button
             onClick={toggleGrayscaleView}
             data-testid="view-grayscale"
-            className={grayscaleView ? 'active' : undefined}
-            title="Grayscale check view (G)"
+            aria-pressed={grayscaleView}
+            tip="Grayscale check view (G)"
           >
             BW
-          </button>
-          <button onClick={fit} data-testid="view-fit">
+          </Button>
+          <Button onClick={fit} data-testid="view-fit">
             Fit
-          </button>
-          <button onClick={() => oneToOne()} data-testid="view-100">
+          </Button>
+          <Button onClick={() => oneToOne()} data-testid="view-100">
             100%
-          </button>
+          </Button>
           <span className="canvas-zoom-readout" data-testid="zoom-readout">
             {Math.round(view.scale * devicePixelRatio * 100)}%
           </span>
@@ -2960,7 +2962,7 @@ export function CanvasView() {
       {overlayVisible && (
         <div className="canvas-overlay">
           {gpuError !== null ? (
-            <span style={{ color: '#e06c75' }}>Render failed: {gpuError}</span>
+            <span className="canvas-error">Render failed: {gpuError}</span>
           ) : (
             <>
               {imageStatus === 'idle' && <span>Open a RAW or JPEG file to start (⌘O / Open button)</span>}
@@ -2978,7 +2980,7 @@ export function CanvasView() {
                   {fileName && isRawFileName(fileName) ? 'Decoding RAW…' : 'Loading…'}
                 </div>
               )}
-              {imageStatus === 'error' && <span style={{ color: '#e06c75' }}>Decode failed: {imageError}</span>}
+              {imageStatus === 'error' && <span className="canvas-error">Decode failed: {imageError}</span>}
             </>
           )}
         </div>
