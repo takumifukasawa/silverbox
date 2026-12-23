@@ -1,0 +1,13 @@
+/*
+ * The renderer's stylesheet, one file per area so the screens can be
+ * restyled in parallel without touching the same file (decision 0006). The
+ * import order is the cascade order: rules that tie on specificity were
+ * ordered this way when the single styles.css was split, so keep it.
+ */
+@import './base.css';
+@import './toolbar.css';
+@import './filmstrip.css';
+@import './canvas.css';
+@import './inspector.css';
+@import './node-editor.css';
+@import './dialogs.css';

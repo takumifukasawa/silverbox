@@ -1,0 +1,264 @@
+/* Folder filmstrip (ROADMAP "nice to have" — browse a folder, NOT a
+   catalog): bottom of the canvas area, LR convention. Rendered only while a
+   folder context exists (App.tsx) — a single-file open shows none of this.
+   .filmstrip-wrap stacks the tiny rating-filter toolbar above the scrolling
+   strip itself (ratings pack). */
+.filmstrip-wrap {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.filmstrip-toolbar {
+  flex: 0 0 auto;
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+  padding: 2px 6px;
+  background: #1a1a1a;
+  border-top: 1px solid #111;
+}
+
+.filmstrip-rating-filter select,
+.filmstrip-flag-filter select {
+  background: #2a2a2a;
+  color: #d4d4d4;
+  border: 1px solid #444;
+  border-radius: 3px;
+  font-size: 11px;
+  padding: 1px 4px;
+}
+
+.filmstrip {
+  flex: 0 0 84px;
+  display: flex;
+  align-items: stretch;
+  gap: 6px;
+  padding: 6px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  background: #1a1a1a;
+}
+
+/* Wraps a non-missing FilmstripCell's <button> + its "Remove from project"
+   context menu (item C) — the button alone can't host a popup (nesting
+   interactive controls inside a <button> is invalid HTML, same reasoning as
+   MissingFilmstripCell's own doc comment), so this takes over the flex-item
+   slot the button used to occupy directly inside `.filmstrip`, and stretches
+   its one child (the button) to fill it via `display:flex`. */
+.filmstrip-cell-container {
+  position: relative;
+  flex: 0 0 auto;
+  display: flex;
+  width: 96px;
+}
+
+.filmstrip-cell {
+  position: relative;
+  flex: 0 0 auto;
+  width: 96px;
+  padding: 0;
+  border: 2px solid transparent;
+  border-radius: 4px;
+  background: #2a2a2a;
+  overflow: hidden;
+}
+
+.filmstrip-cell:hover {
+  border-color: #666;
+}
+
+/* Specificity note: `.filmstrip-cell:hover` is a class + pseudo-class (0,2,0)
+   — a single-class `--current`/`--secondary-selected` rule (0,1,0) would lose
+   to it while hovered, so both selectors below repeat `.filmstrip-cell` to
+   match specificity (0,2,0) and win by source order instead. */
+.filmstrip-cell.filmstrip-cell--current {
+  border-color: #6a9fe8;
+}
+
+/* Multi-select (docs/brief-bank/multi-select-sync.md): a ⌘/⇧-selected
+   SECONDARY cell. Round-2 UX pack item D ("色がわかりづらかっただけか" — the
+   user initially thought multi-select was broken because the reduced-
+   intensity border alone read as "basically nothing"): a bright, distinct
+   (amber, never confusable with --current's blue) border PLUS a translucent
+   tint overlay across the whole cell — unmistakable at a glance, still
+   clearly a different, lesser state than the primary's full --current ring. */
+.filmstrip-cell.filmstrip-cell--secondary-selected {
+  border-color: #e8b23a;
+}
+
+.filmstrip-cell--secondary-selected::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: rgba(232, 178, 58, 0.28);
+  pointer-events: none;
+}
+
+/* "Remove from project" cell context menu (item C, `.filmstrip-cell-menu`
+   in Filmstrip.tsx): positioned INLINE (`position:fixed`, anchored to the
+   click point, growing upward via `translateY(-100%)`), NOT `.add-node-menu-
+   list`'s default `position:absolute` relative to the cell — the strip
+   itself clips overflow vertically (`.filmstrip`'s `overflow-y: hidden`),
+   which would clip an absolutely-positioned popup regardless of which
+   direction it opened (clipping applies to the ancestor's box on every
+   side); `position:fixed` escapes that ancestor entirely. No dedicated CSS
+   rule needed here — the class is a test/readability marker only, all its
+   styling comes from `.add-node-menu-list` + the inline position. */
+
+.filmstrip-selection-count {
+  font-size: 11px;
+  color: #ccc;
+  align-self: center;
+  margin-right: auto;
+}
+
+/* Missing-photo placeholder (project-storage migration §"Missing photos"):
+   the playlist row's path no longer resolves — shown, never silently
+   dropped. Stage 3 adds the relink affordances (.filmstrip-relink-actions)
+   below the "?" badge, so this is a flex column, not the old absolute-
+   centered single glyph. */
+.filmstrip-cell--missing {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  padding: 3px 2px;
+  opacity: 0.85;
+}
+
+.filmstrip-missing-badge {
+  font-size: 15px;
+  color: #999;
+  pointer-events: none;
+}
+
+.filmstrip-relink-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 100%;
+}
+
+.filmstrip-relink-actions button {
+  font: inherit;
+  font-size: 9px;
+  padding: 1px 3px;
+  background: #333;
+  color: #ddd;
+  border: 1px solid #555;
+  border-radius: 3px;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.filmstrip-relink-actions button:hover {
+  background: #444;
+  border-color: #777;
+}
+
+.filmstrip-thumb {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+  pointer-events: none;
+}
+
+/* Rejected cells dim the THUMBNAIL only (reject-flag pack, docs/brief-bank/
+   reject-flag.md), never the cell's own border — its hover/current rings
+   below stay at full opacity so a rejected cell still reads as a normal
+   clickable cell, just visually de-emphasized. */
+.filmstrip-thumb--rejected {
+  opacity: 0.45;
+}
+
+.filmstrip-edited-dot {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: #f0a832;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.6);
+  pointer-events: none;
+}
+
+/* Tiny star-rating indicator on a filmstrip cell (ratings pack) — bottom-left
+   so it never collides with the "edited" dot's top-right corner. */
+.filmstrip-rating {
+  position: absolute;
+  left: 3px;
+  bottom: 2px;
+  color: #f0d060;
+  font-size: 9px;
+  letter-spacing: -1px;
+  text-shadow: 0 0 2px rgba(0, 0, 0, 0.9);
+  pointer-events: none;
+}
+
+/* Pick/reject glyph (reject-flag pack) — bottom-right, so it never collides
+   with the edited-dot (top-right) or the rating stars (bottom-left). Coloring
+   itself is the shared .flag-glyph--pick/--reject rules above (UX pack item
+   3) — this is layout/position only, specific to the filmstrip cell. */
+.filmstrip-flag {
+  position: absolute;
+  right: 3px;
+  bottom: 2px;
+  font-size: 11px;
+  text-shadow: 0 0 2px rgba(0, 0, 0, 0.9);
+  pointer-events: none;
+}
+
+/* Virtual-copy count badge (docs/brief-bank/virtual-copy.md) — top-left, the
+   one corner the edited-dot (top-right)/rating (bottom-left)/flag
+   (bottom-right) badges above don't already occupy. Unlike those, this one is
+   interactive (hover/click opens the names popover below), so it needs real
+   `pointer-events` and a bit of padding to make it an easy hover/tap target. */
+.filmstrip-output-badge {
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  min-width: 12px;
+  padding: 0 3px;
+  border-radius: 3px;
+  background: rgba(106, 159, 232, 0.85);
+  color: #fff;
+  font-size: 9px;
+  font-weight: 600;
+  line-height: 14px;
+  text-align: center;
+  text-shadow: 0 0 2px rgba(0, 0, 0, 0.6);
+  cursor: pointer;
+}
+
+/* Popover listing each output's name + export-override badge (reuses
+   `.add-node-menu-list`'s box styling, same `position:fixed`-anchored-to-the-
+   pointer pattern as `.filmstrip-cell-menu` — see that rule's own comment for
+   why `position:fixed` is required here, not `.add-node-menu-list`'s default
+   `position:absolute`). Informational only — its rows are plain text, not
+   buttons. */
+.filmstrip-output-popover-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 3px 8px;
+  font-size: 11px;
+  color: #d4d4d4;
+  white-space: nowrap;
+}
+
+.filmstrip-output-popover-name {
+  font-weight: 600;
+}
+
+.filmstrip-output-popover-badge {
+  color: #999;
+  font-size: 10px;
+}

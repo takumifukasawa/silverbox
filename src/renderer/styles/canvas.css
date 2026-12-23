@@ -1,0 +1,1120 @@
+.canvas-view {
+  flex: 1;
+  position: relative;
+  background: #141414;
+  min-width: 0;
+  min-height: 0;
+}
+
+/* Wraps the main pane and the compare pane (compare pack) side by side —
+   occupies the exact same box .canvas-viewport used to alone (absolute
+   inset:0 inside .canvas-view, position:relative), so CropOverlay/
+   HistogramPanel/before-badge/canvas-controls (siblings of THIS, not of the
+   individual panes) keep the same coordinate origin unchanged. With only the
+   main pane present (compare hidden via display:none below) its flex:1 fills
+   the row exactly like the old single-pane layout. */
+.canvas-panes {
+  position: absolute;
+  inset: 0;
+  display: flex;
+}
+
+/* Round-12 fix pack item 4 ("プレビューのデフォルトが手のアイコンなのが諸々の問題の原因
+   かもしれない？"): the resting cursor is `default` in EVERY mode, not just
+   crop mode (round-10 fix pack item 6b only fixed crop mode; this widens the
+   same reasoning to the whole canvas) — a standing "grab" hand read as an
+   affordance for something other than plain panning and visually competed
+   with every tool overlay's own cursor. `grabbing` only appears once a pan
+   drag is actually engaged (`:active`), never as a resting hint. Overlay
+   cursors (spot crosshair/brush circle, mask handles, crop's own `cursor:
+   move`/resize/rotate glyphs) sit on top in the DOM and win regardless,
+   since `:active` here only fires while the POINTER IS DOWN on this element
+   itself, not on a child overlay's own hit-target. This made the round-10
+   crop-mode-specific override (`.canvas-viewport--crop-mode`) dead — this
+   base rule now covers it — so that class/override is removed rather than
+   kept redundant. */
+.canvas-viewport {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  cursor: default;
+}
+
+.canvas-viewport:active {
+  cursor: grabbing;
+}
+
+/* Round-9 fix pack item 2 ("beforeが左、afterが右な気がする" — LR convention:
+   Before on the LEFT, Current on the RIGHT). DOM order is UNCHANGED (main
+   pane still mounts first, compare pane second — see the transferControlTo-
+   OffscreenCanvas-is-not-idempotent constraint on .canvas-compare-pane
+   above), only the VISUAL order flips, via flex `order` applied while
+   compareMode is active. Badges are children of their own pane, so they
+   follow automatically — no separate badge-position rule needed. */
+.canvas-viewport--compare-swap {
+  order: 2;
+}
+
+.canvas-compare-pane--compare-swap {
+  order: 1;
+}
+
+/* Compare pane (compare pack): a second box in .canvas-panes, always mounted
+   once an image exists (see CanvasView.tsx's doc comment) — hidden via
+   display:none (not conditional JSX) so its canvas is transferred to the
+   render worker exactly once per image session. It never binds its own pan
+   gesture (useCanvasViewport only attaches to the MAIN .canvas-viewport), so
+   dragging it is a no-op by design — panning from the left pane moves both.
+   Deliberately its OWN class, not also `.canvas-viewport` — several verify
+   scripts locate `.canvas-viewport` expecting exactly one (Playwright strict
+   mode), and this pane sits alongside it, always in the DOM, not replacing
+   it. */
+.canvas-compare-pane {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  cursor: default;
+  border-left: 1px solid #333;
+}
+
+.canvas-compare-pane--hidden {
+  display: none;
+}
+
+.compare-pane-badge {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  padding: 3px 10px;
+  background: rgba(20, 20, 20, 0.72);
+  border: 1px solid #7ec8e3;
+  border-radius: 4px;
+  color: #7ec8e3;
+  font-size: 12px;
+  pointer-events: none;
+}
+
+/* .compare-canvas-el (compare pack) shares this exact positioning — but is a
+   SEPARATE class name, not also `.canvas-view-canvas`: many verify scripts
+   locate `.canvas-view-canvas` expecting exactly one match (Playwright
+   strict mode), and the compare pane's canvas is always in the DOM once an
+   image exists (see CanvasView.tsx's doc comment), not a replacement for the
+   main one. */
+.canvas-view-canvas,
+.compare-canvas-el {
+  position: absolute;
+  left: 0;
+  top: 0;
+  transform-origin: 0 0;
+}
+
+/* WB / colorKey eyedropper: signal picking mode on the canvas itself — it
+   sits on top of .canvas-viewport's own grab/grabbing pan cursor, so the
+   more specific rule here must win regardless of hover/active state. */
+.canvas-view-canvas--picking {
+  cursor: crosshair;
+}
+
+.canvas-controls {
+  position: absolute;
+  right: 10px;
+  bottom: 10px;
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  background: rgba(30, 30, 30, 0.85);
+  border: 1px solid #444;
+  border-radius: 6px;
+  padding: 4px 8px;
+}
+
+.canvas-controls button {
+  padding: 2px 8px;
+  font-size: 12px;
+}
+
+.canvas-controls button.active {
+  background: #4a6b9a;
+  border-color: #6a9fe8;
+}
+
+.before-badge {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  padding: 3px 10px;
+  background: rgba(20, 20, 20, 0.72);
+  border: 1px solid #f0c674;
+  border-radius: 4px;
+  color: #f0c674;
+  font-size: 12px;
+  pointer-events: none;
+}
+
+/* Inspect mode (per-node-preview pack, tier 2): distinct color from both
+   .before-badge (amber, A/B) and .compare-pane-badge (cyan) — this is a
+   THIRD, mutually-exclusive-with-compare "what is the canvas showing" state.
+   Unlike the pointer-events:none badges above, this one hosts a real ✕
+   button, so it opts back into pointer events. */
+.canvas-inspect-badge {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 3px 8px 3px 10px;
+  background: rgba(20, 20, 20, 0.72);
+  border: 1px solid #c299f0;
+  border-radius: 4px;
+  color: #c299f0;
+  font-size: 12px;
+  pointer-events: auto;
+}
+
+.canvas-inspect-exit {
+  border: none;
+  background: transparent;
+  color: inherit;
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 0 2px;
+}
+
+/* Embedded-preview-first opening: the ARW's own camera JPEG, filling the
+   viewport while the real decode + GPU render runs behind it (see
+   CanvasView's opening-preview-overlay). object-fit: contain, not cover — a
+   camera JPEG's aspect can differ slightly from the decoded output's (see
+   sonyLensProfile.ts's extractSonyEmbeddedPreview doc comment), and cropping
+   either edge would look like a bug rather than "just the camera's own
+   preview". */
+.opening-preview-overlay {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  pointer-events: none;
+}
+
+/* Distinct color from .before-badge (amber) — this is the camera's own JPEG
+   rendering, not a Silverbox before/after state, and the two looks are
+   expected to differ. Round-10 fix pack item 4: bumped from a 1px/72%-alpha
+   pill to a higher-contrast one (thicker border, darker fill, bold text) —
+   the original read as barely-there against a bright embedded preview. */
+.preview-badge {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  padding: 4px 11px;
+  background: rgba(12, 12, 12, 0.88);
+  border: 2px solid #7ec8e3;
+  border-radius: 4px;
+  color: #cdeeff;
+  font-size: 12px;
+  font-weight: 600;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.5);
+  pointer-events: none;
+}
+
+/* Loading chip (round-10 fix pack item 4): a translucent dark pill + spinner
+   inside .canvas-overlay's own centered flex box, so it needs no positioning
+   of its own. Hidden for the first 150ms via animation-delay (no JS timer) —
+   a JPEG open that never spends 150ms in 'loading' finishes and unmounts
+   this element before the animation's delay elapses, so it's never seen. */
+.canvas-loading-chip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 16px;
+  background: rgba(18, 18, 18, 0.85);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: 999px;
+  color: #eee;
+  font-size: 13px;
+  opacity: 0;
+  animation: canvas-loading-chip-in 150ms ease 150ms forwards;
+}
+
+.canvas-loading-spinner {
+  width: 14px;
+  height: 14px;
+  border: 2px solid rgba(255, 255, 255, 0.25);
+  border-top-color: #eee;
+  border-radius: 50%;
+  animation: canvas-loading-spin 0.8s linear infinite;
+}
+
+@keyframes canvas-loading-chip-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes canvas-loading-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.canvas-zoom-readout {
+  color: #999;
+  font-size: 12px;
+  min-width: 42px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---- crop / straighten overlay ---- */
+
+.crop-overlay {
+  position: absolute;
+  left: 0;
+  top: 0;
+  transform-origin: 0 0;
+  z-index: 6;
+}
+
+.crop-mask-part {
+  position: absolute;
+  background: rgba(0, 0, 0, 0.6);
+  pointer-events: none;
+}
+
+.crop-rect {
+  position: absolute;
+  box-sizing: border-box;
+  border: 1px solid #fff;
+  /* Round-10 fix pack item 5 ("写真やマスクの色との被り方次第では全く見えなくなる"):
+     a plain white 1px border vanishes against a bright/white part of the
+     photo — pair it with a dark ring just outside it (box-shadow, not a
+     second border, so the rect's own box-sizing/geometry is untouched), same
+     two-tone idea MaskShapePreview's under-stroke already uses for SVG
+     outlines. */
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.6);
+  cursor: move;
+  touch-action: none;
+}
+
+.crop-thirds {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.crop-thirds-v {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: rgba(255, 255, 255, 0.5);
+}
+
+.crop-thirds-h {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 1px;
+  background: rgba(255, 255, 255, 0.5);
+}
+
+/* Resize/move drags brighten the (always-on) thirds grid for alignment. */
+.crop-thirds--active .crop-thirds-v,
+.crop-thirds--active .crop-thirds-h {
+  background: rgba(255, 255, 255, 0.8);
+}
+
+/* Fine straighten grid shown while a rotate-zone drag is in flight (LR's
+   crop-tool behavior): denser (every 5%) but dimmer than the thirds lines,
+   so the horizon reference doesn't overpower the image. */
+.crop-grid-fine-line {
+  background: rgba(255, 255, 255, 0.28);
+}
+
+.crop-handle {
+  position: absolute;
+  width: 20px;
+  height: 20px;
+  margin: -10px;
+  background: #fff;
+  /* Round-10 fix pack item 5: opaque #333 read fine on a bright image but
+     under-contrasted on a dark one — rgba(0,0,0,0.6) + a drop shadow is the
+     "white primary, dark two-tone outline" DCC-standard pairing, visible
+     against ANY photo content regardless of luminance. Size/hit-area (the
+     20px box + the ::after padding below) is unchanged — see item 6 for the
+     separate rotate-glyph size bump. */
+  border: 1px solid rgba(0, 0, 0, 0.6);
+  border-radius: 2px;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.5);
+  touch-action: none;
+  transition:
+    transform 0.08s ease-out,
+    box-shadow 0.08s ease-out,
+    background 0.08s ease-out,
+    border-color 0.08s ease-out;
+}
+
+/* Enlarge the GRABBABLE area well past the visible 20px dot (round-7 bump:
+   ≥36px hit target, up from 28px — round-5's 28px still read as "too small"
+   in hand-testing) without changing how big the handle looks — an invisible
+   ::after padding hitbox, same trick used below for React Flow's own
+   handles. */
+.crop-handle::after {
+  content: '';
+  position: absolute;
+  inset: -8px;
+}
+
+/* Hover/active affordance (UX pack D): the cursor already says what a drag
+   will do (per-handle nwse/ns/ew/nesw-resize below); brighten + grow slightly
+   on hover so the handle also READS as grabbable before the pointer commits,
+   then hold an accent "engaged" color for the whole drag (native :active —
+   no JS drag-state needed, since the pointer stays down on the same element
+   for the entire gesture in every handler here). */
+.crop-handle:hover {
+  box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.35);
+  transform: scale(1.15);
+}
+
+.crop-handle:active {
+  background: #6a9fe8;
+  border-color: #6a9fe8;
+  box-shadow: 0 0 0 3px rgba(106, 159, 232, 0.45);
+}
+
+.crop-handle-nw {
+  left: 0;
+  top: 0;
+  cursor: nwse-resize;
+}
+
+.crop-handle-n {
+  left: 50%;
+  top: 0;
+  cursor: ns-resize;
+}
+
+.crop-handle-ne {
+  left: 100%;
+  top: 0;
+  cursor: nesw-resize;
+}
+
+.crop-handle-e {
+  left: 100%;
+  top: 50%;
+  cursor: ew-resize;
+}
+
+.crop-handle-se {
+  left: 100%;
+  top: 100%;
+  cursor: nwse-resize;
+}
+
+.crop-handle-s {
+  left: 50%;
+  top: 100%;
+  cursor: ns-resize;
+}
+
+.crop-handle-sw {
+  left: 0;
+  top: 100%;
+  cursor: nesw-resize;
+}
+
+.crop-handle-w {
+  left: 0;
+  top: 50%;
+  cursor: ew-resize;
+}
+
+/* LR-style rotate zones (UX pack B §2): a hit area anchored on the SAME
+   corner point as the resize handle but pushed further out along the
+   diagonal via `transform: translate(...)` (see the per-corner rules below)
+   — comfortably clear of the resize handle's own hit radius (.crop-handle's
+   ::after), so "near but outside the corner" is a real, separate hit zone
+   rather than a distance check inside the drag handler. The custom cursor is
+   a small circular-arrow SVG — CSS has no built-in "rotate" cursor keyword.
+   Round-7: grown from 20x20/24px-offset to 32x32/36px-offset alongside the
+   bigger glyph (below) and the bigger .crop-handle hitbox (now 36px, half
+   18px) — 36 - 16(zone half) - 18(handle half) = 2px clearance, same
+   just-clear-it design as before, recomputed for the new sizes.
+   Round-10 (fix pack item 6a): the glyph itself grew again (34px, see
+   CropOverlay.tsx) — the zone must stay >= the glyph (verify-crop.mjs
+   asserts this) so the visible icon never pokes outside its own hover/hit
+   area. Grown to 36x36/38px-offset: 38 - 18(zone half) - 18(handle half) =
+   2px clearance, same formula as round-7.
+   Round-12 (fix pack item 4, "まだ小さい気がしないでもない"): glyph grew again
+   (40px, see CropOverlay.tsx) — zone grown to 42x42 (same "+2px over the
+   glyph" margin round-10 used) and the offset recomputed with the same
+   formula: 41 = 21(new zone half) + 18(handle half, unchanged) + 2(clearance). */
+.crop-rotate-zone {
+  position: absolute;
+  width: 42px;
+  height: 42px;
+  margin: -21px;
+  touch-action: none;
+  cursor:
+    url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='22' height='22' viewBox='0 0 22 22'><path d='M11 3a8 8 0 1 1-6.5 3.3' fill='none' stroke='black' stroke-width='2.6'/><path d='M11 3a8 8 0 1 1-6.5 3.3' fill='none' stroke='white' stroke-width='1.3'/><path d='M2.5 4.5l1.7 2.3 2.3-1' fill='none' stroke='black' stroke-width='2.2'/><path d='M2.5 4.5l1.7 2.3 2.3-1' fill='none' stroke='white' stroke-width='1.1'/></svg>")
+      11 11,
+    alias;
+}
+
+.crop-rotate-zone-nw {
+  left: 0;
+  top: 0;
+  transform: translate(-41px, -41px);
+}
+
+.crop-rotate-zone-ne {
+  left: 100%;
+  top: 0;
+  transform: translate(41px, -41px);
+}
+
+.crop-rotate-zone-se {
+  left: 100%;
+  top: 100%;
+  transform: translate(41px, 41px);
+}
+
+.crop-rotate-zone-sw {
+  left: 0;
+  top: 100%;
+  transform: translate(-41px, 41px);
+}
+
+/* Round-6: the rotate zones above have no visible affordance at rest — this
+   glyph (rendered as a CHILD of the zone, see CropOverlay.tsx) marks each one
+   permanently while crop mode is active, dim at rest and brightening to full
+   opacity on hover via the plain descendant selector below. pointer-events:
+   none keeps the zone div itself handling the drag. Round-7: the glyph itself
+   doubled (14px -> 26px, see CropOverlay.tsx's <svg> — user hand-test:
+   "回転のアイコンが小さすぎる"); the zone above grew to match so the
+   HOVERABLE area (the zone) covers the whole visible glyph, not just its
+   old, smaller footprint. */
+.crop-rotate-glyph {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  pointer-events: none;
+  /* Round-10 fix pack item 6a: 0.45 -> 0.7 at rest — the paired dark/white
+     strokes (CropOverlay.tsx) are already two-tone, but the old idle GROUP
+     opacity washed them both out before they had a chance to read. A drop
+     shadow on top gives the glyph the same "subtle shadow" treatment as
+     item 5's handles. */
+  opacity: 0.7;
+  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.5));
+  transition: opacity 0.1s ease-out;
+}
+
+.crop-rotate-zone:hover .crop-rotate-glyph {
+  opacity: 1;
+}
+
+/* Alt/center-resize dot (UX pack G §1): pinned at the crop rect's own center
+   via the parent .crop-rect's percentage box (so it moves/scales with the
+   rect automatically, no extra JS math needed) — shown while Alt is held over
+   a handle (hover or drag), see CropOverlay.tsx's altCenterVisible. */
+.crop-center-dot {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 10px;
+  height: 10px;
+  margin: -5px;
+  border-radius: 50%;
+  background: #6a9fe8;
+  border: 1px solid #fff;
+  pointer-events: none;
+}
+
+.crop-hint {
+  font-size: 12px;
+  color: #888;
+  white-space: nowrap;
+}
+
+.crop-controls {
+  position: absolute;
+  left: 50%;
+  bottom: 10px;
+  transform: translateX(-50%);
+  z-index: 7;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  background: rgba(30, 30, 30, 0.85);
+  border: 1px solid #444;
+  border-radius: 6px;
+  padding: 6px 12px;
+}
+
+.crop-controls label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: #aaa;
+}
+
+.crop-controls input[type='range'] {
+  width: 160px;
+  accent-color: #6a9fe8;
+}
+
+.crop-angle-value {
+  font-variant-numeric: tabular-nums;
+  color: #ddd;
+  min-width: 40px;
+  text-align: right;
+}
+
+/* ---- mask editing overlay ---- */
+
+.mask-overlay {
+  position: absolute;
+  left: 0;
+  top: 0;
+  transform-origin: 0 0;
+  z-index: 6;
+  pointer-events: none;
+}
+
+.mask-handle {
+  position: absolute;
+  pointer-events: auto;
+  touch-action: none;
+  transition:
+    transform 0.08s ease-out,
+    box-shadow 0.08s ease-out,
+    background 0.08s ease-out,
+    border-color 0.08s ease-out;
+}
+
+/* Enlarge the GRABBABLE area well past the visible dot (round-7: ≥36px hit
+   target, up from 28px — same bump as .crop-handle), same ::after trick as
+   .crop-handle — none of the three mask-handle variants had this before
+   (UX pack D round-5 finding: the radial mask's control points read as too
+   small AND unclear that they're grabbable). */
+.mask-handle::after {
+  content: '';
+  position: absolute;
+  inset: -8px;
+}
+
+/* Round-10 fix pack item 5 ("写真やマスクの色との被り方次第では全く見えなくなる"): all
+   three mask-handle variants used to color-code their fill (blue center,
+   amber endpoint) — exactly the colors that vanish against a blue sky or
+   warm skin tones, which is what the user hit. Position + cursor already
+   disambiguate center/rim/endpoint (they never overlap on screen), so
+   visibility wins: white fill + a dark ~60%-opacity outline + a drop shadow,
+   same treatment as .crop-handle, on every variant. Size/hit-area
+   (::after above) is unchanged. */
+.mask-handle-center {
+  width: 20px;
+  height: 20px;
+  margin: -10px;
+  border-radius: 50%;
+  background: #fff;
+  border: 1px solid rgba(0, 0, 0, 0.6);
+  cursor: move;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.5);
+}
+
+.mask-handle-rim {
+  width: 20px;
+  height: 20px;
+  margin: -10px;
+  border-radius: 50%;
+  background: #fff;
+  border: 1px solid rgba(0, 0, 0, 0.6);
+  cursor: ew-resize;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.5);
+}
+
+.mask-handle-endpoint {
+  width: 20px;
+  height: 20px;
+  margin: -10px;
+  border-radius: 50%;
+  background: #fff;
+  border: 1px solid rgba(0, 0, 0, 0.6);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.5);
+  cursor: move;
+}
+
+/* Hover/active affordance (UX pack D), same convention as .crop-handle. */
+.mask-handle-center:hover,
+.mask-handle-rim:hover,
+.mask-handle-endpoint:hover {
+  transform: scale(1.15);
+}
+
+.mask-handle-center:active,
+.mask-handle-rim:active,
+.mask-handle-endpoint:active {
+  background: #6a9fe8;
+  border-color: #6a9fe8;
+  box-shadow: 0 0 0 3px rgba(106, 159, 232, 0.45);
+}
+
+/* Live preview while dragging a new local-adjustment shape (draw-to-create
+   masks, UX pack B §1) — same sibling-of-<canvas> transform as .mask-overlay
+   above, but purely visual (nothing committed yet, so pointer-events stay
+   off entirely — the drag itself is driven by window-level listeners). */
+.mask-draw-overlay {
+  position: absolute;
+  left: 0;
+  top: 0;
+  transform-origin: 0 0;
+  z-index: 6;
+  pointer-events: none;
+  overflow: visible;
+}
+
+.mask-draw-overlay-center {
+  fill: #8ab4f8;
+}
+
+/* ---- LR-style mask AREA preview (UX pack C §5), shared by MaskDrawOverlay
+   (live gesture) and MaskOverlay (edit handles). Every stroke pairs a thin
+   dark under-stroke with a light stroke so it reads on both bright and dark
+   image regions. non-scaling-stroke keeps line weights constant under zoom. */
+.mask-overlay-area {
+  position: absolute;
+  left: 0;
+  top: 0;
+  overflow: visible;
+  pointer-events: none;
+}
+
+/* The affected AREA reads as RED (matching the 'O' mask overlay and
+   Lightroom's convention) — a white wash was ambiguous against highlights
+   (user round-4 feedback). Guide lines/outlines stay white+understroke. */
+.mask-area-fill {
+  fill: rgba(255, 60, 50, 0.28);
+  stroke: none;
+}
+
+.mask-area-gradient {
+  pointer-events: none;
+}
+
+.mask-area-outline-under,
+.mask-area-line-under {
+  fill: none;
+  stroke: rgba(0, 0, 0, 0.5);
+  stroke-width: 3;
+  vector-effect: non-scaling-stroke;
+}
+
+.mask-area-outline {
+  fill: none;
+  stroke: rgba(255, 255, 255, 0.9);
+  stroke-width: 1.5;
+  vector-effect: non-scaling-stroke;
+}
+
+.mask-area-feather {
+  fill: none;
+  stroke: rgba(255, 255, 255, 0.7);
+  stroke-width: 1;
+  stroke-dasharray: 4 3;
+  vector-effect: non-scaling-stroke;
+}
+
+.mask-area-line {
+  stroke: rgba(255, 255, 255, 0.85);
+  vector-effect: non-scaling-stroke;
+}
+
+.mask-area-line-100 {
+  stroke-width: 2;
+}
+
+.mask-area-line-50 {
+  stroke-width: 1.5;
+  stroke-dasharray: 6 4;
+}
+
+.mask-area-line-0 {
+  stroke-width: 1;
+  stroke: rgba(255, 255, 255, 0.55);
+}
+
+/* ---- spot-removal editing overlay (task #50) ---- */
+
+.spot-overlay {
+  position: absolute;
+  left: 0;
+  top: 0;
+  transform-origin: 0 0;
+  z-index: 6;
+  pointer-events: none;
+}
+
+.spot-overlay-svg {
+  position: absolute;
+  left: 0;
+  top: 0;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.spot-connector {
+  stroke: rgba(240, 198, 116, 0.6);
+  stroke-width: 1;
+  stroke-dasharray: 3 3;
+  vector-effect: non-scaling-stroke;
+}
+
+.spot-connector.selected {
+  stroke: #f0c674;
+  stroke-width: 1.5;
+}
+
+.spot-handle {
+  position: absolute;
+  pointer-events: auto;
+  touch-action: none;
+  border-radius: 50%;
+  box-sizing: border-box;
+  transition:
+    box-shadow 0.08s ease-out,
+    border-color 0.08s ease-out,
+    border-width 0.08s ease-out;
+}
+
+/* Round-10 fix pack item 5: unlike the plain grab-dots below, dst/src's
+   border color is semantically load-bearing (blue = destination, amber
+   dashed = source — see the doc comment below), so it stays; instead of
+   flattening it to white, a two-tone halo (dark ring right outside the
+   colored stroke, a lighter ring outside THAT) is layered on via box-shadow
+   so the circle still reads against a same-hued sky or skin tone, same idea
+   as MaskShapePreview's dark-under-stroke pairing generalized to a colored
+   primary stroke. */
+.spot-handle-dst {
+  background: rgba(138, 180, 248, 0.18);
+  border: 1.5px solid #8ab4f8;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.6), 0 0 0 3px rgba(255, 255, 255, 0.35);
+  cursor: move;
+}
+
+.spot-handle-src {
+  background: rgba(240, 198, 116, 0.12);
+  border: 1.5px dashed #f0c674;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.6), 0 0 0 3px rgba(255, 255, 255, 0.35);
+  cursor: move;
+}
+
+/* dst/src are sized to the SPOT'S OWN radius (the visible circle IS the
+   healed area, not a decorative dot) — resizing them on hover like the fixed
+   handles would misrepresent that area, so unlike .crop-handle/.mask-handle
+   the hover/active affordance here is border-only, no transform: scale. A
+   tiny spot's circle can still be well under the minimum hit target, so a
+   FIXED-size ::after (not a percentage inset, which would scale with the
+   variable diameter) guarantees a minimum grabbable area regardless of the
+   spot's radius; a large spot's own box already exceeds it and still
+   receives events across its full visible circle. Round-7: floor raised to
+   36px (from 28px), matching the other handles' bump. */
+.spot-handle-dst::after,
+.spot-handle-src::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 36px;
+  height: 36px;
+  margin: -18px 0 0 -18px;
+}
+
+.spot-handle-dst:hover,
+.spot-handle-src:hover {
+  border-width: 2.5px;
+  box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.2);
+}
+
+.spot-handle-dst.selected,
+.spot-handle-src.selected {
+  border-color: #fff;
+  border-width: 2px;
+}
+
+.spot-handle-dst:active,
+.spot-handle-src:active {
+  border-color: #6a9fe8;
+  box-shadow: 0 0 0 3px rgba(106, 159, 232, 0.45);
+}
+
+.spot-handle-rim {
+  width: 20px;
+  height: 20px;
+  margin: -10px;
+  background: #fff;
+  /* Round-10 fix pack item 5: same white-fill + dark-outline + drop-shadow
+     treatment as .crop-handle/.mask-handle — this is a plain grab-dot, not a
+     semantically-colored circle like .spot-handle-dst/src above. */
+  border: 1px solid rgba(0, 0, 0, 0.6);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.5);
+  cursor: ew-resize;
+  transition: transform 0.08s ease-out, box-shadow 0.08s ease-out, background 0.08s ease-out, border-color 0.08s ease-out;
+}
+
+/* Enlarge the rim handle's GRABBABLE area well past its visible 20px dot
+   (round-7: ≥36px hit target, up from 28px), same trick as
+   .crop-handle/.mask-handle. */
+.spot-handle-rim::after {
+  content: '';
+  position: absolute;
+  inset: -8px;
+}
+
+.spot-handle-rim:hover {
+  transform: scale(1.15);
+  box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.35);
+}
+
+.spot-handle-rim:active {
+  background: #6a9fe8;
+  border-color: #6a9fe8;
+  box-shadow: 0 0 0 3px rgba(106, 159, 232, 0.45);
+}
+
+.spot-controls {
+  position: absolute;
+  left: 50%;
+  bottom: 10px;
+  transform: translateX(-50%);
+  z-index: 7;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  background: rgba(30, 30, 30, 0.85);
+  border: 1px solid #444;
+  border-radius: 6px;
+  padding: 6px 12px;
+}
+
+.spot-controls label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: #aaa;
+}
+
+.spot-controls input[type='range'] {
+  width: 160px;
+  accent-color: #f0c674;
+}
+
+.spot-radius-value {
+  font-variant-numeric: tabular-nums;
+  color: #ddd;
+  min-width: 40px;
+  text-align: right;
+}
+
+/* Round-10 fix pack item 7: transient "brush radius changed" readout near the
+   cursor while the wheel or `[`/`]` adjust it (CanvasView.tsx) — position:
+   fixed at raw client coords (set by those handlers), a small offset down-
+   right of the cursor so it never sits directly under it. Same two-tone-
+   adjacent dark pill as .preview-badge/.canvas-loading-chip for consistency,
+   not the accent-bordered look — this is a value readout, not a mode badge. */
+.spot-radius-readout {
+  position: fixed;
+  transform: translate(14px, 14px);
+  padding: 3px 8px;
+  background: rgba(18, 18, 18, 0.88);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: 4px;
+  color: #eee;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+  z-index: 8;
+}
+
+/* Live preview while dragging a NEW spot (create-by-drag) — same
+   sibling-of-<canvas> transform as .spot-overlay above, purely visual
+   (nothing committed yet). */
+.spot-draw-overlay {
+  position: absolute;
+  left: 0;
+  top: 0;
+  transform-origin: 0 0;
+  z-index: 6;
+  pointer-events: none;
+  overflow: visible;
+}
+
+.spot-draw-overlay-connector {
+  stroke: rgba(240, 198, 116, 0.6);
+  stroke-width: 1;
+  stroke-dasharray: 3 3;
+  vector-effect: non-scaling-stroke;
+}
+
+.spot-draw-overlay-dst {
+  fill: rgba(138, 180, 248, 0.18);
+  stroke: #8ab4f8;
+  stroke-width: 1.5;
+  vector-effect: non-scaling-stroke;
+}
+
+.spot-draw-overlay-src {
+  fill: rgba(240, 198, 116, 0.12);
+  stroke: #f0c674;
+  stroke-width: 1.5;
+  stroke-dasharray: 4 3;
+  vector-effect: non-scaling-stroke;
+}
+
+/* Round-12 fix pack item 5: LR-style brush-radius cursor for spot mode, live
+   between placements (SpotBrushCursor.tsx) — same sibling-of-<canvas>
+   transform as .spot-draw-overlay above. Two paired strokes per shape (dark
+   underneath, white on top, non-scaling so both stay crisp at any zoom) —
+   same double-stroke trick CropOverlay.tsx's rotate glyph uses, since an SVG
+   shape can't take a box-shadow the way .crop-rect's two-tone border does. */
+.spot-brush-cursor {
+  position: absolute;
+  left: 0;
+  top: 0;
+  transform-origin: 0 0;
+  z-index: 6;
+  pointer-events: none;
+  overflow: visible;
+}
+
+.spot-brush-cursor-ring-under {
+  fill: none;
+  stroke: rgba(0, 0, 0, 0.6);
+  stroke-width: 3;
+  vector-effect: non-scaling-stroke;
+}
+
+.spot-brush-cursor-ring {
+  fill: none;
+  stroke: #fff;
+  stroke-width: 1.3;
+  vector-effect: non-scaling-stroke;
+}
+
+.spot-brush-cursor-cross-under {
+  stroke: rgba(0, 0, 0, 0.6);
+  stroke-width: 2.6;
+  stroke-linecap: round;
+  vector-effect: non-scaling-stroke;
+}
+
+.spot-brush-cursor-cross {
+  stroke: #fff;
+  stroke-width: 1.3;
+  stroke-linecap: round;
+  vector-effect: non-scaling-stroke;
+}
+
+.canvas-overlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  color: #777;
+  font-size: 14px;
+}
+
+.histogram {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  padding: 4px;
+  background: rgba(20, 20, 20, 0.72);
+  border: 1px solid #333;
+  border-radius: 4px;
+  pointer-events: none;
+}
+
+.scope-mode-row {
+  display: flex;
+  gap: 4px;
+  margin-bottom: 4px;
+  pointer-events: auto;
+}
+
+.scope-mode-row button {
+  padding: 2px 6px;
+  font-size: 11px;
+  font-weight: 600;
+  background: #2a2a2a;
+  border: 1px solid #444;
+  color: #999;
+}
+
+.scope-mode-row button.active {
+  background: #454545;
+  border-color: #666;
+  color: #ddd;
+}
+
+.histogram-clip-row {
+  display: flex;
+  justify-content: space-between;
+  margin-top: 4px;
+}
+
+.histogram-clip {
+  color: #555;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.histogram-clip.lit {
+  color: #e5c07b;
+}
+
+
+/* Eyedropper loupe (PixelLoupe.tsx): follows the cursor, never takes the
+   pointer so the click still lands on the canvas. */
+.pixel-loupe {
+  position: absolute;
+  z-index: 20;
+  pointer-events: none;
+  border: 1px solid #000;
+  background: #1b1c1e;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.5);
+}
+.pixel-loupe-grid {
+  display: block;
+  image-rendering: pixelated;
+}
+/* Fixed grid, not a wrapping flex row: "R 255 G 255 B 255" is wider than
+   the loupe, and a third wrapped line overflowed the 36px box upward onto
+   the magnified pixels. */
+.pixel-loupe-readout {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  align-content: center;
+  row-gap: 4px;
+  height: 36px;
+  padding: 0 6px;
+  overflow: hidden;
+  white-space: nowrap;
+  font: 11px/1 ui-monospace, monospace;
+  font-variant-numeric: tabular-nums;
+  color: #e7e6e2;
+}
+.pixel-loupe-xy {
+  grid-column: 1 / -1;
+  color: #9b9da1;
+}
