@@ -49,7 +49,7 @@ try {
   await page.evaluate((p) => {
     void window.__openImageByPath(p);
   }, ARW_PATH);
-  await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', { timeout: 120_000 });
+  await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', null, { timeout: 120_000 });
   const neutral = await page.evaluate(() => window.__debug.readbackMean());
   const gpuMean = () => page.evaluate(() => window.__debug.readbackMean());
   const cpuMean = () => page.evaluate(() => window.__debug.cpuReferenceMean());
@@ -159,11 +159,11 @@ try {
   console.log('verify-grading (sidecar round-trip):');
   const edited = await gpuMean();
   await page.keyboard.press('Meta+s');
-  await page.waitForFunction(() => !window.__debug.graphDirty(), { timeout: 10_000 });
+  await page.waitForFunction(() => !window.__debug.graphDirty(), null, { timeout: 30_000 });
   await page.evaluate((p) => {
     void window.__openImageByPath(p);
   }, ARW_PATH);
-  await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', { timeout: 120_000 });
+  await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', null, { timeout: 120_000 });
   const restoredWheel = await page.evaluate(
     () => window.__debug.graphState().nodes.find((n) => n.id === 'dev')?.develop?.grading?.shadows
   );

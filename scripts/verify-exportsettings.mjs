@@ -190,12 +190,12 @@ try {
     await page.evaluate((p) => {
       void window.__openImageByPath(p);
     }, path);
-    await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', { timeout: 120_000 });
+    await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', null, { timeout: 120_000 });
   };
 
   // ---------------------------------------------------------------------
   console.log('verify-exportsettings (1. settings.json defaults + unknown-field round-trip):');
-  await page.waitForFunction(() => window.__debug?.settingsState() != null, { timeout: 15_000 });
+  await page.waitForFunction(() => window.__debug?.settingsState() != null, null, { timeout: 30_000 });
   const onDiskFirstRun = existsSync(settingsPath) ? JSON.parse(readFileSync(settingsPath, 'utf8')) : null;
   check('settings.json exists on disk after first run', onDiskFirstRun !== null, onDiskFirstRun);
   check(
@@ -302,7 +302,7 @@ try {
   await page.evaluate(() => window.__debug.updateNodeParam('dev', 'basic.ev', 0.5));
   const exportAndWait = async (outPath, opts) => {
     await page.evaluate(([p, o]) => window.__debug.exportImageTo(p, o), [outPath, opts]);
-    await page.waitForFunction(() => window.__debug.exportState().status !== 'working', { timeout: 300_000 });
+    await page.waitForFunction(() => window.__debug.exportState().status !== 'working', null, { timeout: 300_000 });
     return page.evaluate(() => window.__debug.exportState());
   };
 
@@ -328,7 +328,7 @@ try {
 
   // ---------------------------------------------------------------------
   console.log('verify-exportsettings (3b. reproduction info, recomputed from the saved look):');
-  await page.waitForFunction(() => !window.__debug.graphDirty(), { timeout: 15_000 });
+  await page.waitForFunction(() => !window.__debug.graphDirty(), null, { timeout: 30_000 });
   {
     const allRepro = reproductionOf((await sharp(OUT_ALL).metadata()).xmp);
     check('metadata=all: XMP carries the reproduction JSON', allRepro !== null, allRepro);
@@ -461,7 +461,7 @@ try {
   await page.locator('[data-testid="export-save-preset"]').click();
   await page.waitForFunction(
     () => window.__debug.settingsState().exportPresets.some((p) => p.name === 'web-share'),
-    { timeout: 10_000 }
+    null, { timeout: 30_000 }
   );
 
   const onDiskPresets = JSON.parse(readFileSync(settingsPath, 'utf8')).exportPresets;
@@ -490,7 +490,7 @@ try {
   );
 
   await page.locator('[data-testid="export-close-button"]').click();
-  await page.waitForFunction(() => document.querySelector('[data-testid="export-dialog"]') === null, { timeout: 5_000 });
+  await page.waitForFunction(() => document.querySelector('[data-testid="export-dialog"]') === null, null, { timeout: 30_000 });
 
   // ---------------------------------------------------------------------
   console.log('verify-exportsettings (autosaveSidecar checkbox moved to the Settings dialog, UX pack C §4):');
@@ -504,13 +504,13 @@ try {
   const autosaveCheckbox = page.locator('[data-testid="settings-autosave-checkbox"]');
   check('settings dialog autosave checkbox reflects the current (default true) setting', await isChecked(autosaveCheckbox), true);
   await autosaveCheckbox.click();
-  await page.waitForFunction(() => window.__debug.settingsState().autosaveSidecar === false, { timeout: 5_000 });
+  await page.waitForFunction(() => window.__debug.settingsState().autosaveSidecar === false, null, { timeout: 30_000 });
   check('unchecking it turns settings.autosaveSidecar off', !(await page.evaluate(() => window.__debug.settingsState().autosaveSidecar)), true);
   await autosaveCheckbox.click();
-  await page.waitForFunction(() => window.__debug.settingsState().autosaveSidecar === true, { timeout: 5_000 });
+  await page.waitForFunction(() => window.__debug.settingsState().autosaveSidecar === true, null, { timeout: 30_000 });
   // Escape closes the settings dialog (App.tsx chain)
   await page.keyboard.press('Escape');
-  await page.waitForFunction(() => document.querySelector('[data-testid="settings-dialog"]') === null, { timeout: 5_000 });
+  await page.waitForFunction(() => document.querySelector('[data-testid="settings-dialog"]') === null, null, { timeout: 30_000 });
 
   // ---------------------------------------------------------------------
   console.log(
@@ -544,8 +544,8 @@ try {
   );
   await setNumber(baselineInput, beforeReload.baselineExposureEV + 1);
   await page.keyboard.press('Escape'); // closes the dialog; the change itself was committed by Enter
-  await page.waitForFunction(() => document.querySelector('[data-testid="settings-dialog"]') === null, {
-    timeout: 5_000,
+  await page.waitForFunction(() => document.querySelector('[data-testid="settings-dialog"]') === null, null, {
+    timeout: 30_000,
   });
 
   // Round-12 fix pack item 3 ("設定変更が反映されるまで無反応に見える"): the
@@ -658,7 +658,7 @@ try {
     ([base, opts]) => window.__debug.exportOutputsTo('all', base, opts),
     [OUT_ALL_BASE, { quality: 81, colorSpace: 'srgb' }]
   );
-  await page.waitForFunction(() => window.__debug.exportState().status !== 'working', { timeout: 300_000 });
+  await page.waitForFunction(() => window.__debug.exportState().status !== 'working', null, { timeout: 300_000 });
   const allOutputsState = await page.evaluate(() => window.__debug.exportState());
   check('All-outputs export completes without error', allOutputsState.status === 'idle', allOutputsState);
   const batchInfo = await page.evaluate(() => window.__debug.exportBatchState());
@@ -708,7 +708,7 @@ try {
     ([base, opts]) => window.__debug.exportOutputsTo('all', base, opts),
     [OUT_OVR_BASE, { quality: 95, maxDim: null, metadata: 'all', colorSpace: 'srgb' }]
   );
-  await page.waitForFunction(() => window.__debug.exportState().status !== 'working', { timeout: 300_000 });
+  await page.waitForFunction(() => window.__debug.exportState().status !== 'working', null, { timeout: 300_000 });
   const ovrState = await page.evaluate(() => window.__debug.exportState());
   check('all-outputs export with a per-output override completes', ovrState.status === 'idle', ovrState);
 
@@ -736,7 +736,7 @@ try {
     ([id, path, opts]) => window.__debug.exportOutputsTo(id, path, opts),
     [secondOutputId, OUT_OVR_WEB_NOOVERRIDE, { quality: 95, maxDim: 1024, metadata: 'all', colorSpace: 'srgb' }]
   );
-  await page.waitForFunction(() => window.__debug.exportState().status !== 'working', { timeout: 300_000 });
+  await page.waitForFunction(() => window.__debug.exportState().status !== 'working', null, { timeout: 300_000 });
   const sizeOverrideQ60 = statSync(OUT_OVR_WEB).size;
   const sizeDialogQ95 = statSync(OUT_OVR_WEB_NOOVERRIDE).size;
   check(
@@ -782,7 +782,7 @@ try {
         path,
         { quality: 90, maxDim: 1024, metadata: 'none', colorSpace: 'srgb', ...opts },
       ]);
-      await page.waitForFunction(() => window.__debug.exportState().status !== 'working', { timeout: 300_000 });
+      await page.waitForFunction(() => window.__debug.exportState().status !== 'working', null, { timeout: 300_000 });
       const state = await page.evaluate(() => window.__debug.exportState());
       check(`sharpen export '${name}' completes`, state.status === 'idle' && existsSync(path), state);
       return path;
@@ -865,7 +865,7 @@ try {
   // Section 6 left the dialog open (its export ran via the debug hook); the
   // backdrop would swallow the node click below.
   await page.locator('[data-testid="export-close-button"]').click();
-  await page.waitForFunction(() => document.querySelector('[data-testid="export-dialog"]') === null, { timeout: 5_000 });
+  await page.waitForFunction(() => document.querySelector('[data-testid="export-dialog"]') === null, null, { timeout: 30_000 });
   await page.locator(`.react-flow__node[data-id="${secondOutputId}"]`).click();
   await page.locator('[data-testid="output-name"]').fill('');
   const OUT_DUP_BASE = join(projectRoot, 'test-artifacts', 'exportsettings-dupnames.jpg');
@@ -876,7 +876,7 @@ try {
     ([base, opts]) => window.__debug.exportOutputsTo('all', base, opts),
     [OUT_DUP_BASE, { quality: 81, colorSpace: 'srgb' }]
   );
-  await page.waitForFunction(() => window.__debug.exportState().status !== 'working', { timeout: 300_000 });
+  await page.waitForFunction(() => window.__debug.exportState().status !== 'working', null, { timeout: 300_000 });
   const dupBatch = await page.evaluate(() => window.__debug.exportBatchState());
   check(
     'colliding output names export 2 files at 2 DISTINCT paths',
@@ -937,13 +937,13 @@ try {
         dialog.showSaveDialog = async () => ({ canceled: false, filePath });
       }, path);
       await ui('export-run-button').click();
-      await page.waitForFunction(() => window.__debug.exportState().status === 'working', { timeout: 10_000 });
-      await page.waitForFunction(() => window.__debug.exportState().status !== 'working', { timeout: 300_000 });
+      await page.waitForFunction(() => window.__debug.exportState().status === 'working', null, { timeout: 30_000 });
+      await page.waitForFunction(() => window.__debug.exportState().status !== 'working', null, { timeout: 300_000 });
       return page.evaluate(() => window.__debug.exportState());
     };
     const exportWith = async (target, path, opts) => {
       await page.evaluate(([t, p, o]) => window.__debug.exportOutputsTo(t, p, o), [target, path, opts]);
-      await page.waitForFunction(() => window.__debug.exportState().status !== 'working', { timeout: 300_000 });
+      await page.waitForFunction(() => window.__debug.exportState().status !== 'working', null, { timeout: 300_000 });
     };
     const equalFiles = (a, b) => existsSync(a) && existsSync(b) && readFileSync(a).equals(readFileSync(b));
     const outFiles = ['all', 'all-main', 'all-web', 'ref-main', 'ref-main-none', 'web', 'ref-web', 'web-default', 'ref-web-default', 'warn', 'warn-all', 'warn-all-main', 'warn-all-web', 'clean', 'orphan', 'orphan-main', 'orphan-web'];
@@ -1077,7 +1077,7 @@ try {
     // --- sharpen in presets, unknown preset keys ---
     await ui('export-preset-name').fill('sharp-web');
     await ui('export-save-preset').click();
-    await page.waitForFunction(() => window.__debug.settingsState().exportPresets.some((p) => p.name === 'sharp-web'), { timeout: 10_000 });
+    await page.waitForFunction(() => window.__debug.settingsState().exportPresets.some((p) => p.name === 'sharp-web'), null, { timeout: 30_000 });
     const presetOnDisk = (name) => JSON.parse(readFileSync(settingsPath, 'utf8')).exportPresets.find((p) => p.name === name);
     check("a preset saves the default sharpen ('low'), not the chosen output's override ('high')", presetOnDisk('sharp-web')?.sharpen === 'low' && presetOnDisk('sharp-web')?.quality === 95, presetOnDisk('sharp-web'));
     await page.evaluate(async () => {
@@ -1093,7 +1093,7 @@ try {
     check("applying a preset restores its sharpen ('low')", (await readSegment(ui('export-sharpen'))) === 'low', await readSegment(ui('export-sharpen')));
     await ui('export-preset-name').fill('old');
     await ui('export-save-preset').click();
-    await page.waitForFunction(() => window.__debug.settingsState().exportPresets.find((p) => p.name === 'old')?.sharpen === 'low', { timeout: 10_000 });
+    await page.waitForFunction(() => window.__debug.settingsState().exportPresets.find((p) => p.name === 'old')?.sharpen === 'low', null, { timeout: 30_000 });
     check('saving over a preset keeps the key this build does not know', presetOnDisk('old')?.futureKey === 7 && presetOnDisk('old')?.quality === 95, presetOnDisk('old'));
     await closeDialog();
 

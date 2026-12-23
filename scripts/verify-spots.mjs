@@ -74,8 +74,8 @@ try {
     await page.evaluate((p) => {
       void window.__openImageByPath(p);
     }, path);
-    await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', { timeout: 120_000 });
-    await page.waitForFunction(() => window.__debug.histogramState() !== null, { timeout: 15_000 });
+    await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', null, { timeout: 120_000 });
+    await page.waitForFunction(() => window.__debug.histogramState() !== null, null, { timeout: 30_000 });
   };
   const gpuMean = () => page.evaluate(() => window.__debug.readbackMean());
   const historyPast = () => page.evaluate(() => window.__debug.historyState().past);
@@ -927,7 +927,7 @@ try {
   await setSpots(spotsNodeId, roundTripSpots);
   const meanBeforeSave = await gpuMean();
   await page.keyboard.press('Meta+s');
-  await page.waitForFunction(() => !window.__debug.graphDirty(), { timeout: 10_000 });
+  await page.waitForFunction(() => !window.__debug.graphDirty(), null, { timeout: 30_000 });
   const savedJson = JSON.parse(readFileSync(SIDECAR, 'utf8'));
   check('saved sidecar is schemaVersion 4', savedJson.schemaVersion === 4, savedJson.schemaVersion);
   const savedSpotsNode = savedJson.graph.nodes.find((n) => n.id === spotsNodeId);

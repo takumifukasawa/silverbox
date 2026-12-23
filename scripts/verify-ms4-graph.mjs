@@ -60,6 +60,16 @@ try {
     graph.nodes.map((n) => n.kind).join(',') === 'input,Develop,output' && graph.edges.length === 2,
     graph.nodes.map((n) => n.kind)
   );
+  // React Flow draws an edge only once both of its nodes are measured, a few
+  // frames after .app-layout is there; the check below decides either way.
+  await page
+    .waitForFunction(
+      () =>
+        document.querySelectorAll('.react-flow__node').length === 3 &&
+        document.querySelectorAll('.react-flow__edge').length === 2,
+      null, { timeout: 30_000 }
+    )
+    .catch(() => {});
   check(
     'React Flow renders 3 nodes and 2 edges',
     (await page.locator('.react-flow__node').count()) === 3 &&
@@ -72,7 +82,7 @@ try {
   await page.evaluate((p) => {
     void window.__openImageByPath(p);
   }, ARW_PATH);
-  await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', { timeout: 120_000 });
+  await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', null, { timeout: 120_000 });
 
   const neutralGpu = await page.evaluate(() => window.__debug.readbackMean());
   const neutralCpu = await page.evaluate(() => window.__debug.cpuReferenceMean());
@@ -209,7 +219,7 @@ try {
   await page.evaluate((p) => {
     void window.__openImageByPath(p);
   }, JPG_PATH);
-  await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', { timeout: 120_000 });
+  await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', null, { timeout: 120_000 });
   // let the resync effect land the new nodes and the fitView-consuming
   // effect run its requestAnimationFrame before measuring
   await page.waitForTimeout(300);
@@ -262,7 +272,7 @@ try {
   );
   check('the doc is dirty right after Arrange (real mutation, not a view-only toggle)', await page.evaluate(() => window.__debug.graphDirty()), null);
 
-  await page.waitForFunction(() => !window.__debug.graphDirty(), { timeout: 10_000 });
+  await page.waitForFunction(() => !window.__debug.graphDirty(), null, { timeout: 30_000 });
   const savedLook = readLook(JPG_PATH);
   const savedPos = (id) => savedLook.graph.nodes.find((n) => n.id === id).position;
   check(

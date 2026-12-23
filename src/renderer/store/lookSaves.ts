@@ -1,0 +1,57 @@
+/// <reference lib="esnext.disposable" />
+/**
+ * One writer at a time per look file. Everything the store writes to a look
+ * runs in that look's turn, in the order it was asked for: a save of the
+ * open document (queueLookSave), and an action that reads a look, changes it
+ * and writes it back (lookTurn, held over all three steps — a save landing
+ * between the read and the write would be undone by it).
+ *
+ * Never save or open a look inside its own turn: both wait for the turn to
+ * end, so neither would.
+ */
+
+const lookSaves = new Map<string, Promise<unknown>>();
+
+/** Run `save` after every save and turn of `lookPath` asked for so far, whether they worked or not. */
+export function queueLookSave<T>(lookPath: string, save: () => Promise<T>): Promise<T> {
+  const previous = lookSaves.get(lookPath);
+  const run = previous ? previous.then(save, save) : save();
+  lookSaves.set(lookPath, run);
+  const done = (): void => {
+    if (lookSaves.get(lookPath) === run) lookSaves.delete(lookPath);
+  };
+  run.then(done, done);
+  return run;
+}
+
+/**
+ * Wait for the turn of every look in `lookPaths` and keep it to the end of
+ * the caller's block: `using _turn = await lookTurn(lookPath);`. They are all
+ * asked for in one step, so two callers with overlapping looks cannot each
+ * hold what the other waits for.
+ */
+export async function lookTurn(...lookPaths: string[]): Promise<Disposable> {
+  let release!: () => void;
+  const released = new Promise<void>((resolve) => (release = resolve));
+  await Promise.all(
+    [...new Set(lookPaths)].map(
+      (lookPath) =>
+        new Promise<void>((started) => {
+          void queueLookSave(lookPath, () => {
+            started();
+            return released;
+          });
+        })
+    )
+  );
+  return { [Symbol.dispose]: release };
+}
+
+/** Resolves once nothing is being written to `lookPath`: a read that starts then has the latest text. */
+export async function lookSavesSettled(lookPath: string): Promise<void> {
+  while (lookSaves.has(lookPath)) await lookSaves.get(lookPath)!.catch(() => undefined);
+}
+
+export function isLookBeingSaved(lookPath: string): boolean {
+  return lookSaves.has(lookPath);
+}

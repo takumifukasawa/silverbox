@@ -40,7 +40,7 @@ try {
   await page.evaluate((p) => {
     void window.__openImageByPath(p);
   }, ARW_PATH);
-  await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', { timeout: 120_000 });
+  await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', null, { timeout: 120_000 });
   await page.locator('.react-flow__node[data-id="dev"]').click();
   const canvas = page.locator('[data-testid="canvas-view-canvas"]');
   const loupe = page.locator('[data-testid="pixel-loupe"]');

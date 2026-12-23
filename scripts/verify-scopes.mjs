@@ -45,11 +45,11 @@ try {
   await page.evaluate((p) => {
     void window.__openImageByPath(p);
   }, ARW_PATH);
-  await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', { timeout: 120_000 });
+  await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', null, { timeout: 120_000 });
 
   console.log('verify-scopes (default mode):');
   // the histogram panel only mounts once the first debounced stats() lands
-  await page.waitForFunction(() => window.__debug.histogramState() !== null, { timeout: 15_000 });
+  await page.waitForFunction(() => window.__debug.histogramState() !== null, null, { timeout: 30_000 });
   const initial = await page.evaluate(() => window.__debug.scopeState());
   check('default scope mode is histogram', initial.mode === 'histogram', initial);
   check(
@@ -65,7 +65,7 @@ try {
       const s = window.__debug.scopeState();
       return s.mode === 'waveform' && s.samples !== null;
     },
-    { timeout: 5_000 }
+    null, { timeout: 30_000 }
   );
   const waveState = await page.evaluate(() => window.__debug.scopeState());
   check('mode reports waveform', waveState.mode === 'waveform', waveState);
@@ -97,7 +97,7 @@ try {
 
   console.log('verify-scopes (parade + vectorscope):');
   await page.locator('[data-testid="scope-mode-parade"]').click();
-  await page.waitForFunction(() => window.__debug.scopeState().mode === 'parade', { timeout: 5_000 });
+  await page.waitForFunction(() => window.__debug.scopeState().mode === 'parade', null, { timeout: 30_000 });
   check(
     'parade mode is reported and the canvas is still rendered',
     (await page.evaluate(() => window.__debug.scopeState())).mode === 'parade' &&
@@ -106,7 +106,7 @@ try {
   );
 
   await page.locator('[data-testid="scope-mode-vectorscope"]').click();
-  await page.waitForFunction(() => window.__debug.scopeState().mode === 'vectorscope', { timeout: 5_000 });
+  await page.waitForFunction(() => window.__debug.scopeState().mode === 'vectorscope', null, { timeout: 30_000 });
   check(
     'vectorscope mode is reported and the canvas is still rendered',
     (await page.evaluate(() => window.__debug.scopeState())).mode === 'vectorscope' &&
@@ -117,7 +117,7 @@ try {
 
   console.log('verify-scopes (back to Hist):');
   await page.locator('[data-testid="scope-mode-histogram"]').click();
-  await page.waitForFunction(() => window.__debug.scopeState().mode === 'histogram', { timeout: 5_000 });
+  await page.waitForFunction(() => window.__debug.scopeState().mode === 'histogram', null, { timeout: 30_000 });
   const backState = await page.evaluate(() => window.__debug.scopeState());
   check('mode switches back to histogram', backState.mode === 'histogram', backState);
   check(

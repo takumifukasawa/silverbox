@@ -172,7 +172,7 @@ try {
         const s = window.__debug?.imageState();
         return s?.status === 'ready' || s?.status === 'error';
       },
-      { timeout: 60_000 }
+      null, { timeout: 60_000 }
     );
   const openImageAndWait = async (path) => {
     // fire-and-forget: never await __openImageByPath itself (ms2's own
@@ -204,7 +204,7 @@ try {
   const settle = () => page.waitForTimeout(250); // no async load to await (unlike lut/denoise) — just let the re-render land
 
   // --- neutralize baselineExposureEV before ANY decode (verify-lineardng.mjs's own step 1) ---
-  await page.waitForFunction(() => window.__debug?.settingsState() != null, { timeout: 15_000 });
+  await page.waitForFunction(() => window.__debug?.settingsState() != null, null, { timeout: 30_000 });
   await page.evaluate(() => window.__debug.updateSettings({ baselineExposureEV: 0 }));
   check('baselineExposureEV neutralized to 0 before first open', (await page.evaluate(() => window.__debug.settingsState().baselineExposureEV)) === 0);
 
@@ -490,7 +490,7 @@ try {
   check('Inspector-visible state reflects the set params before save', JSON.stringify(await localToneState(e4NodeId)) === JSON.stringify({ shadows: 30, highlights: -15, clarity: 0, sigmaR: 3.5, amount: 0.8 }), await localToneState(e4NodeId));
 
   await page.keyboard.press('Meta+s');
-  await page.waitForFunction(() => !window.__debug.graphDirty(), { timeout: 10_000 });
+  await page.waitForFunction(() => !window.__debug.graphDirty(), null, { timeout: 30_000 });
   const lookPath = await page.evaluate(() => window.__debug.projectState().currentLookPath);
   check('doc with a localtone node saved', typeof lookPath === 'string' && lookPath.length > 0, lookPath);
   const savedJson = JSON.parse(readFileSync(lookPath, 'utf8'));

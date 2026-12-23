@@ -70,7 +70,7 @@ try {
   await page.evaluate((p) => {
     void window.__openImageByPath(p);
   }, ARW_PATH);
-  await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', { timeout: 120_000 });
+  await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', null, { timeout: 120_000 });
   const state = await page.evaluate(() => window.__debug.imageState());
   // round-11 decode-frame fix: 4552×3028 (raw_inset_crops-clamped), not the
   // old too-large/off-origin 4624×3080 — see librawDecoder.ts's
@@ -103,7 +103,7 @@ try {
   // when packaging goes wrong, so smoke-test it in the packaged app
   const outPath = join(tmpdir(), `silverbox-ms14-export-${Date.now()}.jpg`);
   await page.evaluate((p) => window.__debug.exportImageTo(p), outPath);
-  await page.waitForFunction(() => window.__debug.exportState().status !== 'working', { timeout: 300_000 });
+  await page.waitForFunction(() => window.__debug.exportState().status !== 'working', null, { timeout: 300_000 });
   const exportState = await page.evaluate(() => window.__debug.exportState());
   check(
     'packaged app exports a JPEG through sharp',

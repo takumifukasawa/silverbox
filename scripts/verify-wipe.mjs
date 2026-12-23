@@ -126,7 +126,7 @@ try {
   };
   const compareOn = async () => {
     await page.locator('[data-testid="compare-toggle"]').click();
-    await page.waitForFunction(() => window.__debug.compareState().mode === true, { timeout: 5_000 });
+    await page.waitForFunction(() => window.__debug.compareState().mode === true, null, { timeout: 30_000 });
   };
   const layout = page.locator('[data-testid="compare-layout"]');
 
@@ -198,10 +198,10 @@ try {
 
   console.log('verify-wipe (5. the position holds for the session; two panes stay available):');
   await page.keyboard.press('y');
-  await page.waitForFunction(() => window.__debug.compareState().mode === false, { timeout: 5_000 });
+  await page.waitForFunction(() => window.__debug.compareState().mode === false, null, { timeout: 30_000 });
   check('the divider goes away with compare', (await divider.count()) === 0, await divider.count());
   await page.keyboard.press('y');
-  await page.waitForFunction(() => window.__debug.compareState().mode === true, { timeout: 5_000 });
+  await page.waitForFunction(() => window.__debug.compareState().mode === true, null, { timeout: 30_000 });
   check('wipe and its position return', Math.abs((await dividerFraction()) - 0.3) < 0.01, await dividerFraction());
   await chooseSegment(layout, 'split');
   await settle();
