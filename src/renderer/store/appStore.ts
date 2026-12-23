@@ -9239,7 +9239,9 @@ export const useAppStore = create<AppState>((rawSet, get) => {
         withBatchSetBypass(() =>
           set({
             folderDir: restore.folderDir,
-            folderEntries: restore.folderEntries,
+            // The batch never changes the list; a refresh that was under way when it started (a
+            // photo just added) may have replaced it meanwhile, and that one is right.
+            folderEntries: get().folderDir === restore.folderDir ? get().folderEntries : restore.folderEntries,
             filmstripSelection: restore.filmstripSelection,
             filmstripSelectionAnchor: restore.filmstripSelectionAnchor,
             undoStack: restore.undoStack,
