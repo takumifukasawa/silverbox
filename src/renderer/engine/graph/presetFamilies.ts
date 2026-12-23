@@ -21,12 +21,12 @@
  * Both directions are the SAME pure function (pickDevelopFamilies) with the
  * `src`/`base` arguments swapped — see its doc comment.
  */
-import { type GraphDoc, type GraphNode, type GraphNodeKind, DEVELOP_KIND } from './graphDoc';
+import { type GraphDoc, type GraphEdge, type GraphNode, type GraphNodeKind, DEVELOP_KIND, nextId } from './graphDoc';
 import { defaultDevelopParams, type DevelopParams } from './developNode';
 import { MASK_KIND } from './maskNode';
 import { SPOTS_KIND } from './spotsNode';
 import { BLEND_KIND } from './ops';
-import { dissolveReroutes, edgesThroughReroute, maskEdgesThroughReroute, REROUTE_KIND, rerouteOrigin } from './rerouteNode';
+import { dissolveReroutes, edgesThroughReroute, maskEdgesThroughReroute, REROUTE_KIND } from './rerouteNode';
 
 /**
  * Every family this build knows about. Ordered for display (FamilyScopeDialog
@@ -333,6 +333,11 @@ export function buildScopedLook(
  * stale direct edge is dropped, or `graph` would end up with two edges
  * feeding B (buildPlan's "needs exactly one input" rejects that). This is
  * the exact mirror, run in reverse, of stripStructuralFamilies' own splice.
+ * When `graph` has a different node where the new one sat in `look` (spots
+ * before the output, `look` an exposure node there), no such direct edge
+ * exists and the port ends up with two inputs. That result does not render;
+ * every store action that applies a look runs its results through
+ * lookFileError (store/nodeEdits.ts) and leaves such a photo untouched.
  *
  * `scope` (virtual-copy.md's multi-output preset-scoping fix): when given,
  * an EXISTING node is only eligible to be replaced in place, or to anchor a
@@ -385,20 +390,15 @@ function graftStructuralFamily(
   // Supersede: for each newly grafted node, any CURRENT edge that goes
   // DIRECTLY from one of its (look-side) incoming sources to one of its
   // (look-side) outgoing targets, on the matching port, is the pre-splice
-  // edge this node now sits inline on — drop it.
-  // Reroutes (rerouteNode.ts) are transparent, so the pre-splice edge is
-  // looked up from the origin of any reroute chain feeding the node to the
-  // real consumers of any reroute chain it feeds.
+  // edge this node now sits inline on — drop it. (Both sides arrive here
+  // reroute-free — see mergeScopedLook.)
   let currentEdges = graph.edges;
   for (const nodeId of newNodeIds) {
     const incoming = relevantLookEdges.filter((e) => e.target === nodeId);
-    const outgoing = relevantLookEdges
-      .filter((e) => e.source === nodeId)
-      .flatMap((e) => (lookById.get(e.target)?.kind === REROUTE_KIND ? edgesThroughReroute(look, e.target) : [e]));
+    const outgoing = relevantLookEdges.filter((e) => e.source === nodeId);
     for (const inE of incoming) {
-      const origin = rerouteOrigin(look, inE.source) ?? inE.source;
       for (const outE of outgoing) {
-        const supersededKey = edgeKey({ source: origin, target: outE.target, targetHandle: outE.targetHandle });
+        const supersededKey = edgeKey({ source: inE.source, target: outE.target, targetHandle: outE.targetHandle });
         currentEdges = currentEdges.filter((e) => edgeKey(e) !== supersededKey);
       }
     }
@@ -423,13 +423,16 @@ function graftStructuralFamily(
  * only, same as the graft itself — two docs that both descend from the same
  * seeded default chain (the common case) line up; a hand-built custom graph
  * with renamed/renumbered ids is the "structurally incompatible" case this
- * exists to catch.
+ * exists to catch. Both docs are judged with their reroutes dissolved, the
+ * form mergeScopedLook grafts on.
  */
 export function structuralFamilyCompatible(
-  target: GraphDoc,
-  source: GraphDoc,
+  targetDoc: GraphDoc,
+  sourceDoc: GraphDoc,
   family: Extract<PresetFamilyId, 'masks' | 'spots' | 'custom-nodes'>
 ): boolean {
+  const target = dissolveReroutes(targetDoc);
+  const source = dissolveReroutes(sourceDoc);
   const srcNodes = source.nodes.filter((n) => structuralFamilyOf(n.kind) === family);
   if (srcNodes.length === 0) return true;
   const srcIds = new Set(srcNodes.map((n) => n.id));
@@ -464,6 +467,15 @@ export function structuralFamilyCompatible(
  * `null` (every existing caller before this fix, and any single-output doc,
  * where only one Develop node is ever reachable so scoping changes nothing)
  * leaves this bit-identical to today's behavior.
+ *
+ * Reroutes (rerouteNode.ts, features-next.md D5) are transparent on BOTH
+ * sides: the merge runs on the two docs with their reroutes dissolved, and
+ * restoreReroutes then puts reroutes back onto the wiring the merge
+ * produced. So, up to edge ids and order,
+ *   dissolveReroutes(mergeScopedLook(g, l, f)) ===
+ *     mergeScopedLook(dissolveReroutes(g), dissolveReroutes(l), f)
+ * for any docs and families — a look with reroutes applies exactly like the
+ * same look without them, onto a target with or without them.
  */
 export function mergeScopedLook(
   graph: GraphDoc,
@@ -471,10 +483,20 @@ export function mergeScopedLook(
   families: ReadonlySet<PresetFamilyId>,
   scope?: ReadonlySet<string> | null
 ): GraphDoc {
+  const merged = mergeReroutefree(dissolveReroutes(graph), dissolveReroutes(look), families, scope);
+  // Reroutes ride with custom-nodes: the look's own are carried over only
+  // when that family is applied; the target's are kept either way.
+  return restoreReroutes(merged, graph, families.has('custom-nodes') ? look : null, scope);
+}
+
+/** mergeScopedLook on two reroute-free docs. */
+function mergeReroutefree(
+  graph: GraphDoc,
+  look: GraphDoc,
+  families: ReadonlySet<PresetFamilyId>,
+  scope?: ReadonlySet<string> | null
+): GraphDoc {
   const inScope = (id: string) => !scope || scope.has(id);
-  // Reroutes ride with custom-nodes; when that family is not applied, graft
-  // the look's wiring as if its reroutes were never there (render-neutral).
-  if (!families.has('custom-nodes')) look = dissolveReroutes(look);
   // Unambiguous-single-Develop fallback (virtual-copy follow-up): a clone
   // chain's Develop has a fresh id, so a preset captured from any ordinary
   // doc (id 'dev') id-matches nothing there and the apply used to no-op —
@@ -507,4 +529,140 @@ export function mergeScopedLook(
     if (families.has(fam)) merged = graftStructuralFamily(merged, look, fam, scope);
   }
   return merged;
+}
+
+// --- reroute restoration ------------------------------------------------------
+
+const isReroute = (g: Pick<GraphDoc, 'nodes'>, id: string): boolean =>
+  g.nodes.some((n) => n.id === id && n.kind === REROUTE_KIND);
+
+/**
+ * The reroute chain ending at reroute `id`, root first (each one fed by the
+ * next-upstream reroute, the root by a non-reroute node). Undefined when a
+ * reroute on the way has no single input or the chain loops.
+ */
+function rerouteChain(g: GraphDoc, id: string): string[] | undefined {
+  const chain: string[] = [];
+  const seen = new Set<string>();
+  let cur = id;
+  while (isReroute(g, cur)) {
+    if (seen.has(cur)) return undefined;
+    seen.add(cur);
+    chain.unshift(cur);
+    const ins = g.edges.filter((e) => e.target === cur);
+    if (ins.length !== 1) return undefined;
+    cur = ins[0]!.source;
+  }
+  return chain;
+}
+
+/**
+ * Puts reroutes back onto `merged` (a reroute-free merge result), never
+ * changing what it renders: a reroute is only ever placed on an edge
+ * `merged` already has, splitting X → C into X → reroute(s) → C, or kept as
+ * a stub with no consumer. `target`'s reroutes are restored first, then
+ * `look`'s (null when its reroutes are not being applied):
+ *
+ *  - A reroute chain is restored for each consumer port C it fed whose
+ *    input in `merged` is a single edge. A `target` reroute keeps its place
+ *    on that port even when the merge changed what feeds it (a spots node
+ *    grafted upstream: the reroute now carries the spots node's output). A
+ *    `look` reroute is carried over only when `merged` feeds C from the same
+ *    node it did in `look` — otherwise its place does not exist here.
+ *  - One reroute feeding several ports is restored only for the ports that
+ *    agree on what feeds it; the others stay direct edges.
+ *  - A port is routed at most once (the target's wiring wins), and a
+ *    reroute whose id is already taken is not restored.
+ *  - A `look` reroute never lands on an out-of-scope port of `target`.
+ *
+ * Node and edge order follow `target` (other entries after it), so a
+ * structurally unchanged merge comes back exactly as `target`.
+ */
+function restoreReroutes(
+  merged: GraphDoc,
+  target: GraphDoc,
+  look: GraphDoc | null,
+  scope?: ReadonlySet<string> | null
+): GraphDoc {
+  const hasReroute = (g: GraphDoc | null): g is GraphDoc => g !== null && g.nodes.some((n) => n.kind === REROUTE_KIND);
+  const sources = [
+    { g: target, fromLook: false },
+    { g: look, fromLook: true },
+  ].filter((src): src is { g: GraphDoc; fromLook: boolean } => hasReroute(src.g));
+  if (sources.length === 0) return merged;
+
+  const portKey = (node: string, handle?: string) => `${node}:${handle ?? ''}`;
+  const feeds = new Map<string, GraphEdge[]>();
+  for (const e of merged.edges) {
+    const k = portKey(e.target, e.targetHandle);
+    feeds.set(k, [...(feeds.get(k) ?? []), e]);
+  }
+  const mergedIds = new Set(merged.nodes.map((n) => n.id));
+  const targetIds = new Set(target.nodes.map((n) => n.id));
+  const taken = new Set(mergedIds);
+  const removedEdgeIds = new Set<string>();
+  const routedPorts = new Set<string>();
+  const addedNodes: GraphNode[] = [];
+  const addedEdges: GraphEdge[] = [];
+
+  for (const { g, fromLook } of sources) {
+    // reroute id -> the merged node its chain now starts from
+    const assigned = new Map<string, string>();
+    const tryAssign = (chain: string[], origin: string): boolean => {
+      if (chain.some((r) => taken.has(r) || (assigned.has(r) && assigned.get(r) !== origin))) return false;
+      for (const r of chain) assigned.set(r, origin);
+      return true;
+    };
+    const consumerEdges: GraphEdge[] = [];
+    for (const e of g.edges) {
+      if (!isReroute(g, e.source) || isReroute(g, e.target)) continue;
+      const k = portKey(e.target, e.targetHandle);
+      const feed = feeds.get(k);
+      if (routedPorts.has(k) || feed?.length !== 1) continue;
+      if (fromLook && scope && targetIds.has(e.target) && !scope.has(e.target)) continue;
+      const chain = rerouteChain(g, e.source);
+      if (!chain) continue;
+      const fed = feed[0]!;
+      if (fromLook && g.edges.find((x) => x.target === chain[0])?.source !== fed.source) continue;
+      if (!tryAssign(chain, fed.source)) continue;
+      routedPorts.add(k);
+      removedEdgeIds.add(fed.id);
+      consumerEdges.push(e);
+    }
+    // Stubs: reroutes nothing is fed through stay where their chain starts.
+    for (const n of g.nodes) {
+      if (n.kind !== REROUTE_KIND || assigned.has(n.id) || edgesThroughReroute(g, n.id).length > 0) continue;
+      const chain = rerouteChain(g, n.id);
+      if (!chain) continue;
+      const anchored = [...chain].reverse().find((r) => assigned.has(r));
+      const origin = anchored ? assigned.get(anchored)! : g.edges.find((x) => x.target === chain[0])!.source;
+      if (!mergedIds.has(origin)) continue;
+      if (fromLook && scope && targetIds.has(origin) && !scope.has(origin)) continue;
+      tryAssign(chain, origin);
+    }
+    for (const n of g.nodes) {
+      if (!assigned.has(n.id)) continue;
+      addedNodes.push(structuredClone(n));
+      taken.add(n.id);
+      const into = g.edges.find((x) => x.target === n.id)!;
+      addedEdges.push({ ...into, source: isReroute(g, into.source) ? into.source : assigned.get(n.id)! });
+    }
+    for (const e of consumerEdges) addedEdges.push({ ...e });
+  }
+
+  // Unique edge ids: a reroute's edge keeps its own id unless another edge
+  // already holds it.
+  const edges = merged.edges.filter((e) => !removedEdgeIds.has(e.id));
+  for (const e of addedEdges) {
+    const doc = { ...merged, nodes: [...merged.nodes, ...addedNodes], edges };
+    edges.push(edges.some((x) => x.id === e.id) ? { ...e, id: nextId(doc, 'e') } : e);
+  }
+  const order = <T extends { id: string }>(items: T[], ref: readonly { id: string }[]): T[] => {
+    const at = new Map(ref.map((x, i) => [x.id, i]));
+    return items
+      .map((x, i) => ({ x, key: at.get(x.id) ?? ref.length + i }))
+      .sort((p, q) => p.key - q.key)
+      .map((p) => p.x);
+  };
+  return { ...merged, nodes: order([...merged.nodes, ...addedNodes], target.nodes), edges: order(edges, target.edges) };
 }
