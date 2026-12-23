@@ -20,6 +20,17 @@ output (JPEG/PNG exports with ICC/EXIF policy, LUT export, golden
 renders, headless CLI, presets, sidecar hot-reload, compare view,
 per-node preview). Suite: 49 e2e + unit tier.
 
+## Status 2026-12-24
+
+The tables below keep the original reasoning. Closed since then: B&W mixer,
+auto tone, perspective correction (manual), region sliders of the tone curve,
+history panel, multi-select with apply-preset-to-selection, snapshots, blend
+modes, node bypass, wipe compare, scene-adaptive dehaze, sidecar visual diff,
+sidecar spec, reproducibility stamp, grain quality. In progress (wave 3):
+drag-on-image adjustment, soft proofing. Waiting for a decision: HDR gain map,
+AI masks, content-aware repair. The current order is in
+[ROADMAP.md](../ROADMAP.md).
+
 ## Gap table (reference-has, we-don't)
 
 ### Category A — expected by any LR-refugee, no design controversy
@@ -79,7 +90,7 @@ hook with security model; LUT export to game engines; per-node preview
 on a real DAG. Every roadmap decision should ask "does this strengthen
 or dilute the moat?"
 
-## Recommended order (post-Fable queue)
+## Recommended order (post-Fable queue; superseded, see Status 2026-12-24)
 
 (UI shell packs — docs/ui-architecture.md — are deliberately deferred:
 user decision, features/image-quality first; the shell is changeable at
