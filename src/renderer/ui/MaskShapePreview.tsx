@@ -81,8 +81,8 @@ export function MaskShapePreview({
         <linearGradient id={gradId} gradientUnits="userSpaceOnUse" x1={x0} y1={y0} x2={x1} y2={y1}>
           {/* red = affected area, matching .mask-area-fill / the 'O' overlay (a
               white wash was ambiguous against highlights — round-4 feedback) */}
-          <stop offset="0%" stopColor="rgba(255,60,50,0.30)" />
-          <stop offset="100%" stopColor="rgba(255,60,50,0)" />
+          <stop className="mask-area-gradient-stop" offset="0%" stopOpacity={0.3} />
+          <stop className="mask-area-gradient-stop" offset="100%" stopOpacity={0} />
         </linearGradient>
       </defs>
       <rect className="mask-area-gradient" x={0} y={0} width={canvasWidth} height={canvasHeight} fill={`url(#${gradId})`} />

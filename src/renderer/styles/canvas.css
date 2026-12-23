@@ -1,7 +1,7 @@
 .canvas-view {
   flex: 1;
   position: relative;
-  background: #141414;
+  background: var(--vn-panel);
   min-width: 0;
   min-height: 0;
 }
@@ -76,7 +76,7 @@
   min-width: 0;
   overflow: hidden;
   cursor: default;
-  border-left: 1px solid #333;
+  border-left: 1px solid var(--vn-border);
 }
 
 .canvas-compare-pane--hidden {
@@ -88,11 +88,11 @@
   top: 10px;
   left: 10px;
   padding: 3px 10px;
-  background: rgba(20, 20, 20, 0.72);
-  border: 1px solid #7ec8e3;
-  border-radius: 4px;
-  color: #7ec8e3;
-  font-size: 12px;
+  background: var(--sb-overlay-badge-bg);
+  border: 1px solid var(--sb-compare);
+  border-radius: var(--vn-radius);
+  color: var(--sb-compare);
+  font-size: var(--vn-font-size);
   pointer-events: none;
 }
 
@@ -117,27 +117,25 @@
   cursor: crosshair;
 }
 
-.canvas-controls {
+/* The bars that float over the canvas (view controls, crop, spot): the panel grey, so the kit's
+   fields show their fill, and a shadow instead of an outline. The corners are concentric with the
+   parts inside (docs/design/guidelines/layout.md). */
+.canvas-controls,
+.crop-controls,
+.spot-controls {
   position: absolute;
-  right: 10px;
   bottom: 10px;
+  padding: var(--vn-gap-related);
+  background: var(--vn-panel);
+  border-radius: calc(var(--vn-radius) + var(--vn-gap-related));
+  box-shadow: 0 1px 4px var(--sb-overlay-shadow);
+}
+
+.canvas-controls {
+  right: 10px;
   display: flex;
-  gap: 6px;
+  gap: var(--vn-gap-related);
   align-items: center;
-  background: rgba(30, 30, 30, 0.85);
-  border: 1px solid #444;
-  border-radius: 6px;
-  padding: 4px 8px;
-}
-
-.canvas-controls button {
-  padding: 2px 8px;
-  font-size: 12px;
-}
-
-.canvas-controls button.active {
-  background: #4a6b9a;
-  border-color: #6a9fe8;
 }
 
 .before-badge {
@@ -145,11 +143,11 @@
   top: 10px;
   left: 10px;
   padding: 3px 10px;
-  background: rgba(20, 20, 20, 0.72);
-  border: 1px solid #f0c674;
-  border-radius: 4px;
-  color: #f0c674;
-  font-size: 12px;
+  background: var(--sb-overlay-badge-bg);
+  border: 1px solid var(--sb-before);
+  border-radius: var(--vn-radius);
+  color: var(--sb-before);
+  font-size: var(--vn-font-size);
   pointer-events: none;
 }
 
@@ -164,24 +162,14 @@
   left: 10px;
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 3px 8px 3px 10px;
-  background: rgba(20, 20, 20, 0.72);
-  border: 1px solid #c299f0;
-  border-radius: 4px;
-  color: #c299f0;
-  font-size: 12px;
+  gap: var(--vn-gap-related);
+  padding: 2px 4px 2px 10px;
+  background: var(--sb-overlay-badge-bg);
+  border: 1px solid var(--sb-inspect);
+  border-radius: var(--vn-radius);
+  color: var(--sb-inspect);
+  font-size: var(--vn-font-size);
   pointer-events: auto;
-}
-
-.canvas-inspect-exit {
-  border: none;
-  background: transparent;
-  color: inherit;
-  font-size: 13px;
-  line-height: 1;
-  cursor: pointer;
-  padding: 0 2px;
 }
 
 /* Embedded-preview-first opening: the ARW's own camera JPEG, filling the
@@ -210,13 +198,13 @@
   top: 10px;
   left: 10px;
   padding: 4px 11px;
-  background: rgba(12, 12, 12, 0.88);
-  border: 2px solid #7ec8e3;
-  border-radius: 4px;
-  color: #cdeeff;
-  font-size: 12px;
+  background: var(--sb-overlay-badge-bg-strong);
+  border: 2px solid var(--sb-compare);
+  border-radius: var(--vn-radius);
+  color: var(--sb-preview-text);
+  font-size: var(--vn-font-size);
   font-weight: 600;
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.5);
+  box-shadow: 0 1px 4px var(--sb-overlay-shadow);
   pointer-events: none;
 }
 
@@ -230,11 +218,11 @@
   align-items: center;
   gap: 8px;
   padding: 8px 16px;
-  background: rgba(18, 18, 18, 0.85);
-  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: var(--sb-overlay-badge-bg-strong);
+  border: 1px solid var(--sb-overlay-badge-border);
   border-radius: 999px;
-  color: #eee;
-  font-size: 13px;
+  color: var(--vn-text);
+  font-size: var(--vn-font-size);
   opacity: 0;
   animation: canvas-loading-chip-in 150ms ease 150ms forwards;
 }
@@ -242,8 +230,8 @@
 .canvas-loading-spinner {
   width: 14px;
   height: 14px;
-  border: 2px solid rgba(255, 255, 255, 0.25);
-  border-top-color: #eee;
+  border: 2px solid var(--sb-overlay-grid-fine);
+  border-top-color: var(--vn-text);
   border-radius: 50%;
   animation: canvas-loading-spin 0.8s linear infinite;
 }
@@ -264,8 +252,8 @@
 }
 
 .canvas-zoom-readout {
-  color: #999;
-  font-size: 12px;
+  color: var(--vn-text-muted);
+  font-size: var(--vn-font-size);
   min-width: 42px;
   text-align: right;
   font-variant-numeric: tabular-nums;
@@ -283,21 +271,21 @@
 
 .crop-mask-part {
   position: absolute;
-  background: rgba(0, 0, 0, 0.6);
+  background: var(--sb-overlay-shade);
   pointer-events: none;
 }
 
 .crop-rect {
   position: absolute;
   box-sizing: border-box;
-  border: 1px solid #fff;
+  border: 1px solid var(--sb-overlay-line);
   /* Round-10 fix pack item 5 ("写真やマスクの色との被り方次第では全く見えなくなる"):
      a plain white 1px border vanishes against a bright/white part of the
      photo — pair it with a dark ring just outside it (box-shadow, not a
      second border, so the rect's own box-sizing/geometry is untouched), same
      two-tone idea MaskShapePreview's under-stroke already uses for SVG
      outlines. */
-  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.6);
+  box-shadow: 0 0 0 1px var(--sb-overlay-edge);
   cursor: move;
   touch-action: none;
 }
@@ -313,7 +301,7 @@
   top: 0;
   bottom: 0;
   width: 1px;
-  background: rgba(255, 255, 255, 0.5);
+  background: var(--sb-overlay-grid);
 }
 
 .crop-thirds-h {
@@ -321,20 +309,20 @@
   left: 0;
   right: 0;
   height: 1px;
-  background: rgba(255, 255, 255, 0.5);
+  background: var(--sb-overlay-grid);
 }
 
 /* Resize/move drags brighten the (always-on) thirds grid for alignment. */
 .crop-thirds--active .crop-thirds-v,
 .crop-thirds--active .crop-thirds-h {
-  background: rgba(255, 255, 255, 0.8);
+  background: var(--sb-overlay-grid-strong);
 }
 
 /* Fine straighten grid shown while a rotate-zone drag is in flight (LR's
    crop-tool behavior): denser (every 5%) but dimmer than the thirds lines,
    so the horizon reference doesn't overpower the image. */
 .crop-grid-fine-line {
-  background: rgba(255, 255, 255, 0.28);
+  background: var(--sb-overlay-grid-fine);
 }
 
 .crop-handle {
@@ -342,16 +330,16 @@
   width: 20px;
   height: 20px;
   margin: -10px;
-  background: #fff;
+  background: var(--sb-overlay-line);
   /* Round-10 fix pack item 5: opaque #333 read fine on a bright image but
      under-contrasted on a dark one — rgba(0,0,0,0.6) + a drop shadow is the
      "white primary, dark two-tone outline" DCC-standard pairing, visible
      against ANY photo content regardless of luminance. Size/hit-area (the
      20px box + the ::after padding below) is unchanged — see item 6 for the
      separate rotate-glyph size bump. */
-  border: 1px solid rgba(0, 0, 0, 0.6);
+  border: 1px solid var(--sb-overlay-edge);
   border-radius: 2px;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.5);
+  box-shadow: 0 1px 3px var(--sb-overlay-shadow);
   touch-action: none;
   transition:
     transform 0.08s ease-out,
@@ -378,14 +366,14 @@
    no JS drag-state needed, since the pointer stays down on the same element
    for the entire gesture in every handler here). */
 .crop-handle:hover {
-  box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.35);
+  box-shadow: 0 0 0 3px var(--sb-overlay-hover-ring);
   transform: scale(1.15);
 }
 
 .crop-handle:active {
-  background: #6a9fe8;
-  border-color: #6a9fe8;
-  box-shadow: 0 0 0 3px rgba(106, 159, 232, 0.45);
+  background: var(--sb-overlay-active);
+  border-color: var(--sb-overlay-active);
+  box-shadow: 0 0 0 3px var(--sb-overlay-active-ring);
 }
 
 .crop-handle-nw {
@@ -512,8 +500,17 @@
      shadow on top gives the glyph the same "subtle shadow" treatment as
      item 5's handles. */
   opacity: 0.7;
-  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.5));
+  filter: drop-shadow(0 1px 2px var(--sb-overlay-shadow));
   transition: opacity 0.1s ease-out;
+}
+
+/* the dark stroke under each light one, the pairing every line on the photo has */
+.crop-rotate-glyph-under {
+  stroke: var(--sb-overlay-edge);
+}
+
+.crop-rotate-glyph-line {
+  stroke: var(--sb-overlay-line);
 }
 
 .crop-rotate-zone:hover .crop-rotate-glyph {
@@ -532,50 +529,59 @@
   height: 10px;
   margin: -5px;
   border-radius: 50%;
-  background: #6a9fe8;
-  border: 1px solid #fff;
+  background: var(--sb-overlay-active);
+  border: 1px solid var(--sb-overlay-line);
   pointer-events: none;
 }
 
 .crop-hint {
-  font-size: 12px;
-  color: #888;
+  font-size: var(--vn-font-size);
+  color: var(--vn-text-inert);
   white-space: nowrap;
 }
 
+/* One `.crop-controls-row` per line of controls, stacked. A row wraps when the canvas is narrower
+   than it (`width: max-content` because a box at left: 50% is otherwise only offered half the
+   canvas), so every control stays inside the view. */
 .crop-controls {
-  position: absolute;
   left: 50%;
-  bottom: 10px;
   transform: translateX(-50%);
   z-index: 7;
   display: flex;
-  align-items: center;
-  gap: 10px;
-  background: rgba(30, 30, 30, 0.85);
-  border: 1px solid #444;
-  border-radius: 6px;
-  padding: 6px 12px;
+  flex-direction: column;
+  gap: var(--vn-gap-control);
+  width: max-content;
+  max-width: calc(100% - 20px);
 }
 
-.crop-controls label {
+.crop-controls-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: var(--vn-gap-related) var(--vn-gap-control);
+}
+
+/* controls that belong together inside a row */
+.crop-controls-group {
   display: flex;
   align-items: center;
-  gap: 6px;
-  font-size: 12px;
-  color: #aaa;
+  gap: var(--vn-gap-related);
+  color: var(--vn-text-muted);
+  font-size: var(--vn-font-size);
 }
 
-.crop-controls input[type='range'] {
-  width: 160px;
-  accent-color: #6a9fe8;
+/* A kit ParamRow in a floating bar: the label and the field sit side by side at their own widths
+   instead of on the inspector's grid. */
+.crop-controls .param-row.sb-param-row,
+.spot-controls .param-row.sb-param-row {
+  display: flex;
+  padding: 0;
 }
 
-.crop-angle-value {
-  font-variant-numeric: tabular-nums;
-  color: #ddd;
-  min-width: 40px;
-  text-align: right;
+.crop-controls .sb-param-row .sb-num,
+.spot-controls .sb-param-row .sb-num {
+  flex: 0 0 160px;
 }
 
 /* ---- mask editing overlay ---- */
@@ -624,10 +630,10 @@
   height: 20px;
   margin: -10px;
   border-radius: 50%;
-  background: #fff;
-  border: 1px solid rgba(0, 0, 0, 0.6);
+  background: var(--sb-overlay-line);
+  border: 1px solid var(--sb-overlay-edge);
   cursor: move;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.5);
+  box-shadow: 0 1px 3px var(--sb-overlay-shadow);
 }
 
 .mask-handle-rim {
@@ -635,10 +641,10 @@
   height: 20px;
   margin: -10px;
   border-radius: 50%;
-  background: #fff;
-  border: 1px solid rgba(0, 0, 0, 0.6);
+  background: var(--sb-overlay-line);
+  border: 1px solid var(--sb-overlay-edge);
   cursor: ew-resize;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.5);
+  box-shadow: 0 1px 3px var(--sb-overlay-shadow);
 }
 
 .mask-handle-endpoint {
@@ -646,9 +652,9 @@
   height: 20px;
   margin: -10px;
   border-radius: 50%;
-  background: #fff;
-  border: 1px solid rgba(0, 0, 0, 0.6);
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.5);
+  background: var(--sb-overlay-line);
+  border: 1px solid var(--sb-overlay-edge);
+  box-shadow: 0 1px 3px var(--sb-overlay-shadow);
   cursor: move;
 }
 
@@ -662,9 +668,9 @@
 .mask-handle-center:active,
 .mask-handle-rim:active,
 .mask-handle-endpoint:active {
-  background: #6a9fe8;
-  border-color: #6a9fe8;
-  box-shadow: 0 0 0 3px rgba(106, 159, 232, 0.45);
+  background: var(--sb-overlay-active);
+  border-color: var(--sb-overlay-active);
+  box-shadow: 0 0 0 3px var(--sb-overlay-active-ring);
 }
 
 /* Live preview while dragging a new local-adjustment shape (draw-to-create
@@ -682,7 +688,7 @@
 }
 
 .mask-draw-overlay-center {
-  fill: #8ab4f8;
+  fill: var(--sb-spot-dst);
 }
 
 /* ---- LR-style mask AREA preview (UX pack C §5), shared by MaskDrawOverlay
@@ -701,7 +707,7 @@
    Lightroom's convention) — a white wash was ambiguous against highlights
    (user round-4 feedback). Guide lines/outlines stay white+understroke. */
 .mask-area-fill {
-  fill: rgba(255, 60, 50, 0.28);
+  fill: var(--sb-mask-fill);
   stroke: none;
 }
 
@@ -709,31 +715,38 @@
   pointer-events: none;
 }
 
+.mask-area-gradient-stop {
+  stop-color: var(--sb-mask);
+}
+
 .mask-area-outline-under,
 .mask-area-line-under {
   fill: none;
-  stroke: rgba(0, 0, 0, 0.5);
+  stroke: var(--sb-overlay-shadow);
   stroke-width: 3;
   vector-effect: non-scaling-stroke;
 }
 
 .mask-area-outline {
   fill: none;
-  stroke: rgba(255, 255, 255, 0.9);
+  stroke: var(--sb-overlay-line);
+  stroke-opacity: 0.9;
   stroke-width: 1.5;
   vector-effect: non-scaling-stroke;
 }
 
 .mask-area-feather {
   fill: none;
-  stroke: rgba(255, 255, 255, 0.7);
+  stroke: var(--sb-overlay-line);
+  stroke-opacity: 0.7;
   stroke-width: 1;
   stroke-dasharray: 4 3;
   vector-effect: non-scaling-stroke;
 }
 
 .mask-area-line {
-  stroke: rgba(255, 255, 255, 0.85);
+  stroke: var(--sb-overlay-line);
+  stroke-opacity: 0.85;
   vector-effect: non-scaling-stroke;
 }
 
@@ -748,7 +761,8 @@
 
 .mask-area-line-0 {
   stroke-width: 1;
-  stroke: rgba(255, 255, 255, 0.55);
+  stroke: var(--sb-overlay-line);
+  stroke-opacity: 0.55;
 }
 
 /* ---- spot-removal editing overlay (task #50) ---- */
@@ -771,14 +785,14 @@
 }
 
 .spot-connector {
-  stroke: rgba(240, 198, 116, 0.6);
+  stroke: var(--sb-spot-connector);
   stroke-width: 1;
   stroke-dasharray: 3 3;
   vector-effect: non-scaling-stroke;
 }
 
 .spot-connector.selected {
-  stroke: #f0c674;
+  stroke: var(--sb-spot-src);
   stroke-width: 1.5;
 }
 
@@ -803,16 +817,16 @@
    as MaskShapePreview's dark-under-stroke pairing generalized to a colored
    primary stroke. */
 .spot-handle-dst {
-  background: rgba(138, 180, 248, 0.18);
-  border: 1.5px solid #8ab4f8;
-  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.6), 0 0 0 3px rgba(255, 255, 255, 0.35);
+  background: var(--sb-spot-dst-fill);
+  border: 1.5px solid var(--sb-spot-dst);
+  box-shadow: 0 0 0 1px var(--sb-overlay-edge), 0 0 0 3px var(--sb-overlay-hover-ring);
   cursor: move;
 }
 
 .spot-handle-src {
-  background: rgba(240, 198, 116, 0.12);
-  border: 1.5px dashed #f0c674;
-  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.6), 0 0 0 3px rgba(255, 255, 255, 0.35);
+  background: var(--sb-spot-src-fill);
+  border: 1.5px dashed var(--sb-spot-src);
+  box-shadow: 0 0 0 1px var(--sb-overlay-edge), 0 0 0 3px var(--sb-overlay-hover-ring);
   cursor: move;
 }
 
@@ -840,31 +854,31 @@
 .spot-handle-dst:hover,
 .spot-handle-src:hover {
   border-width: 2.5px;
-  box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.2);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--sb-overlay-line) 20%, transparent);
 }
 
 .spot-handle-dst.selected,
 .spot-handle-src.selected {
-  border-color: #fff;
+  border-color: var(--sb-overlay-line);
   border-width: 2px;
 }
 
 .spot-handle-dst:active,
 .spot-handle-src:active {
-  border-color: #6a9fe8;
-  box-shadow: 0 0 0 3px rgba(106, 159, 232, 0.45);
+  border-color: var(--sb-overlay-active);
+  box-shadow: 0 0 0 3px var(--sb-overlay-active-ring);
 }
 
 .spot-handle-rim {
   width: 20px;
   height: 20px;
   margin: -10px;
-  background: #fff;
+  background: var(--sb-overlay-line);
   /* Round-10 fix pack item 5: same white-fill + dark-outline + drop-shadow
      treatment as .crop-handle/.mask-handle — this is a plain grab-dot, not a
      semantically-colored circle like .spot-handle-dst/src above. */
-  border: 1px solid rgba(0, 0, 0, 0.6);
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.5);
+  border: 1px solid var(--sb-overlay-edge);
+  box-shadow: 0 1px 3px var(--sb-overlay-shadow);
   cursor: ew-resize;
   transition: transform 0.08s ease-out, box-shadow 0.08s ease-out, background 0.08s ease-out, border-color 0.08s ease-out;
 }
@@ -880,48 +894,19 @@
 
 .spot-handle-rim:hover {
   transform: scale(1.15);
-  box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.35);
+  box-shadow: 0 0 0 3px var(--sb-overlay-hover-ring);
 }
 
 .spot-handle-rim:active {
-  background: #6a9fe8;
-  border-color: #6a9fe8;
-  box-shadow: 0 0 0 3px rgba(106, 159, 232, 0.45);
+  background: var(--sb-overlay-active);
+  border-color: var(--sb-overlay-active);
+  box-shadow: 0 0 0 3px var(--sb-overlay-active-ring);
 }
 
 .spot-controls {
-  position: absolute;
   left: 50%;
-  bottom: 10px;
   transform: translateX(-50%);
   z-index: 7;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  background: rgba(30, 30, 30, 0.85);
-  border: 1px solid #444;
-  border-radius: 6px;
-  padding: 6px 12px;
-}
-
-.spot-controls label {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 12px;
-  color: #aaa;
-}
-
-.spot-controls input[type='range'] {
-  width: 160px;
-  accent-color: #f0c674;
-}
-
-.spot-radius-value {
-  font-variant-numeric: tabular-nums;
-  color: #ddd;
-  min-width: 40px;
-  text-align: right;
 }
 
 /* Round-10 fix pack item 7: transient "brush radius changed" readout near the
@@ -934,11 +919,11 @@
   position: fixed;
   transform: translate(14px, 14px);
   padding: 3px 8px;
-  background: rgba(18, 18, 18, 0.88);
-  border: 1px solid rgba(255, 255, 255, 0.18);
-  border-radius: 4px;
-  color: #eee;
-  font-size: 12px;
+  background: var(--sb-overlay-badge-bg-strong);
+  border: 1px solid var(--sb-overlay-badge-border);
+  border-radius: var(--vn-radius);
+  color: var(--vn-text);
+  font-size: var(--vn-font-size);
   font-variant-numeric: tabular-nums;
   pointer-events: none;
   z-index: 8;
@@ -958,22 +943,22 @@
 }
 
 .spot-draw-overlay-connector {
-  stroke: rgba(240, 198, 116, 0.6);
+  stroke: var(--sb-spot-connector);
   stroke-width: 1;
   stroke-dasharray: 3 3;
   vector-effect: non-scaling-stroke;
 }
 
 .spot-draw-overlay-dst {
-  fill: rgba(138, 180, 248, 0.18);
-  stroke: #8ab4f8;
+  fill: var(--sb-spot-dst-fill);
+  stroke: var(--sb-spot-dst);
   stroke-width: 1.5;
   vector-effect: non-scaling-stroke;
 }
 
 .spot-draw-overlay-src {
-  fill: rgba(240, 198, 116, 0.12);
-  stroke: #f0c674;
+  fill: var(--sb-spot-src-fill);
+  stroke: var(--sb-spot-src);
   stroke-width: 1.5;
   stroke-dasharray: 4 3;
   vector-effect: non-scaling-stroke;
@@ -997,27 +982,27 @@
 
 .spot-brush-cursor-ring-under {
   fill: none;
-  stroke: rgba(0, 0, 0, 0.6);
+  stroke: var(--sb-overlay-edge);
   stroke-width: 3;
   vector-effect: non-scaling-stroke;
 }
 
 .spot-brush-cursor-ring {
   fill: none;
-  stroke: #fff;
+  stroke: var(--sb-overlay-line);
   stroke-width: 1.3;
   vector-effect: non-scaling-stroke;
 }
 
 .spot-brush-cursor-cross-under {
-  stroke: rgba(0, 0, 0, 0.6);
+  stroke: var(--sb-overlay-edge);
   stroke-width: 2.6;
   stroke-linecap: round;
   vector-effect: non-scaling-stroke;
 }
 
 .spot-brush-cursor-cross {
-  stroke: #fff;
+  stroke: var(--sb-overlay-line);
   stroke-width: 1.3;
   stroke-linecap: round;
   vector-effect: non-scaling-stroke;
@@ -1030,8 +1015,12 @@
   align-items: center;
   justify-content: center;
   pointer-events: none;
-  color: #777;
-  font-size: 14px;
+  color: var(--vn-text-muted);
+  font-size: var(--vn-font-size);
+}
+
+.canvas-error {
+  color: var(--vn-error);
 }
 
 .histogram {
@@ -1090,9 +1079,9 @@
   position: absolute;
   z-index: 20;
   pointer-events: none;
-  border: 1px solid #000;
-  background: #1b1c1e;
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.5);
+  border: 1px solid var(--sb-loupe-border);
+  background: var(--sb-loupe-bg);
+  box-shadow: 0 4px 14px var(--sb-overlay-shadow);
 }
 .pixel-loupe-grid {
   display: block;
@@ -1112,9 +1101,9 @@
   white-space: nowrap;
   font: 11px/1 ui-monospace, monospace;
   font-variant-numeric: tabular-nums;
-  color: #e7e6e2;
+  color: var(--sb-loupe-text);
 }
 .pixel-loupe-xy {
   grid-column: 1 / -1;
-  color: #9b9da1;
+  color: var(--sb-loupe-text-dim);
 }

@@ -33,6 +33,7 @@ import { existsSync, readFileSync, unlinkSync } from 'node:fs';
 import { _electron as electron } from 'playwright';
 import { ensureTestProjectEnv, lookPathFor } from './lib/testProject.mjs';
 import { anchorToUvRef, perspectiveFrameRef, radialFalloffRef, srgbDecodeRef, uvToAnchorRef } from './lib/perspectiveRef.mjs';
+import { setNumber } from './lib/ui.mjs';
 
 // never steal focus while the suite runs (see testMode in src/main/index.ts)
 process.env.SILVERBOX_TEST = '1';
@@ -97,6 +98,8 @@ try {
       setter.call(el, String(v));
       el.dispatchEvent(new Event('input', { bubbles: true }));
     }, value);
+  // The canvas strip's radius field reads in % of the frame's longer side; `radius` stays 0..1 here.
+  const setSpotRadius = (radius) => setNumber(page.locator('[data-testid="spot-radius-slider"]'), Number((radius * 100).toFixed(3)));
   const edgeList = (g) => g.edges.map((e) => `${e.source}->${e.target}${e.targetHandle ? ':' + e.targetHandle : ''}`).sort();
 
   /** Mean brightness (0..1) of a crop of the CURRENT preview's ENCODED output — a real GPU readback, not a lossy screenshot. */
@@ -331,7 +334,7 @@ try {
   // still identity here (the §1 anchor rotate check runs later in this
   // file), so anchor radius == output radius exactly.
   check('spot 0 is selected heading into the slider check', (await spotState()).selectedIndex === 0, (await spotState()).selectedIndex);
-  const sliderLabelText = await page.locator('[data-testid="spot-controls"] label').innerText();
+  const sliderLabelText = await page.locator('[data-testid="spot-controls"] .param-label').innerText();
   check('slider label reads "Spot radius" while a spot is selected (legible state, not just "Brush radius")', sliderLabelText.includes('Spot radius'), sliderLabelText);
   const brushRadiusBeforeSlider = (await spotState()).brushRadius;
   const anchorRadiusBeforeSlider = (await spotsState(spotsNodeId)).spots[0].radius;
@@ -340,9 +343,9 @@ try {
   await slider.scrollIntoViewIfNeeded();
   // Three ticks of ONE slider session (mirrors CropOverlay's angle-slider
   // coalescing pattern) should land as exactly one undo entry.
-  await setRangeValue('spot-radius-slider', 0.09);
-  await setRangeValue('spot-radius-slider', 0.1);
-  await setRangeValue('spot-radius-slider', 0.11);
+  await setSpotRadius(0.09);
+  await setSpotRadius(0.1);
+  await setSpotRadius(0.11);
   const anchorRadiusAfterSlider = (await spotsState(spotsNodeId)).spots[0].radius;
   check('slider tick moved spots[0].radius (anchor space, identity geometry ⇒ equals the output-space slider value)', Math.abs(anchorRadiusAfterSlider - 0.11) < 0.005, {
     before: anchorRadiusBeforeSlider,
@@ -365,10 +368,10 @@ try {
   await setSpotModeUi(false);
   await setSpotModeUi(true);
   check('no selection after the mode toggle', (await spotState()).selectedIndex === null, (await spotState()).selectedIndex);
-  const noSelLabelText = await page.locator('[data-testid="spot-controls"] label').innerText();
+  const noSelLabelText = await page.locator('[data-testid="spot-controls"] .param-label').innerText();
   check('slider label reverts to "Brush radius" with nothing selected', noSelLabelText.includes('Brush radius'), noSelLabelText);
   const anchorRadiusBeforeNoSelSlider = (await spotsState(spotsNodeId)).spots[0].radius;
-  await setRangeValue('spot-radius-slider', 0.05);
+  await setSpotRadius(0.05);
   const brushRadiusAfterNoSelSlider = (await spotState()).brushRadius;
   check('with nothing selected, the slider only moves spotState().brushRadius', Math.abs(brushRadiusAfterNoSelSlider - 0.05) < 0.005, brushRadiusAfterNoSelSlider);
   const anchorRadiusAfterNoSelSlider = (await spotsState(spotsNodeId)).spots[0].radius;
@@ -835,7 +838,7 @@ try {
   });
   await setRangeValue('spot-inspector-radius', 0.1);
   const anchorA = (await spotsState(spotsNodeId)).spots[0].radius;
-  await setRangeValue('spot-radius-slider', 0.1);
+  await setSpotRadius(0.1);
   const anchorB = (await spotsState(spotsNodeId)).spots[0].radius;
   check(
     'the inspector radius slider and the canvas radius slider write the IDENTICAL anchor value for the identical output value (same conversion path)',
