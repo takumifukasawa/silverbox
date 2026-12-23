@@ -25,7 +25,20 @@
  * and custom WGSL nodes — it has NO CPU mirror. See graphDoc.ts's buildPlan
  * (cpu: null whenever any spot is present) and planHasCpuReference, which
  * flips to false automatically via that null (no extra wiring needed).
+ *
+ * Perspective (docs/brief-bank/perspective.md, "マスクとスポット"): with a
+ * non-zero keystone SPOTS_PERSP_WGSL (`spots/clone-persp`) replaces
+ * SPOTS_WGSL. Each output pixel centre is mapped back to anchor space (the
+ * uv→anchor matrix from anchorSpace.ts's anchorPerspectiveMap), the STORED
+ * spot circles are tested there in oriented-frame px, and the clone source
+ * is `anchor + (src − dst)`, forward-mapped to the output frame with the
+ * exact inverse matrix and read ONCE at the nearest texel (no bilinear: a
+ * filtered read would soften the grain inside the cloned circle only). A
+ * spot whose weight is 0 at this pixel does not read at all, and a pixel or
+ * source behind the horizon (denominator ≤ PERSPECTIVE_W_MIN) never
+ * contributes.
  */
+import { mat3RowMajorToWgslColumns, PERSPECTIVE_W_MIN, type Mat3 } from './perspective';
 import { nodePassWgsl } from './wgslCommon';
 
 export const SPOTS_KIND = 'spots';
@@ -198,6 +211,98 @@ struct SpotsParams {
       let samplePos = vec2i(clamp(in.pos.xy + (srcPx - dstPx), vec2f(0.0), dims - vec2f(1.0)));
       let cloned = textureLoad(src, samplePos, 0).rgb;
       result = mix(result, cloned, t);
+    }
+    c = result;
+  }
+`,
+});
+
+/**
+ * Perspective map for one spots pass (buildPlan builds it from
+ * anchorSpace.ts's AnchorPerspectiveMap): `uvToAnchor` takes an output pixel
+ * centre (pos / dims) to homogeneous anchor px of the oriented `W`×`H`
+ * frame, `anchorToUv` is its exact inverse (output uv × w, w).
+ */
+export interface SpotsPerspective {
+  uvToAnchor: Mat3;
+  anchorToUv: Mat3;
+  W: number;
+  H: number;
+}
+
+/**
+ * Pack up to SPOTS_CAP STORED (anchor-space) spots + the perspective map
+ * into the uniform SPOTS_PERSP_WGSL consumes: the two matrices as WGSL's
+ * padded column-major mat3x3f (12 floats each), then `count`, then
+ * SPOTS_CAP slots of 2 vec4f — p0 = (dst px, src − dst px), p1 = (radius px,
+ * feather, 0, 0), all in oriented-frame px (radius × max(W, H)).
+ */
+export function packSpotsPerspUniform(spots: Spot[], persp: SpotsPerspective): Float32Array {
+  const { W, H } = persp;
+  const maxDim = Math.max(W, H);
+  const count = Math.min(spots.length, SPOTS_CAP);
+  const f = new Float32Array(28 + SPOTS_CAP * 8);
+  f.set(mat3RowMajorToWgslColumns(persp.uvToAnchor), 0);
+  f.set(mat3RowMajorToWgslColumns(persp.anchorToUv), 12);
+  f[24] = count;
+  for (let i = 0; i < count; i++) {
+    const s = spots[i]!;
+    const base = 28 + i * 8;
+    f[base + 0] = s.dx * W;
+    f[base + 1] = s.dy * H;
+    f[base + 2] = (s.sx - s.dx) * W;
+    f[base + 3] = (s.sy - s.dy) * H;
+    f[base + 4] = s.radius * maxDim;
+    f[base + 5] = s.feather;
+  }
+  return f;
+}
+
+/**
+ * Clone-circle pass under perspective (see the file doc comment). Same
+ * weight formula and list-order `mix` as SPOTS_WGSL; only the space the
+ * circle is tested in and the source position differ.
+ */
+export const SPOTS_PERSP_WGSL = nodePassWgsl({
+  uniformDecl: /* wgsl */ `
+struct Spot {
+  p0: vec4f, // xy = dst centre, zw = src - dst (anchor px of the oriented frame)
+  p1: vec4f, // x = radius (anchor px), y = feather, zw unused
+}
+struct SpotsPerspParams {
+  m: mat3x3f,    // output uv -> homogeneous anchor px
+  mInv: mat3x3f, // anchor px -> homogeneous output uv (third component = forward w)
+  count: vec4f,  // x = spot count (as f32; truncated to i32 below), yzw unused
+  spots: array<Spot, ${SPOTS_CAP}>,
+}
+@group(0) @binding(1) var<uniform> u: SpotsPerspParams;
+const PERSPECTIVE_W_MIN: f32 = ${PERSPECTIVE_W_MIN};
+`,
+  body: /* wgsl */ `
+  {
+    let dims = vec2f(textureDimensions(src));
+    let count = i32(u.count.x);
+    var result = c;
+    let h = u.m * vec3f(in.pos.xy / dims, 1.0);
+    if (h.z > PERSPECTIVE_W_MIN) {
+      let a = h.xy / h.z;
+      for (var i = 0; i < count; i = i + 1) {
+        let spot = u.spots[i];
+        let radius = spot.p1.x;
+        let feather = spot.p1.y;
+        let dist = length(a - spot.p0.xy);
+        let e0 = radius * (1.0 - feather);
+        let e1 = max(radius, e0 + 0.0001);
+        let t = 1.0 - smoothstep(e0, e1, dist);
+        if (t > 0.0) {
+          let g = u.mInv * vec3f(a + spot.p0.zw, 1.0);
+          if (g.z > PERSPECTIVE_W_MIN) {
+            let samplePos = vec2i(clamp(g.xy / g.z * dims, vec2f(0.0), dims - vec2f(1.0)));
+            let cloned = textureLoad(src, samplePos, 0).rgb;
+            result = mix(result, cloned, t);
+          }
+        }
+      }
     }
     c = result;
   }

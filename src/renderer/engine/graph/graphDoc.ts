@@ -21,8 +21,29 @@ import {
 } from './customShaderNode';
 import { DEFAULT_WB_MODEL, type WbModel } from '../color/whiteBalance';
 import { sanitizeCurvePoints } from '../color/toneCurve';
-import { cpuMaskShape, defaultMaskParams, MASK_KIND, MASK_WGSL, packMaskUniform, sanitizeMaskParams, type MaskParams, type MaskShape } from './maskNode';
-import { defaultSpotsParams, packSpotsUniform, sanitizeSpotsParams, SPOTS_KIND, SPOTS_WGSL, type SpotsParams, type Spot } from './spotsNode';
+import {
+  cpuMaskShape,
+  defaultMaskParams,
+  MASK_KIND,
+  MASK_PERSP_WGSL,
+  MASK_WGSL,
+  packMaskPerspUniform,
+  packMaskUniform,
+  sanitizeMaskParams,
+  type MaskParams,
+  type MaskShape,
+} from './maskNode';
+import {
+  defaultSpotsParams,
+  packSpotsPerspUniform,
+  packSpotsUniform,
+  sanitizeSpotsParams,
+  SPOTS_KIND,
+  SPOTS_PERSP_WGSL,
+  SPOTS_WGSL,
+  type SpotsParams,
+  type Spot,
+} from './spotsNode';
 import { defaultImageParams, IMAGE_KIND, imageBaseName, sanitizeImageParams, type ImageParams } from './imageNode';
 import { defaultExternalParams, EXTERNAL_KIND, isIdentityExternal, sanitizeExternalParams, type ExternalParams } from './externalNode';
 import { defaultDenoiseParams, DENOISE_KIND, isIdentityDenoise, sanitizeDenoiseParams, type DenoiseParams } from './denoiseNode';
@@ -44,7 +65,7 @@ import {
   type LocalToneParams,
 } from './localToneNode';
 import { REROUTE_KIND } from './rerouteNode';
-import { maskShapeAnchorToOutput, maskShapeOutputToAnchor, spotAnchorToOutput, spotOutputToAnchor } from './anchorSpace';
+import { anchorPerspectiveMap, maskShapeAnchorToOutput, maskShapeOutputToAnchor, spotAnchorToOutput, spotOutputToAnchor } from './anchorSpace';
 import type { ExportColorSpace, ExportMetadataPolicy, PhotoFlag } from '../../../../shared/ipc';
 // Type-only — presetFamilies.ts imports runtime symbols (DEVELOP_KIND etc.)
 // FROM this module, so a value-level import back here would be circular;
@@ -1620,6 +1641,12 @@ export function buildPlan(doc: GraphDoc, ctx?: CompileContext): RenderPlan {
     orientedForAnchor ? maskShapeAnchorToOutput(shape, geometry, orientedForAnchor.width, orientedForAnchor.height) : shape;
   const toOutputSpot = (spot: Spot) =>
     orientedForAnchor ? spotAnchorToOutput(spot, geometry, orientedForAnchor.width, orientedForAnchor.height) : spot;
+  // Non-zero perspective: the map is projective, so radial/linear masks and
+  // spots are NOT converted — their `-persp` passes evaluate the stored
+  // anchor-space shapes per pixel through this map (anchorSpace.ts,
+  // maskNode.ts, spotsNode.ts). Null at zero perspective or without source
+  // dims (thumbnails), which keeps today's passes byte for byte.
+  const perspMap = orientedForAnchor ? anchorPerspectiveMap(geometry, orientedForAnchor.width, orientedForAnchor.height) : null;
 
   const steps: PlanStep[] = [];
   const memo = new Map<string, number>();
@@ -1778,17 +1805,38 @@ export function buildPlan(doc: GraphDoc, ctx?: CompileContext): RenderPlan {
         // input (`src`) is read only for frame-size context by the shader/
         // CPU mirror; its color is ignored entirely.
         const shapes = node.mask?.shapes ?? defaultMaskParams().shapes;
-        // Convert the STORED anchor-space shape into the output frame the pass
-        // evaluates in; the GPU uniform AND the CPU mirror both use this same
-        // converted shape, so the GPU/CPU parity check stays green untouched.
-        const shape = toOutputMaskShape(shapes[0] ?? defaultMaskParams().shapes[0]!);
-        steps.push({
-          nodeId: id,
-          type: 'passes',
-          passes: [{ shaderId: 'mask/analytic', wgsl: MASK_WGSL, uniforms: packMaskUniform(shape).buffer as ArrayBuffer }],
-          src,
-          cpu: (px, x, y, w, h) => cpuMaskShape(shape, px, x, y, w, h),
-        });
+        const stored = shapes[0] ?? defaultMaskParams().shapes[0]!;
+        if (perspMap && stored.type !== 'colorKey') {
+          // Perspective: the STORED anchor-space shape goes to the pass as is,
+          // evaluated per pixel in anchor space (maskNode.ts's
+          // MASK_PERSP_WGSL); the CPU mirror takes the same path.
+          const persp = { uvToAnchor: perspMap.uvToAnchor, W: perspMap.W, H: perspMap.H };
+          steps.push({
+            nodeId: id,
+            type: 'passes',
+            passes: [
+              {
+                shaderId: 'mask/analytic-persp',
+                wgsl: MASK_PERSP_WGSL,
+                uniforms: packMaskPerspUniform(stored, persp).buffer as ArrayBuffer,
+              },
+            ],
+            src,
+            cpu: (px, x, y, w, h) => cpuMaskShape(stored, px, x, y, w, h, persp),
+          });
+        } else {
+          // Convert the STORED anchor-space shape into the output frame the pass
+          // evaluates in; the GPU uniform AND the CPU mirror both use this same
+          // converted shape, so the GPU/CPU parity check stays green untouched.
+          const shape = toOutputMaskShape(stored);
+          steps.push({
+            nodeId: id,
+            type: 'passes',
+            passes: [{ shaderId: 'mask/analytic', wgsl: MASK_WGSL, uniforms: packMaskUniform(shape).buffer as ArrayBuffer }],
+            src,
+            cpu: (px, x, y, w, h) => cpuMaskShape(shape, px, x, y, w, h),
+          });
+        }
         index = steps.length - 1;
       } else if (node.kind === SPOTS_KIND) {
         // Spot removal (task #50): empty list = bit-exact pass-through, same
@@ -1802,17 +1850,21 @@ export function buildPlan(doc: GraphDoc, ctx?: CompileContext): RenderPlan {
           index = src;
         } else {
           // Stored in anchor space; convert each spot into the output frame the
-          // pass evaluates in (see the mask branch above / anchorSpace.ts).
-          const outSpots = spotsParams.spots.map(toOutputSpot);
-          steps.push({
-            nodeId: id,
-            type: 'passes',
-            passes: [
-              { shaderId: 'spots/clone', wgsl: SPOTS_WGSL, uniforms: packSpotsUniform(outSpots).buffer as ArrayBuffer },
-            ],
-            src,
-            cpu: null,
-          });
+          // pass evaluates in (see the mask branch above / anchorSpace.ts) —
+          // or, under perspective, hand the stored spots and the map to the
+          // per-pixel anchor-space pass (spotsNode.ts's SPOTS_PERSP_WGSL).
+          const pass = perspMap
+            ? {
+                shaderId: 'spots/clone-persp',
+                wgsl: SPOTS_PERSP_WGSL,
+                uniforms: packSpotsPerspUniform(spotsParams.spots, perspMap).buffer as ArrayBuffer,
+              }
+            : {
+                shaderId: 'spots/clone',
+                wgsl: SPOTS_WGSL,
+                uniforms: packSpotsUniform(spotsParams.spots.map(toOutputSpot)).buffer as ArrayBuffer,
+              };
+          steps.push({ nodeId: id, type: 'passes', passes: [pass], src, cpu: null });
           index = steps.length - 1;
         }
       } else if (node.kind === EXTERNAL_KIND) {
