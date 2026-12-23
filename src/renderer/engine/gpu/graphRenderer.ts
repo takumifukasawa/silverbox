@@ -21,6 +21,7 @@
  */
 import type { PreparedImage } from '../decoder/decodeWorker';
 import { isIdentityLens, orientedDims, type RenderPlan } from '../graph/graphDoc';
+import { perspectiveK, PERSPECTIVE_W_MIN } from '../graph/perspective';
 import {
   distortionNormalizer,
   DISTORTION_KNOT_SCALE,
@@ -887,8 +888,19 @@ fn cs(@builtin(global_invocation_id) gid: vec3u) {
  *   4. vignetting recovery in LINEAR space on the sampled color, using rn of
  *      q' (the DISTORTION-CORRECTED position, before the CA offset):
  *      gain = 1 + vignette * (LENS_VIG_R2 * rn² + LENS_VIG_R4 * rn⁴)
+ *
+ * Two variants from this one function (docs/brief-bank/perspective.md):
+ * `false` is the shader as it was before perspective existed, byte for byte
+ * (pinned by a hash in graphRenderer.resample.test.ts), with a 48-byte
+ * uniform; `true` adds `p3` (perspective k, 64-byte uniform) and replaces
+ * step 1's inverse map with perspective.ts's inverse: v = p − O,
+ * d = 1 − k·v, q = O + rot(v/d, −a). Lens correction then runs on q
+ * unchanged, and it is still ONE resample pass. A zero-perspective plan
+ * never carries `plan.geometry.perspective`, so it keeps the `false`
+ * pipeline (see resampleUniformData / resamplePass).
  */
-const RESAMPLE_SHADER = /* wgsl */ `
+export function resampleShader(perspective: boolean): string {
+  return /* wgsl */ `
 @group(0) @binding(0) var src: texture_2d<f32>;
 @group(0) @binding(1) var geomSampler: sampler;
 struct ResampleParams {
@@ -897,7 +909,13 @@ struct ResampleParams {
   // x = angleRad, y = distortion k, z = CA red k, w = CA blue k
   p1: vec4f,
   // x = vignette amount (vignette/100, 0..1), y = quarterTurns (0..3), z = flipH (0.0/1.0), w unused
-  p2: vec4f,
+  p2: vec4f,${
+    perspective
+      ? `
+  // xy = perspective k (1/px of the ORIENTED frame, perspective.ts's perspectiveK), zw unused
+  p3: vec4f,`
+      : ''
+  }
 }
 @group(0) @binding(2) var<uniform> u: ResampleParams;
 
@@ -985,8 +1003,21 @@ fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {
   let cropOrigin = u.p0.xy * orientedDims;
   let orientedCenter = orientedDims * 0.5;
   let cornerRadius = length(orientedCenter);
-  let p = cropOrigin + pos.xy;
-  let q = rotate(p - orientedCenter, -u.p1.x) + orientedCenter;
+  let p = cropOrigin + pos.xy;${
+    perspective
+      ? `
+  // 1b. perspective inverse (perspective.ts): v = p − O, d = 1 − k·v,
+  // q = O + rot(v/d, −a). d ≤ PERSPECTIVE_W_MIN is behind the horizon —
+  // unreachable inside [0,1] crops (d ≥ 0.293), guarded anyway.
+  let v = p - orientedCenter;
+  let pd = 1.0 - dot(u.p3.xy, v);
+  if (pd <= ${PERSPECTIVE_W_MIN}) {
+    return vec4f(0.0, 0.0, 0.0, 1.0);
+  }
+  let q = rotate(v / pd, -u.p1.x) + orientedCenter;`
+      : `
+  let q = rotate(p - orientedCenter, -u.p1.x) + orientedCenter;`
+  }
 
   // 2. lens distortion (oriented frame). Manual polynomial × embedded-profile
   // spline (hdr.x, normalized by the edge-max s = cfg.x): both are radial
@@ -1050,6 +1081,50 @@ fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {
   return vec4f(r * gain, g * gain, b * gain, 1.0);
 }
 `;
+}
+
+/**
+ * Packs geometry (or its identity default) + lens (or its identity default)
+ * into the resample pass's uniform: 12 floats (48 bytes, resampleShader
+ * `false`) without perspective, 16 floats (64 bytes, the `true` variant,
+ * `p3.xy` = k) when `geometry.perspective` is present. The length IS the
+ * variant: resamplePass picks the pipeline from it. k comes only from
+ * perspective.ts's perspectiveK, against the ORIENTED dims of `srcWidth` ×
+ * `srcHeight` (k is in 1/px, so a preview-scale source and the full-res
+ * export get the same normalized mapping).
+ */
+export function resampleUniformData(
+  geometry: PlanGeometry | undefined,
+  lens: PlanLens | undefined,
+  srcWidth: number,
+  srcHeight: number
+): Float32Array {
+  const perspective = geometry?.perspective;
+  const data = new Float32Array(perspective ? 16 : 12);
+  data[0] = geometry?.crop.x ?? 0;
+  data[1] = geometry?.crop.y ?? 0;
+  data[2] = srcWidth;
+  data[3] = srcHeight;
+  data[4] = geometry?.angleRad ?? 0;
+  data[5] = lens ? LENS_DISTORTION_STRENGTH * (lens.distortion / 100) : 0;
+  data[6] = lens ? LENS_CA_STRENGTH * (lens.caRed / 100) : 0;
+  data[7] = lens ? LENS_CA_STRENGTH * (lens.caBlue / 100) : 0;
+  data[8] = lens ? lens.vignette / 100 : 0;
+  data[9] = geometry?.orientation.quarterTurns ?? 0;
+  data[10] = geometry?.orientation.flipH ? 1 : 0;
+  if (geometry && perspective) {
+    const od = orientedDims(srcWidth, srcHeight, geometry.orientation);
+    const [kx, ky] = perspectiveK(perspective, od.width, od.height);
+    data[12] = kx;
+    data[13] = ky;
+  }
+  return data;
+}
+
+/** Whether a packed resample uniform selects the perspective variant (see resampleUniformData). */
+export function isPerspectiveResampleUniform(data: Float32Array): boolean {
+  return data.length === 16;
+}
 
 /**
  * SHA-256 hex digest via the Web Crypto API (available in both the render
@@ -1222,6 +1297,8 @@ export interface RendererStats {
   execStepCount: number;
   /** rgba16float step output textures currently held. */
   stepTextureCount: number;
+  /** Whether the perspective resample pipeline (resampleShader(true)) has been created — false for as long as no plan carried perspective. */
+  resamplePerspectivePipelineCreated: boolean;
 }
 
 export class GraphRenderer {
@@ -1308,7 +1385,11 @@ export class GraphRenderer {
   private resampleUniform: GPUBuffer | null = null;
   /** Profile knot tables uniform (binding 3 of the resample pass); present whenever the resample pass runs. */
   private resampleProfileUniform: GPUBuffer | null = null;
+  /** The pipeline the preview's resample pass uses this plan (set with resampleUniform by applyGraph via resamplePass). */
+  private resampleActivePipeline: GPURenderPipeline | null = null;
   private resamplePipelineCache: GPURenderPipeline | null = null;
+  /** Perspective variant (resampleShader(true)) — created lazily, only when a plan carries perspective. */
+  private resamplePerspectivePipelineCache: GPURenderPipeline | null = null;
   private resampleSamplerCache: GPUSampler | null = null;
   /** Export-only encode pipelines, keyed by shader id ('encode/srgb' | 'encode/p3'); the preview's own pipelines are separate fixed fields above. */
   private exportEncodePipelines = new Map<string, GPURenderPipeline>();
@@ -1405,6 +1486,7 @@ export class GraphRenderer {
       exportEncodePipelineCacheSize: this.exportEncodePipelines.size,
       execStepCount: this.steps.length,
       stepTextureCount: this.stepTextures.length,
+      resamplePerspectivePipelineCreated: this.resamplePerspectivePipelineCache !== null,
     };
   }
 
@@ -2159,18 +2241,44 @@ export class GraphRenderer {
     }
   }
 
-  /** Pipeline for the resample (geometry+lens) pass — compiled once, shared by every consumer. */
-  private resamplePipeline(): GPURenderPipeline {
-    if (!this.resamplePipelineCache) {
-      const module = this.device.createShaderModule({ code: RESAMPLE_SHADER });
-      void assertShaderCompiles(module, 'resample');
-      this.resamplePipelineCache = this.device.createRenderPipeline({
-        layout: 'auto',
-        vertex: { module, entryPoint: 'vs' },
-        fragment: { module, entryPoint: 'fs', targets: [{ format: 'rgba16float' }] },
-      });
-    }
-    return this.resamplePipelineCache;
+  /**
+   * Pipeline for the resample (geometry+lens) pass, per variant — each
+   * compiled once on first use and shared by every consumer. The
+   * perspective variant is only ever created when a plan carries
+   * `geometry.perspective` (see rendererStats().resamplePerspectivePipelineCreated).
+   */
+  private resamplePipeline(perspective: boolean): GPURenderPipeline {
+    const cached = perspective ? this.resamplePerspectivePipelineCache : this.resamplePipelineCache;
+    if (cached) return cached;
+    const module = this.device.createShaderModule({ code: resampleShader(perspective) });
+    void assertShaderCompiles(module, perspective ? 'resample/perspective' : 'resample');
+    const pipeline = this.device.createRenderPipeline({
+      layout: 'auto',
+      vertex: { module, entryPoint: 'vs' },
+      fragment: { module, entryPoint: 'fs', targets: [{ format: 'rgba16float' }] },
+    });
+    if (perspective) this.resamplePerspectivePipelineCache = pipeline;
+    else this.resamplePipelineCache = pipeline;
+    return pipeline;
+  }
+
+  /**
+   * The ONE place that selects a resample pass's variant: packs the uniform
+   * (resampleUniformData — 48 bytes, or 64 with perspective), creates and
+   * fills its buffer, and picks the matching pipeline. Used by every
+   * resample call site (preview applyGraph, recordExportChain,
+   * captureCutPointPixels); the caller owns (and destroys) the buffer.
+   */
+  private resamplePass(
+    geometry: PlanGeometry | undefined,
+    lens: PlanLens | undefined,
+    srcWidth: number,
+    srcHeight: number
+  ): { pipeline: GPURenderPipeline; uniform: GPUBuffer } {
+    const data = resampleUniformData(geometry, lens, srcWidth, srcHeight);
+    const uniform = this.createBuffer({ size: data.byteLength, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+    this.device.queue.writeBuffer(uniform, 0, data);
+    return { pipeline: this.resamplePipeline(isPerspectiveResampleUniform(data)), uniform };
   }
 
   /**
@@ -2231,28 +2339,6 @@ export class GraphRenderer {
     return this.resampleSamplerCache;
   }
 
-  /** Packs geometry (or its identity default) + lens (or its identity default) into one uniform. */
-  private resampleUniformData(
-    geometry: PlanGeometry | undefined,
-    lens: PlanLens | undefined,
-    srcWidth: number,
-    srcHeight: number
-  ): Float32Array {
-    const data = new Float32Array(12);
-    data[0] = geometry?.crop.x ?? 0;
-    data[1] = geometry?.crop.y ?? 0;
-    data[2] = srcWidth;
-    data[3] = srcHeight;
-    data[4] = geometry?.angleRad ?? 0;
-    data[5] = lens ? LENS_DISTORTION_STRENGTH * (lens.distortion / 100) : 0;
-    data[6] = lens ? LENS_CA_STRENGTH * (lens.caRed / 100) : 0;
-    data[7] = lens ? LENS_CA_STRENGTH * (lens.caBlue / 100) : 0;
-    data[8] = lens ? lens.vignette / 100 : 0;
-    data[9] = geometry?.orientation.quarterTurns ?? 0;
-    data[10] = geometry?.orientation.flipH ? 1 : 0;
-    return data;
-  }
-
   /** True when the embedded profile should actually run for this plan (toggle on AND image carries splines). */
   private static profileActive(lens: PlanLens | undefined, profile: LensProfile | undefined): boolean {
     return !!(lens?.profile?.enabled && profile);
@@ -2265,7 +2351,7 @@ export class GraphRenderer {
   }
 
   /**
-   * Pack the LensProfile uniform (see the RESAMPLE_SHADER struct): 72 floats =
+   * Pack the LensProfile uniform (see resampleShader's struct): 72 floats =
    * hdr(4) + cfg(4) + 4 knot tables × 16. All-zero (the profile-inactive case)
    * means hdr.x/z/w = 0, so every spline factor collapses to 1 — the pass runs
    * only for geometry/manual and stays bit-exact. `orientW/H` are the ORIENTED
@@ -2602,15 +2688,9 @@ export class GraphRenderer {
         });
       }
       this.destroyBuffer(this.resampleUniform);
-      this.resampleUniform = this.createBuffer({
-        size: 48,
-        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-      });
-      this.device.queue.writeBuffer(
-        this.resampleUniform,
-        0,
-        this.resampleUniformData(plan.geometry, plan.lens, this.srcWidth, this.srcHeight)
-      );
+      const resample = this.resamplePass(plan.geometry, plan.lens, this.srcWidth, this.srcHeight);
+      this.resampleUniform = resample.uniform;
+      this.resampleActivePipeline = resample.pipeline;
       const orient = plan.geometry?.orientation ?? { quarterTurns: 0 as const, flipH: false };
       const od = orientedDims(this.srcWidth, this.srcHeight, orient);
       this.destroyBuffer(this.resampleProfileUniform);
@@ -2628,6 +2708,7 @@ export class GraphRenderer {
       this.baseTexture = null;
       this.destroyBuffer(this.resampleUniform);
       this.resampleUniform = null;
+      this.resampleActivePipeline = null;
       this.destroyBuffer(this.resampleProfileUniform);
       this.resampleProfileUniform = null;
     }
@@ -2828,7 +2909,7 @@ export class GraphRenderer {
   private effectiveSourceView(encoder: GPUCommandEncoder): GPUTextureView {
     if (!this.planGeometry && !this.lensActive) return this.source!.createView();
     const target = this.baseTexture!.createView();
-    this.addPass(encoder, target, this.resamplePipeline(), [
+    this.addPass(encoder, target, this.resampleActivePipeline!, [
       { binding: 0, resource: this.source!.createView() },
       { binding: 1, resource: this.resampleSampler() },
       { binding: 2, resource: { buffer: this.resampleUniform! } },
@@ -2935,9 +3016,8 @@ export class GraphRenderer {
     const lensActive = GraphRenderer.lensActiveFor(plan.lens, image.profile);
     if (plan.geometry || lensActive) {
       const base = makeTarget('rgba16float', GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT);
-      const uniform = this.createBuffer({ size: 48, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+      const { pipeline: resamplePipeline, uniform } = this.resamplePass(plan.geometry, plan.lens, srcWidth, srcHeight);
       tempBuffers.push(uniform);
-      device.queue.writeBuffer(uniform, 0, this.resampleUniformData(plan.geometry, plan.lens, srcWidth, srcHeight));
       const orient = plan.geometry?.orientation ?? { quarterTurns: 0 as const, flipH: false };
       const od = orientedDims(srcWidth, srcHeight, orient);
       const profileUniform = this.createBuffer({
@@ -2950,7 +3030,7 @@ export class GraphRenderer {
         0,
         GraphRenderer.profileUniformData(plan.lens, image.profile, od.width, od.height)
       );
-      this.addPass(encoder, base.createView(), this.resamplePipeline(), [
+      this.addPass(encoder, base.createView(), resamplePipeline, [
         { binding: 0, resource: source.createView() },
         { binding: 1, resource: this.resampleSampler() },
         { binding: 2, resource: { buffer: uniform } },
@@ -3213,9 +3293,8 @@ export class GraphRenderer {
       const lensActive = GraphRenderer.lensActiveFor(plan.lens, image.profile);
       if (plan.geometry || lensActive) {
         const base = makeTarget('rgba16float', GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT);
-        const uniform = this.createBuffer({ size: 48, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+        const { pipeline: resamplePipeline, uniform } = this.resamplePass(plan.geometry, plan.lens, srcWidth, srcHeight);
         tempBuffers.push(uniform);
-        device.queue.writeBuffer(uniform, 0, this.resampleUniformData(plan.geometry, plan.lens, srcWidth, srcHeight));
         const orient = plan.geometry?.orientation ?? { quarterTurns: 0 as const, flipH: false };
         const od = orientedDims(srcWidth, srcHeight, orient);
         const profileUniform = this.createBuffer({
@@ -3228,7 +3307,7 @@ export class GraphRenderer {
           0,
           GraphRenderer.profileUniformData(plan.lens, image.profile, od.width, od.height)
         );
-        this.addPass(encoder, base.createView(), this.resamplePipeline(), [
+        this.addPass(encoder, base.createView(), resamplePipeline, [
           { binding: 0, resource: source.createView() },
           { binding: 1, resource: this.resampleSampler() },
           { binding: 2, resource: { buffer: uniform } },
