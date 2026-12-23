@@ -63,7 +63,7 @@ try {
   await page.evaluate((p) => {
     void window.__openImageByPath(p);
   }, ARW_PATH);
-  await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', { timeout: 120_000 });
+  await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', null, { timeout: 120_000 });
 
   const gpuMean = () => page.evaluate(() => window.__debug.readbackMean());
   const cpuMean = () => page.evaluate(() => window.__debug.cpuReferenceMean());
@@ -129,7 +129,7 @@ try {
   // the canvas starts at the browser's default 300×150 until the first
   // render lands — histogramState() only turns non-null after that render's
   // debounced stats() call, so it is a reliable "first frame is up" signal
-  await page.waitForFunction(() => window.__debug.histogramState() !== null, { timeout: 15_000 });
+  await page.waitForFunction(() => window.__debug.histogramState() !== null, null, { timeout: 30_000 });
   const baselineDims = await outputDims();
   const baselineMean = await gpuMean();
   const baselineCpu = await cpuMean();
@@ -248,11 +248,11 @@ try {
   await setLens({ distortion: 35, caRed: -20, caBlue: 15, vignette: 60 });
   const edited = await gpuMean();
   await page.keyboard.press('Meta+s');
-  await page.waitForFunction(() => !window.__debug.graphDirty(), { timeout: 10_000 });
+  await page.waitForFunction(() => !window.__debug.graphDirty(), null, { timeout: 30_000 });
   await page.evaluate((p) => {
     void window.__openImageByPath(p);
   }, ARW_PATH);
-  await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', { timeout: 120_000 });
+  await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', null, { timeout: 120_000 });
   const restoredLens = await lensState();
   check(
     'reopen restores the lens values',

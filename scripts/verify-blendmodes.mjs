@@ -81,7 +81,7 @@ try {
   await page.evaluate((p) => {
     void window.__openImageByPath(p);
   }, ARW_PATH);
-  await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', { timeout: 120_000 });
+  await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', null, { timeout: 120_000 });
 
   const cpuMean = () => page.evaluate(() => window.__debug.cpuReferenceMean());
   /** GPU mean once two consecutive readbacks agree (the plan reaches the worker asynchronously). */
@@ -98,7 +98,7 @@ try {
   };
   const save = async () => {
     await page.keyboard.press('Meta+s');
-    await page.waitForFunction(() => !window.__debug.graphDirty(), { timeout: 10_000 });
+    await page.waitForFunction(() => !window.__debug.graphDirty(), null, { timeout: 30_000 });
   };
   /** Wait until the in-app graph shows `mode` (undefined = absent) and `amount` on `nodeId`. */
   const waitForBlend = (nodeId, mode, amount) =>

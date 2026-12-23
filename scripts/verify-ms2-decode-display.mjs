@@ -55,7 +55,7 @@ try {
         const s = window.__debug?.imageState();
         return s?.status === 'ready' || s?.status === 'error';
       },
-      { timeout: 120_000 }
+      null, { timeout: 120_000 }
     );
     return page.evaluate(() => window.__debug.imageState());
   };
@@ -146,7 +146,7 @@ try {
     await page.evaluate((p) => {
       void window.__openImageByPath(p);
     }, PORTRAIT_ARW);
-    await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', { timeout: 120_000 });
+    await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', null, { timeout: 120_000 });
     const portrait = await page.evaluate(() => window.__debug.imageState());
     check('portrait ARW reports a rotating EXIF flip (5 or 6)', portrait.flip === 5 || portrait.flip === 6, portrait);
     check('preview dims are PORTRAIT (height > width)', portrait.height > portrait.width, portrait);

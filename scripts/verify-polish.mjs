@@ -55,7 +55,7 @@ try {
     await page.evaluate((p) => {
       void window.__openImageByPath(p);
     }, path);
-    await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', { timeout: 120_000 });
+    await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', null, { timeout: 120_000 });
   };
   const gpuMean = () => page.evaluate(() => window.__debug.readbackMean());
   const cpuMean = () => page.evaluate(() => window.__debug.cpuReferenceMean());
@@ -108,7 +108,7 @@ try {
 
   // ---------------------------------------------------------------------
   console.log('verify-polish (1. sRGB-curve consolidation is invisible):');
-  await page.waitForFunction(() => window.__debug.histogramState() !== null, { timeout: 15_000 });
+  await page.waitForFunction(() => window.__debug.histogramState() !== null, null, { timeout: 30_000 });
   const baselineDims = await outputDims();
   const baselineMean = await gpuMean();
   const baselineCpu = await cpuMean();
@@ -169,7 +169,7 @@ try {
   // ---------------------------------------------------------------------
   console.log('verify-polish (3. geometry orientation: rotate 90°/flip):');
   await openAndWait(ARW_PATH);
-  await page.waitForFunction(() => window.__debug.histogramState() !== null, { timeout: 15_000 });
+  await page.waitForFunction(() => window.__debug.histogramState() !== null, null, { timeout: 30_000 });
   const orientBaselineDims = await outputDims();
   const orientBaselineMean = await gpuMean();
   const identity = { crop: { x: 0, y: 0, w: 1, h: 1 }, angle: 0, orientation: { quarterTurns: 0, flipH: false } };

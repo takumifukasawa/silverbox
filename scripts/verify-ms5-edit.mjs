@@ -51,7 +51,7 @@ try {
   await page.evaluate((p) => {
     void window.__openImageByPath(p);
   }, ARW_PATH);
-  await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', { timeout: 120_000 });
+  await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', null, { timeout: 120_000 });
   const chainKinds = () =>
     page.evaluate(() => {
       const g = window.__debug.graphState();
@@ -83,7 +83,7 @@ try {
       () =>
         document.querySelectorAll('.react-flow__node').length === 5 &&
         document.querySelectorAll('.react-flow__edge').length === 4,
-      { timeout: 5_000 }
+      null, { timeout: 30_000 }
     )
     .then(() => true, () => false);
   check('React Flow renders 5 nodes / 4 edges', flowRendered, {

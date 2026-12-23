@@ -99,8 +99,8 @@ try {
     await page.evaluate((p) => {
       void window.__openImageByPath(p);
     }, path);
-    await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', { timeout: 120_000 });
-    await page.waitForFunction(() => window.__debug.histogramState() !== null, { timeout: 15_000 });
+    await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', null, { timeout: 120_000 });
+    await page.waitForFunction(() => window.__debug.histogramState() !== null, null, { timeout: 30_000 });
   };
   const gpuMean = () => page.evaluate(() => window.__debug.readbackMean());
   const cpuMean = () => page.evaluate(() => window.__debug.cpuReferenceMean());
@@ -195,7 +195,7 @@ try {
   });
 
   await page.keyboard.press('Meta+s');
-  await page.waitForFunction(() => !window.__debug.graphDirty(), { timeout: 10_000 });
+  await page.waitForFunction(() => !window.__debug.graphDirty(), null, { timeout: 30_000 });
   check('doc with a missing image-node reference still saved (not a hard error)', existsSync(SIDECAR), SIDECAR);
   const savedJson = JSON.parse(readFileSync(SIDECAR, 'utf8'));
   check('saved sidecar is schemaVersion 4', savedJson.schemaVersion === 4, savedJson.schemaVersion);
@@ -227,7 +227,7 @@ try {
   );
   const meanBeforeRTSave = await gpuMean();
   await page.keyboard.press('Meta+s');
-  await page.waitForFunction(() => !window.__debug.graphDirty(), { timeout: 10_000 });
+  await page.waitForFunction(() => !window.__debug.graphDirty(), null, { timeout: 30_000 });
   const savedRelJson = JSON.parse(readFileSync(SIDECAR, 'utf8'));
   const savedRelImageNode = savedRelJson.graph.nodes.find((n) => n.id === imageNodeId);
   check('saved sidecar preserves the RELATIVE path verbatim (not resolved to absolute)', savedRelImageNode?.image?.path === jpgBaseName, savedRelImageNode);
@@ -248,7 +248,7 @@ try {
   // ---------------------------------------------------------------------
   console.log('verify-imagenode (5. LUT export with an image-node blend still succeeds and reports it skipped):');
   await page.evaluate((p) => window.__debug.exportLutTo(p), '/tmp/silverbox-verify-imagenode-lut');
-  await page.waitForFunction(() => window.__debug.exportState().status === 'idle', { timeout: 30_000 });
+  await page.waitForFunction(() => window.__debug.exportState().status === 'idle', null, { timeout: 30_000 });
   check('LUT export finished without error', (await page.evaluate(() => window.__debug.exportState())).error === null, await page.evaluate(() => window.__debug.exportState()));
   const lutInfo = await page.evaluate(() => window.__debug.exportLutState());
   check('LUT export still produced files despite the unrepresentable image-node blend', lutInfo !== null && lutInfo.count > 0, lutInfo);

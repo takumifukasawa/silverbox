@@ -126,7 +126,7 @@ try {
         const s = window.__debug?.imageState();
         return s?.status === 'ready' || s?.status === 'error';
       },
-      { timeout: 120_000 }
+      null, { timeout: 120_000 }
     );
   const openImageFireAndForget = (path, opts) =>
     page.evaluate(({ p, o }) => void window.__openImageByPath(p, o), { p: path, o: opts });
@@ -183,7 +183,7 @@ try {
     PHOTO1,
     { timeout: 120_000 }
   );
-  await page.waitForFunction(() => document.querySelectorAll('[data-testid="filmstrip-cell"]').length === 3, { timeout: 15_000 });
+  await page.waitForFunction(() => document.querySelectorAll('[data-testid="filmstrip-cell"]').length === 3, null, { timeout: 30_000 });
 
   console.log('verify-linkedlooks2 (setup: create "Warm Look" from photo1, link photo2 [pre-edited wb] + photo3):');
   await page.evaluate(() => window.__debug.updateNodeParam('dev', 'basic.ev', 0.6));
@@ -312,7 +312,7 @@ try {
   // no dialog, per the shipped hot-reload discipline.
   check('session is clean before the external rewrite', (await graphDirty()) === false, await graphDirty());
   atomicWriteLook(PHOTO1, spliced);
-  await page.waitForFunction(() => window.__debug.hotReloadState()?.kind === 'reloaded', { timeout: 10_000 });
+  await page.waitForFunction(() => window.__debug.hotReloadState()?.kind === 'reloaded', null, { timeout: 30_000 });
   check('photo1 now has 2 Develop nodes (the linked one + the hand-spliced tweak layer)', (await graphState()).nodes.filter((n) => n.kind === 'Develop').length === 2, await graphState());
 
   await page.evaluate(() => window.__debug.updateNodeParam('dev', 'basic.ev', 2.1)); // the LINKED node's own new exposure

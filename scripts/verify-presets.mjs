@@ -115,21 +115,21 @@ try {
   // resolved to (this script's own seedLibraryDir above when standalone, or
   // run-verify.mjs's pool-wide pre-seed when pooled) — ask the app itself
   // rather than re-deriving the path, so this stays correct either way.
-  await page.waitForFunction(() => window.__debug?.settingsState() != null, { timeout: 15_000 });
+  await page.waitForFunction(() => window.__debug?.settingsState() != null, null, { timeout: 30_000 });
   const presetsDir = await page.evaluate(() => window.__debug.settingsState().libraryDir);
 
   const openAndWait = async (path) => {
     await page.evaluate((p) => {
       void window.__openImageByPath(p);
     }, path);
-    await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', { timeout: 120_000 });
+    await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', null, { timeout: 120_000 });
   };
 
   // Presets persist independently of any one image's develop settings, and
   // the sidecar/autosave machinery is orthogonal to this feature — disable
   // autosave so "reopen the image" always yields the clean default graph
   // (no debounced write can race a reopen and reintroduce the edits).
-  await page.waitForFunction(() => window.__debug?.settingsState() != null, { timeout: 15_000 });
+  await page.waitForFunction(() => window.__debug?.settingsState() != null, null, { timeout: 30_000 });
   await page.evaluate(() => window.__debug.updateSettings({ autosaveSidecar: false }));
 
   await openAndWait(ARW_PATH);
@@ -535,7 +535,7 @@ try {
 
   // rating BEFORE editing — proves reset-all preserves it (metadata, not look)
   await page.keyboard.press('4');
-  await page.waitForFunction(() => window.__debug.sidecarState().rating === 4, { timeout: 5_000 });
+  await page.waitForFunction(() => window.__debug.sidecarState().rating === 4, null, { timeout: 30_000 });
 
   await page.evaluate(() => window.__debug.updateNodeParam('dev', 'basic.ev', 0.5));
   await page.evaluate(() => window.__debug.updateNodeParam('dev', 'basic.contrast', -15));
@@ -810,7 +810,7 @@ const app2 = await electron.launch({ args: [projectRoot] });
 try {
   const page2 = await app2.firstWindow();
   await page2.waitForSelector('.app-layout', { timeout: 15_000 });
-  await page2.waitForFunction(() => window.__debug?.settingsState() != null, { timeout: 15_000 });
+  await page2.waitForFunction(() => window.__debug?.settingsState() != null, null, { timeout: 30_000 });
   await page2.evaluate(() => window.__debug.updateSettings({ autosaveSidecar: false }));
 
   const settingsAfterRelaunch = await page2.evaluate(() => window.__debug.settingsState());
@@ -823,7 +823,7 @@ try {
   await page2.evaluate((p) => {
     void window.__openImageByPath(p);
   }, ARW_PATH);
-  await page2.waitForFunction(() => window.__debug?.imageState().status === 'ready', { timeout: 120_000 });
+  await page2.waitForFunction(() => window.__debug?.imageState().status === 'ready', null, { timeout: 120_000 });
 
   await page2.locator('[data-testid="presets-button"]').click();
   await page2.waitForSelector('[data-testid="presets-menu"]', { timeout: 5_000 });

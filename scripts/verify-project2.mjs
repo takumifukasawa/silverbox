@@ -137,14 +137,14 @@ try {
       },
       { p: path, o: opts }
     );
-    await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', { timeout: 120_000 });
+    await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', null, { timeout: 120_000 });
   };
   const devEv = () =>
     page.evaluate(() => window.__debug.graphState().nodes.find((n) => n.id === 'dev')?.develop?.basic?.ev);
   const projectState = () => page.evaluate(() => window.__debug.projectState());
   const save = async () => {
     await page.keyboard.press('Meta+s');
-    await page.waitForFunction(() => !window.__debug.graphDirty(), { timeout: 10_000 });
+    await page.waitForFunction(() => !window.__debug.graphDirty(), null, { timeout: 30_000 });
   };
   const setEv = (v) => page.evaluate((val) => window.__debug.updateNodeParam('dev', 'basic.ev', val), v);
   const relinkPhoto = (idx, path, force) =>
@@ -521,7 +521,7 @@ try {
   }, destDir);
   await page.waitForFunction(
     () => window.__debug?.graphState().nodes.find((n) => n.id === 'dev')?.develop?.basic?.ev === 0.5,
-    { timeout: 120_000 }
+    null, { timeout: 120_000 }
   );
   check("reopening the new project restores ARW_PATH's edited look (ev 0.5)", (await devEv()) === 0.5, await devEv());
   const titleAfterReopen = await page.title();

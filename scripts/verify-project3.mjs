@@ -115,10 +115,10 @@ const waitReadyOrIdle = (page) =>
       const s = window.__debug?.imageState();
       return s?.status === 'ready' || s?.status === 'error' || s?.status === 'idle';
     },
-    { timeout: 120_000 }
+    null, { timeout: 120_000 }
   );
 const waitReady = (page) =>
-  page.waitForFunction(() => window.__debug?.imageState().status === 'ready', { timeout: 120_000 });
+  page.waitForFunction(() => window.__debug?.imageState().status === 'ready', null, { timeout: 120_000 });
 
 const openSingle = (page, path, opts) =>
   page.evaluate(({ p, o }) => void window.__openImageByPath(p, o), { p: path, o: opts });
@@ -231,7 +231,7 @@ try {
   // === C2: remove the CURRENTLY open photo (P4, last sorted) — jumps to nearest remaining neighbor (P3) ===
   console.log('verify-project3 (C2 — removing the current photo opens the nearest remaining neighbor):');
   await page.evaluate((p) => window.__debug.removeFromProject([p]), P4);
-  await page.waitForFunction(() => window.__debug.imageState().status === 'ready', { timeout: 120_000 });
+  await page.waitForFunction(() => window.__debug.imageState().status === 'ready', null, { timeout: 120_000 });
   const afterRemoveP4 = await page.evaluate(() => ({ project: window.__debug.projectState(), folder: window.__debug.folderState() }));
   check('C2: playlist drops to 2 (P1, P3 remain)', afterRemoveP4.project.photoCount === 2, afterRemoveP4.project);
   check('C2: the nearest remaining neighbor (P3) is now open', afterRemoveP4.folder.currentPath === P3, afterRemoveP4.folder);
@@ -239,7 +239,7 @@ try {
   // === C3: remove EVERY remaining photo (including the current one) — falls to the empty state, project stays active ===
   console.log('verify-project3 (C3 — removing everything falls to the empty state, project stays active):');
   await page.evaluate((paths) => window.__debug.removeFromProject(paths), [P1, P3]);
-  await page.waitForFunction(() => window.__debug.imageState().status === 'idle', { timeout: 15_000 });
+  await page.waitForFunction(() => window.__debug.imageState().status === 'idle', null, { timeout: 30_000 });
   const afterRemoveAll = await page.evaluate(() => ({ project: window.__debug.projectState(), folder: window.__debug.folderState(), image: window.__debug.imageState() }));
   check('C3: playlist is empty', afterRemoveAll.project.photoCount === 0, afterRemoveAll.project);
   check('C3: the project itself is still active (folderDir non-null)', afterRemoveAll.folder.dir !== null, afterRemoveAll.folder);

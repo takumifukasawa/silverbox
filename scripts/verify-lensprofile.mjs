@@ -116,8 +116,8 @@ try {
     await page.evaluate((path) => {
       void window.__openImageByPath(path);
     }, p);
-    await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', { timeout: 120_000 });
-    await page.waitForFunction(() => window.__debug.histogramState() !== null, { timeout: 15_000 });
+    await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', null, { timeout: 120_000 });
+    await page.waitForFunction(() => window.__debug.histogramState() !== null, null, { timeout: 30_000 });
   };
   const gpuMean = () => page.evaluate(() => window.__debug.readbackMean());
   const cpuMean = () => page.evaluate(() => window.__debug.cpuReferenceMean());
@@ -196,7 +196,7 @@ try {
   console.log('verify-lensprofile (sidecar round-trip):');
   await setProfileEnabled(true);
   await page.keyboard.press('Meta+s');
-  await page.waitForFunction(() => !window.__debug.graphDirty(), { timeout: 10_000 });
+  await page.waitForFunction(() => !window.__debug.graphDirty(), null, { timeout: 30_000 });
   await openImage(ARW_PATH);
   check('saved profile-enabled survives reopen', (await profileState()).enabled === true, await profileState());
   // A v3 sidecar with NO profile key must load enabled:false (older docs).

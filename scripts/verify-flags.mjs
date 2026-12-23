@@ -198,7 +198,7 @@ try {
         const s = window.__debug?.imageState();
         return s?.status === 'ready' || s?.status === 'error';
       },
-      { timeout: 120_000 }
+      null, { timeout: 120_000 }
     );
   const openImageFireAndForget = (path) =>
     page.evaluate((p) => {
@@ -214,7 +214,7 @@ try {
 
   await openImageFireAndForget(arwMain);
   await waitReadyOrError();
-  await page.waitForFunction(() => window.__debug.histogramState() !== null, { timeout: 15_000 });
+  await page.waitForFunction(() => window.__debug.histogramState() !== null, null, { timeout: 30_000 });
 
   // === 1. Fresh open is unflagged ===
   console.log('verify-flags (1. a fresh open — no sidecar — is unflagged):');
@@ -224,16 +224,16 @@ try {
   console.log('verify-flags (2. p/x/u set/clear the flag; marks the doc dirty; each change is its own undo entry; independent of rating):');
   const histBefore = await historyState();
   await page.keyboard.press('p');
-  await page.waitForFunction(() => window.__debug.sidecarState().flag === 'pick', { timeout: 5_000 });
+  await page.waitForFunction(() => window.__debug.sidecarState().flag === 'pick', null, { timeout: 30_000 });
   check('pressing p sets flag to pick', (await flagState()) === 'pick', await flagState());
   check('flag edit marks graphDirty', (await dirty()) === true, await dirty());
 
   await page.keyboard.press('x');
-  await page.waitForFunction(() => window.__debug.sidecarState().flag === 'reject', { timeout: 5_000 });
+  await page.waitForFunction(() => window.__debug.sidecarState().flag === 'reject', null, { timeout: 30_000 });
   check('pressing x changes flag to reject', (await flagState()) === 'reject', await flagState());
 
   await page.keyboard.press('u');
-  await page.waitForFunction(() => window.__debug.sidecarState().flag === null, { timeout: 5_000 });
+  await page.waitForFunction(() => window.__debug.sidecarState().flag === null, null, { timeout: 30_000 });
   check('pressing u clears the flag', (await flagState()) === null, await flagState());
 
   const histAfterFlagEdits = await historyState();
@@ -249,12 +249,12 @@ try {
 
   // Independent axes (LR-consistent): rejecting doesn't touch rating, rating doesn't touch flag.
   await page.keyboard.press('3');
-  await page.waitForFunction(() => window.__debug.sidecarState().rating === 3, { timeout: 5_000 });
+  await page.waitForFunction(() => window.__debug.sidecarState().rating === 3, null, { timeout: 30_000 });
   await page.keyboard.press('x');
-  await page.waitForFunction(() => window.__debug.sidecarState().flag === 'reject', { timeout: 5_000 });
+  await page.waitForFunction(() => window.__debug.sidecarState().flag === 'reject', null, { timeout: 30_000 });
   check('rejecting a photo does not clear its rating', (await ratingState()) === 3, await ratingState());
   await page.keyboard.press('0');
-  await page.waitForFunction(() => window.__debug.sidecarState().rating === 0, { timeout: 5_000 });
+  await page.waitForFunction(() => window.__debug.sidecarState().rating === 0, null, { timeout: 30_000 });
   check('clearing the rating does not clear the flag', (await flagState()) === 'reject', await flagState());
 
   // === 2b. Toolbar flag glyph — reflects state, click cycles none→pick→reject→none ===
@@ -263,22 +263,22 @@ try {
   check('toolbar flag glyph shows "reject" (state carried over from the p/x/u checks above)', (await toolbarFlagAttr()) === 'reject', await toolbarFlagAttr());
 
   await page.keyboard.press('u');
-  await page.waitForFunction(() => window.__debug.sidecarState().flag === null, { timeout: 5_000 });
+  await page.waitForFunction(() => window.__debug.sidecarState().flag === null, null, { timeout: 30_000 });
   check('toolbar flag glyph shows "none" once unflagged', (await toolbarFlagAttr()) === 'none', await toolbarFlagAttr());
 
   const histBeforeToolbarFlag = await historyState();
   await page.locator('[data-testid="toolbar-flag"]').click();
-  await page.waitForFunction(() => window.__debug.sidecarState().flag === 'pick', { timeout: 5_000 });
+  await page.waitForFunction(() => window.__debug.sidecarState().flag === 'pick', null, { timeout: 30_000 });
   check('clicking the toolbar flag glyph (none) sets pick', (await flagState()) === 'pick', await flagState());
   check('toolbar reflects pick after the click', (await toolbarFlagAttr()) === 'pick', await toolbarFlagAttr());
 
   await page.locator('[data-testid="toolbar-flag"]').click();
-  await page.waitForFunction(() => window.__debug.sidecarState().flag === 'reject', { timeout: 5_000 });
+  await page.waitForFunction(() => window.__debug.sidecarState().flag === 'reject', null, { timeout: 30_000 });
   check('clicking again (pick) advances to reject', (await flagState()) === 'reject', await flagState());
   check('toolbar reflects reject after the click', (await toolbarFlagAttr()) === 'reject', await toolbarFlagAttr());
 
   await page.locator('[data-testid="toolbar-flag"]').click();
-  await page.waitForFunction(() => window.__debug.sidecarState().flag === null, { timeout: 5_000 });
+  await page.waitForFunction(() => window.__debug.sidecarState().flag === null, null, { timeout: 30_000 });
   check('clicking again (reject) cycles back to none', (await flagState()) === null, await flagState());
   check('toolbar reflects none after the click', (await toolbarFlagAttr()) === 'none', await toolbarFlagAttr());
 
@@ -293,7 +293,7 @@ try {
   // key rather than another toolbar click — keeps both input paths exercised
   // across the file, same as verify-ratings.mjs's own 2b does).
   await page.keyboard.press('x');
-  await page.waitForFunction(() => window.__debug.sidecarState().flag === 'reject', { timeout: 5_000 });
+  await page.waitForFunction(() => window.__debug.sidecarState().flag === 'reject', null, { timeout: 30_000 });
 
   // === 3. isTextEntry guard ===
   console.log('verify-flags (3. p/x/u are ignored while a text input is focused):');
@@ -315,20 +315,20 @@ try {
 
   await openImageFireAndForget(arwMain);
   await waitReadyOrError();
-  await page.waitForFunction(() => window.__debug.sidecarState().flag === 'reject', { timeout: 10_000 });
+  await page.waitForFunction(() => window.__debug.sidecarState().flag === 'reject', null, { timeout: 30_000 });
   check('flag survives a fresh reopen (restored from the sidecar)', (await flagState()) === 'reject', await flagState());
 
   await page.keyboard.press('p');
-  await page.waitForFunction(() => window.__debug.sidecarState().flag === 'pick', { timeout: 5_000 });
+  await page.waitForFunction(() => window.__debug.sidecarState().flag === 'pick', null, { timeout: 30_000 });
   check('graphDirty true right after a flag-only edit', (await dirty()) === true, await dirty());
   await page.keyboard.press('Meta+s');
-  await page.waitForFunction(() => !window.__debug.graphDirty(), { timeout: 10_000 });
+  await page.waitForFunction(() => !window.__debug.graphDirty(), null, { timeout: 30_000 });
   check('flag "pick" is on disk right after an explicit ⌘S', readDiskFlag() === 'pick', readDiskFlag());
 
   await page.keyboard.press('u');
-  await page.waitForFunction(() => window.__debug.sidecarState().flag === null, { timeout: 5_000 });
+  await page.waitForFunction(() => window.__debug.sidecarState().flag === null, null, { timeout: 30_000 });
   await page.keyboard.press('Meta+s');
-  await page.waitForFunction(() => !window.__debug.graphDirty(), { timeout: 10_000 });
+  await page.waitForFunction(() => !window.__debug.graphDirty(), null, { timeout: 30_000 });
   const rawAfterUnflag = JSON.parse(readFileSync(sidecarMain, 'utf8'));
   check(
     'clearing the flag omits the key entirely on disk (identity-omission, never `flag: null`)',
@@ -341,7 +341,7 @@ try {
   check('session is clean before the external edit', (await dirty()) === false, await dirty());
   const histBeforeHotReload = await historyState();
   externalWriteFlag('pick');
-  await page.waitForFunction(() => window.__debug.hotReloadState()?.kind === 'reloaded', { timeout: 5_000 });
+  await page.waitForFunction(() => window.__debug.hotReloadState()?.kind === 'reloaded', null, { timeout: 30_000 });
   check('flag updates from the external, flag-only edit', (await flagState()) === 'pick', await flagState());
   const histAfterHotReload = await historyState();
   check(
@@ -429,15 +429,15 @@ try {
     cellUnflagged,
     { timeout: 120_000 }
   );
-  await page.waitForFunction(() => document.querySelectorAll('[data-testid="filmstrip-cell"]').length === 4, {
-    timeout: 15_000,
+  await page.waitForFunction(() => document.querySelectorAll('[data-testid="filmstrip-cell"]').length === 4, null, {
+    timeout: 30_000,
   });
   // Thumbnails load lazily (IntersectionObserver, thumbnailCache.ts) — the
   // dimming check below reads the thumbnail's OWN class, so it must wait for
   // the <img> to actually mount first (verify-filmstrip.mjs's own precedent),
   // not just the cell count above.
-  await page.waitForFunction(() => document.querySelectorAll('[data-testid="filmstrip-thumb"]').length === 4, {
-    timeout: 15_000,
+  await page.waitForFunction(() => document.querySelectorAll('[data-testid="filmstrip-thumb"]').length === 4, null, {
+    timeout: 30_000,
   });
 
   const folderFlags = await page.evaluate(() =>
@@ -488,8 +488,8 @@ try {
   // Flag filter alone: "Hide rejected" removes exactly the rejected cell.
   const flagFilterSelect = page.locator('[data-testid="filmstrip-flag-filter"]');
   await flagFilterSelect.selectOption('hideRejected');
-  await page.waitForFunction(() => document.querySelectorAll('[data-testid="filmstrip-cell"]').length === 3, {
-    timeout: 5_000,
+  await page.waitForFunction(() => document.querySelectorAll('[data-testid="filmstrip-cell"]').length === 3, null, {
+    timeout: 30_000,
   });
   const hideRejectedPaths = (await page.$$eval('[data-testid="filmstrip-cell"]', (els) => els.map((e) => e.dataset.path))).sort();
   check(
@@ -500,8 +500,8 @@ try {
 
   // Flag filter alone: "Picks only" shows exactly the 2 picked cells.
   await flagFilterSelect.selectOption('picksOnly');
-  await page.waitForFunction(() => document.querySelectorAll('[data-testid="filmstrip-cell"]').length === 2, {
-    timeout: 5_000,
+  await page.waitForFunction(() => document.querySelectorAll('[data-testid="filmstrip-cell"]').length === 2, null, {
+    timeout: 30_000,
   });
   const picksOnlyPaths = (await page.$$eval('[data-testid="filmstrip-cell"]', (els) => els.map((e) => e.dataset.path))).sort();
   check(
@@ -513,8 +513,8 @@ try {
   // Composition (AND) with the pre-existing ★n+ filter: "Picks only" + ★3+ narrows further to just the 4-star pick.
   const ratingFilterSelect = page.locator('[data-testid="filmstrip-rating-filter"]');
   await ratingFilterSelect.selectOption('3');
-  await page.waitForFunction(() => document.querySelectorAll('[data-testid="filmstrip-cell"]').length === 1, {
-    timeout: 5_000,
+  await page.waitForFunction(() => document.querySelectorAll('[data-testid="filmstrip-cell"]').length === 1, null, {
+    timeout: 30_000,
   });
   const composedPaths = await page.$$eval('[data-testid="filmstrip-cell"]', (els) => els.map((e) => e.dataset.path));
   check(
@@ -526,8 +526,8 @@ try {
   // Back to "All"/"All" shows every cell again.
   await ratingFilterSelect.selectOption('0');
   await flagFilterSelect.selectOption('all');
-  await page.waitForFunction(() => document.querySelectorAll('[data-testid="filmstrip-cell"]').length === 4, {
-    timeout: 5_000,
+  await page.waitForFunction(() => document.querySelectorAll('[data-testid="filmstrip-cell"]').length === 4, null, {
+    timeout: 30_000,
   });
   check('back to "All"/"All" shows every cell again', true, null);
 } finally {
@@ -559,7 +559,7 @@ try {
         const s = window.__debug?.imageState();
         return s?.status === 'ready' || s?.status === 'error';
       },
-      { timeout: 120_000 }
+      null, { timeout: 120_000 }
     );
     const status = await page.evaluate(() => window.__debug.imageState().status);
     check('a flag-less legacy sidecar still opens cleanly', status === 'ready', status);

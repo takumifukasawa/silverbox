@@ -59,3 +59,8 @@
 - 症状: 前の写真の編集が次の写真に入る、前の写真の look に次の写真の `photo` / `fingerprint` が書かれる。PC の負荷が高いときだけ画面検査が落ちる（verify-reroute の「the look file feeds the output exactly once」など）。
 - 原因: `openImageByPath` は `imagePath` を先に新しい写真へ変え、`graph` / `currentLookPath` / `sidecar*` は読み込みが終わるまで前の写真のまま残す。読み込みに失敗すると、その状態が続く。プロジェクトの切り替えでは、`project` が変わってから最初の写真の読み込みが始まるまで、前のプロジェクトの写真が `ready` のまま残る。
 - 対処 / 再発したら: `src/renderer/store/appStore.ts` で編集中の内容の持ち主を知るときは `imagePath` でなく `documentPhoto(state)` を使う。`await` をまたぐ処理は、前に `documentToken(get())` を取り、後で `isOpenDocument(token)` を確かめる。順序を固定した再現は `src/renderer/store/appStore.photoSwitch.test.ts`。画面検査でプロジェクトを切り替えた後は、`projectState().dir` と `ready` だけでなく `folderState().currentPath` が新しい写真になるまで待つ。
+
+## 2026-12-24 `page.waitForFunction(fn, { timeout })` の時間の指定は効かない
+- 症状: 120 秒待つつもりの画面検査が、負荷の高いときに 30 秒で「Timeout 30000ms exceeded」になる。
+- 原因: 2 番目の引数は `fn` に渡す値で、設定は 3 番目。間違えても何も報告されず、Playwright の既定の 30 秒になる。351 か所にあった。
+- 対処 / 再発したら: `waitForFunction(fn, null, { timeout })` と書く。`scripts/check-verify-waits.mjs`（commit 時の検査）が見つける。直すときに 30 秒未満の指定は 30 秒にした（それまで実際に待っていた時間より短くしないため）。

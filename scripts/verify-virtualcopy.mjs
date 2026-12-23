@@ -274,7 +274,7 @@ try {
   const OUT_COPY = join(outArtifacts, 'virtualcopy-alloutputs-main-copy.jpg');
   for (const p of [OUT_BASE, OUT_MAIN, OUT_COPY]) if (existsSync(p)) unlinkSync(p);
   await page.evaluate(([base]) => window.__debug.exportOutputsTo('all', base), [OUT_BASE]);
-  await page.waitForFunction(() => window.__debug.exportState().status !== 'working', { timeout: 300_000 });
+  await page.waitForFunction(() => window.__debug.exportState().status !== 'working', null, { timeout: 300_000 });
   check('All-outputs export completes without error', (await page.evaluate(() => window.__debug.exportState())).status === 'idle', await page.evaluate(() => window.__debug.exportState()));
   check('both output files exist, suffixed by name (main / main-copy)', existsSync(OUT_MAIN) && existsSync(OUT_COPY), {
     OUT_MAIN: existsSync(OUT_MAIN),
@@ -392,19 +392,19 @@ try {
   const gBeforeReset = await graphState();
   check('doc still has 2 outputs before reset', gBeforeReset.nodes.filter((n) => n.kind === 'output').length === 2, gBeforeReset.nodes.map((n) => n.id));
   await page.locator('[data-testid="toolbar-reset-all"]').click();
-  await page.waitForFunction(() => window.__debug.graphState().nodes.filter((n) => n.kind === 'output').length === 1, { timeout: 10_000 });
+  await page.waitForFunction(() => window.__debug.graphState().nodes.filter((n) => n.kind === 'output').length === 1, null, { timeout: 30_000 });
   const gAfterReset = await graphState();
   check('reset-all collapses to exactly 1 output (decided, documented — not a bug)', gAfterReset.nodes.filter((n) => n.kind === 'output').length === 1, gAfterReset.nodes.map((n) => n.id));
 
   await page.keyboard.press('Meta+z');
-  await page.waitForFunction(() => window.__debug.graphState().nodes.filter((n) => n.kind === 'output').length === 2, { timeout: 10_000 });
+  await page.waitForFunction(() => window.__debug.graphState().nodes.filter((n) => n.kind === 'output').length === 2, null, { timeout: 30_000 });
   const gAfterUndo = await graphState();
   check('one ⌘Z restores both outputs', gAfterUndo.nodes.filter((n) => n.kind === 'output').length === 2, gAfterUndo.nodes.map((n) => n.id));
 
   // === (6) Filmstrip count badge — appears at 2 outputs, disappears when pruned back to 1 ===
   console.log('verify-virtualcopy (6. filmstrip count badge appears once a look gains a 2nd output, disappears when pruned back to 1):');
   await page.locator('[data-testid="save-button"]').click();
-  await page.waitForFunction(() => !window.__debug.graphDirty(), { timeout: 10_000 });
+  await page.waitForFunction(() => !window.__debug.graphDirty(), null, { timeout: 30_000 });
   await page.evaluate(() => window.__debug.refreshPlaylistStatus());
   await page.waitForFunction(
     (p) => {
@@ -431,10 +431,10 @@ try {
   const cloneOutputNow = gForPrune.nodes.find((n) => n.kind === 'output' && n.id !== 'out');
   await page.evaluate((id) => window.__debug.selectNode(id), cloneOutputNow.id);
   await page.locator('[data-testid="delete-node-button"]').click();
-  await page.waitForFunction(() => window.__debug.graphState().nodes.filter((n) => n.kind === 'output').length === 1, { timeout: 10_000 });
+  await page.waitForFunction(() => window.__debug.graphState().nodes.filter((n) => n.kind === 'output').length === 1, null, { timeout: 30_000 });
 
   await page.locator('[data-testid="save-button"]').click();
-  await page.waitForFunction(() => !window.__debug.graphDirty(), { timeout: 10_000 });
+  await page.waitForFunction(() => !window.__debug.graphDirty(), null, { timeout: 30_000 });
   await page.evaluate(() => window.__debug.refreshPlaylistStatus());
   await page.waitForFunction(
     (p) => {

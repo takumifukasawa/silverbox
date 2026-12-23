@@ -85,14 +85,14 @@ try {
       },
       { p: path, o: opts }
     );
-    await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', { timeout: 120_000 });
+    await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', null, { timeout: 120_000 });
   };
   const devEv = () =>
     page.evaluate(() => window.__debug.graphState().nodes.find((n) => n.id === 'dev')?.develop?.basic?.ev);
   const projectState = () => page.evaluate(() => window.__debug.projectState());
   const save = async () => {
     await page.keyboard.press('Meta+s');
-    await page.waitForFunction(() => !window.__debug.graphDirty(), { timeout: 10_000 });
+    await page.waitForFunction(() => !window.__debug.graphDirty(), null, { timeout: 30_000 });
   };
 
   // === 1. Opening a photo with no active project auto-creates the quick project ===
@@ -174,9 +174,9 @@ try {
   check('opens with DEFAULTS meanwhile (never silently reads the legacy sidecar as live state)', (await devEv()) === 0, await devEv());
 
   await page.click('[data-testid="import-legacy-sidecar-button"]');
-  await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', { timeout: 120_000 });
-  await page.waitForFunction(() => window.__debug.graphState().nodes.find((n) => n.id === 'dev')?.develop?.basic?.ev === 1.25, {
-    timeout: 10_000,
+  await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', null, { timeout: 120_000 });
+  await page.waitForFunction(() => window.__debug.graphState().nodes.find((n) => n.id === 'dev')?.develop?.basic?.ev === 1.25, null, {
+    timeout: 30_000,
   });
   check('after import, the graph reflects the imported look', true, null);
   const importedLookPath = lookPathFor(legacyArw);
@@ -231,7 +231,7 @@ try {
     void window.__openProjectByPath(dir);
   }, secondProjectDir);
   await page.waitForFunction((p) => window.__debug?.projectState().dir === p, secondProjectDir, { timeout: 15_000 });
-  await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', { timeout: 120_000 });
+  await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', null, { timeout: 120_000 });
   const proj6 = await projectState();
   check('active project switched to the second project dir', proj6.dir === secondProjectDir, proj6);
   check('project name switched to the second project\'s', proj6.name === 'SecondProject', proj6);
@@ -279,7 +279,7 @@ try {
   // repo's verify-script conventions: a held evaluate can die mid-decode).
   const switchImage = (path) => page.evaluate((p) => void window.__openImageByPath(p), path);
   const switchProject = (dir) => page.evaluate((d) => void window.__openProjectByPath(d), dir);
-  const waitReady = () => page.waitForFunction(() => window.__debug?.imageState().status === 'ready', { timeout: 120_000 });
+  const waitReady = () => page.waitForFunction(() => window.__debug?.imageState().status === 'ready', null, { timeout: 120_000 });
   const evOf = (doc) => doc?.graph?.nodes?.find((n) => n.id === 'dev')?.develop?.basic?.ev;
   /**
    * Poll a look file until `evOf(doc) === expectedEv` or the timeout lapses,
@@ -386,7 +386,7 @@ try {
   // JSON write finishes long before a RAW decode does) or via the clean-
   // session hot-reload picking up the flush's write after the fact.
   await page
-    .waitForFunction(() => window.__debug.graphState().nodes.find((n) => n.id === 'dev')?.develop?.basic?.ev === 1.11, { timeout: 10_000 })
+    .waitForFunction(() => window.__debug.graphState().nodes.find((n) => n.id === 'dev')?.develop?.basic?.ev === 1.11, null, { timeout: 30_000 })
     .catch(() => {});
   check("reopening A after the round trip shows A's OWN edit (1.11), not B's or stale", (await devEv()) === 1.11, await devEv());
 

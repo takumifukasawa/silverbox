@@ -88,7 +88,7 @@ try {
   await page.evaluate((p) => {
     void window.__openImageByPath(p);
   }, ARW_PATH);
-  await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', { timeout: 120_000 });
+  await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', null, { timeout: 120_000 });
 
   const gpuMean = () => page.evaluate(() => window.__debug.readbackMean());
   const cpuMean = () => page.evaluate(() => window.__debug.cpuReferenceMean());
@@ -133,7 +133,7 @@ try {
   // the canvas starts at the browser's default 300×150 until the first
   // render lands — histogramState() only turns non-null after that render's
   // debounced stats() call, so it is a reliable "first frame is up" signal
-  await page.waitForFunction(() => window.__debug.histogramState() !== null, { timeout: 15_000 });
+  await page.waitForFunction(() => window.__debug.histogramState() !== null, null, { timeout: 30_000 });
   const baselineDims = await outputDims();
   const baselineMean = await gpuMean();
   const baselineCpu = await cpuMean();
@@ -282,7 +282,7 @@ try {
   await page.waitForSelector('[data-testid="crop-overlay"]', { timeout: 5_000 });
   check('plain `c` enters crop mode', true, null);
   await page.keyboard.press('c');
-  await page.waitForFunction(() => !document.querySelector('[data-testid="crop-overlay"]'), { timeout: 5_000 });
+  await page.waitForFunction(() => !document.querySelector('[data-testid="crop-overlay"]'), null, { timeout: 30_000 });
   check('plain `c` again exits crop mode', true, null);
 
   console.log('verify-crop (round-12 fix pack item 2, "クロップのRはいらない気がする": `r` is now unbound from crop):');
@@ -307,7 +307,7 @@ try {
     await page.locator('[data-testid="crop-overlay"]').count()
   );
   await page.keyboard.press('c'); // exit, leaving crop mode off for the sections below
-  await page.waitForFunction(() => !document.querySelector('[data-testid="crop-overlay"]'), { timeout: 5_000 });
+  await page.waitForFunction(() => !document.querySelector('[data-testid="crop-overlay"]'), null, { timeout: 30_000 });
 
   console.log('verify-crop (LR-style rotate: auto-zoom, no void, screen-constant, reversible):');
   // Plain-JS mirror of RESAMPLE_SHADER's rotate + its inverse map, so the
@@ -845,11 +845,11 @@ try {
   await waitForOutputDims(sidecarW, sidecarH, 1);
   const savedDims = await outputDims();
   await page.keyboard.press('Meta+s');
-  await page.waitForFunction(() => !window.__debug.graphDirty(), { timeout: 10_000 });
+  await page.waitForFunction(() => !window.__debug.graphDirty(), null, { timeout: 30_000 });
   await page.evaluate((p) => {
     void window.__openImageByPath(p);
   }, ARW_PATH);
-  await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', { timeout: 120_000 });
+  await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', null, { timeout: 120_000 });
   const reopenedGeometry = await geometryState();
   check(
     'reopen restores the geometry values',
@@ -874,7 +874,7 @@ try {
   const expectedW = Math.round(0.5 * img.fullWidth);
   const expectedH = Math.round(0.5 * img.fullHeight);
   await page.evaluate((p) => window.__debug.exportImageTo(p), OUT_JPG);
-  await page.waitForFunction(() => window.__debug.exportState().status !== 'working', { timeout: 300_000 });
+  await page.waitForFunction(() => window.__debug.exportState().status !== 'working', null, { timeout: 300_000 });
   const exportState = await page.evaluate(() => window.__debug.exportState());
   check('export completes without error', exportState.status === 'idle', exportState);
   const exported = await sharp(OUT_JPG).metadata();
@@ -912,7 +912,7 @@ try {
     [MARKS_W, MARKS_H],
     { timeout: 120_000 }
   );
-  await page.waitForFunction(() => window.__debug.histogramState() !== null, { timeout: 15_000 });
+  await page.waitForFunction(() => window.__debug.histogramState() !== null, null, { timeout: 30_000 });
   const marksImg = await page.evaluate(() => window.__debug.imageState());
 
   // One geometry state → output dims at a given oriented frame size.
