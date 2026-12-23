@@ -45,12 +45,16 @@ sharp の `withIccProfile` は添付だけでなく変換もする。8-bit の�
 3. 0〜1 を横切る緩やかなグラデーションで、1 チャンネルの値の種類が 2000 を超え、257 の倍数でない値がある。
 4. 読み戻しは行の帯に分け、1 回のバッファを 64 MiB 以下にする（WebGPU の既定の上限は 256 MiB で、33 MP の rgba16float はその 97.6% になる）。
 5. main には RGB の 3 チャンネルで渡す。読み戻し・転送・符号化のどこで失敗しても、その出力を失敗として報告し、書きかけのファイルを残さない。33 MP の写真が 1 枚と一括 3 枚で通ることを検査する。
-6. ICC は S0 の 1 と同じく、画素を変えずに添付する。sRGB の 16-bit では sharp だけで満たせないので、G0 で手段を決める。
+6. ICC は S0 の 1 と同じく、画素を変えずに添付する。手段は下の G0 の結果に従う。
 7. 長辺、色空間、CLI、一括書き出しは JPEG と同じに効く。品質の値は使わない。
 8. sharp は TIFF に EXIF を書かない。カメラの情報は、TIFF では XMP の `tiff:` / `exif:` に入れる（仮決め）。「minimal」と「none」の絞り方は JPEG と同じ。
 9. 形式は `jpeg`・`png`・`tiff`。1 枚の書き出しは保存ダイアログの種類、CLI は `--format`、一括は書き出しの設定で選び、拡張子を合わせる（`.tif`）。出力ごとの上書きと export preset には入れない（仮決め）。JPEG と PNG の出力は変わらない。
 
-G0（実装の前に確かめること）: Electron の main で、`Uint16Array` → 16-bit TIFF → `toColourspace('rgb16').raw({ depth: 'ushort' })` の往復が全画素一致するか。素の Node では一致したが、`src/main/externalTool.ts` には同じ sharp で壊れるという記録がある。通らなければ TIFF を自前で書く。通れば `externalTool.ts` の記録を直す。
+G0 の結果（2026-12-23、Electron 43.1.0 の main、sharp 0.35.3）:
+
+- 16-bit TIFF の往復は、0〜65535 の全値と 33 MP の乱数画像で完全に一致した。書きと読みの両方に `toColourspace('rgb16')` が要る。TIFF は sharp で書く。
+- P3 の ICC は `withIccProfile('p3')` で画素を変えずに付く。sRGB の ICC は、ICC なしで書いたファイルの IFD0 にタグ 34675 を足して付ける（画素は不変。sharp、sips、tiffinfo で読める）。
+- 196 MB の `Uint16Array` は IPC を壊れずに通る（約 0.13 秒、main のメモリは約 200 MB 増える）。
 
 ## H. 再現情報の埋め込み
 
