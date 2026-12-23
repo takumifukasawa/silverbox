@@ -290,7 +290,8 @@ try {
   const borderColor = await page
     .locator(`[data-testid="filmstrip-cell"][data-path="${P7}"]`)
     .evaluate((el) => getComputedStyle(el).borderColor);
-  check('D1: secondary-selected cell border is the new bright/distinct amber (not the old low-contrast blue)', borderColor === 'rgb(232, 178, 58)', borderColor);
+  // White since the UI kit: the current cell is the orange accent, which the old amber was too close to (docs/design/silverbox.md).
+  check('D1: secondary-selected cell border is the bright neutral (--vn-text), distinct from the current cell accent', borderColor === 'rgb(238, 238, 238)', borderColor);
   // Plain click collapses selection back to single before the context-menu check.
   await page.locator(`[data-testid="filmstrip-cell"][data-path="${P8}"]`).click();
   await waitReady(page);
