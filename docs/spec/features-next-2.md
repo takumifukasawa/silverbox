@@ -59,6 +59,12 @@ G0 の結果（2026-12-23、Electron 43.1.0 の main、sharp 0.35.3）:
 - P3 の ICC は `withIccProfile('p3')` で画素を変えずに付く。sRGB の ICC は、ICC なしで書いたファイルの IFD0 にタグ 34675 を足して付ける（画素は不変。sharp、sips、tiffinfo で読める）。
 - 196 MB の `Uint16Array` は IPC を壊れずに通る（約 0.13 秒、main のメモリは約 200 MB 増える）。
 
+実装（2026-12-23、`verify:tiff`）:
+
+- 形式は出力パスの拡張子だけで決まる（`shared/exportFormat.ts`。`.tif` / `.tiff` が TIFF）。1 枚の書き出しは保存ダイアログの「TIFF (16-bit)」、CLI は `--format jpeg|png|tiff`（既定 `jpeg` で今の `.jpg`。`--check` などとは併用できない）、一括は `BatchExportOptions.format`、無ければ設定の `export.format`（既定 `jpeg`）。export preset は `format` を持たない（`settings.json` の preset に書いてあっても読み込みで捨てる）。
+- TIFF は常に書き出し先の隠し一時ファイルに書き、sRGB の ICC を付けてから名前を確定する。1 枚の書き出しと CLI は同じ名前のファイルを置き換え、一括は番号を付ける。どの段階で失敗しても一時ファイルは消え、同じ名前の既存のファイルは変わらない。
+- sRGB の ICC は `src/main/tiffIccTag.ts` がファイルの末尾に足す（2 GiB − 1 を超える場合と BigTIFF は断る）。カメラの情報の XMP は `src/main/exportXmp.ts` が作る。
+
 ## H. 再現情報の埋め込み
 
 目的: 書き出したファイルだけを見て、どの look から作られたかが分かる。
