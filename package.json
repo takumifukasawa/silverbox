@@ -111,6 +111,7 @@
     "verify:filmstrip": "node scripts/verify-filmstrip.mjs",
     "verify:compare": "node scripts/verify-compare.mjs",
     "verify:wipe": "node scripts/verify-wipe.mjs",
+    "verify:softproof": "node scripts/verify-softproof.mjs",
     "verify:nodepreview": "node scripts/verify-nodepreview.mjs",
     "verify:ratings": "node scripts/verify-ratings.mjs",
     "verify:flags": "node scripts/verify-flags.mjs",

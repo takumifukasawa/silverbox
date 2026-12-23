@@ -149,6 +149,7 @@ const ALL_SCRIPTS = [
   { name: 'filmstrip', file: 'verify-filmstrip.mjs' },
   { name: 'compare', file: 'verify-compare.mjs' },
   { name: 'wipe', file: 'verify-wipe.mjs' },
+  { name: 'softproof', file: 'verify-softproof.mjs' },
   { name: 'nodepreview', file: 'verify-nodepreview.mjs' },
   { name: 'ratings', file: 'verify-ratings.mjs' },
   { name: 'flags', file: 'verify-flags.mjs' },
