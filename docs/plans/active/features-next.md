@@ -76,3 +76,4 @@
 - 2026-12-23: F3b（中継ノード、`3228907`）を merge。look の差分では、中継ノードの追加・移動・削除を位置と同じ扱いで出さない。プリセットは `custom-nodes` を選んだときだけ中継ノードを運び、選ばないときは直結に戻す（画素は同じ）。
 - F6b で直すこと: 中継ノードを通った mask の線で、中継ノードの入力側から mask を足すと、新しい mask の入力が古い mask になる（`nodeEdits.ts` の `addNodeAtPort`。mask の port から足したときと同じく blend の `a` 側にする）。画面では `NodeEditorPanel.tsx` の削除できる種類の一覧と `nodeAutoLayout.ts` の大きさに `reroute` を足す。
 - 2026-12-23: S0（P3 の ICC の修正、`064b4e2`）と G0（16-bit の確認、`99e96e3`）を merge。P3 の色が変わることは利用者の確認待ちで、確認まで main に入れない。次は出力シャープ（F）。
+- 2026-12-23: Ga（16-bit の読み戻し `renderToPixels16`、`6993f55`）を merge。TIFF の書き出しは出力シャープの後に、`exportOnePath` で `renderToPixels` と差し替えて使う。
