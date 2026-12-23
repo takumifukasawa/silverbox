@@ -4,11 +4,14 @@ import {
   clampGeometry,
   defaultGeometryOrientation,
   defaultGeometryParams,
+  defaultGeometryPerspective,
+  isIdentityPerspective,
   GEOMETRY_MIN_CROP_SIZE,
   type GeometryCrop,
   type GeometryOrientation,
 } from '../engine/graph/graphDoc';
 import { clampMoveToRotatedFrame, constrainRectAlongPath, fitRotatedCrop } from '../engine/graph/cropFit';
+import { flipPerspective, rotatePerspective90 } from '../engine/graph/perspective';
 import type { ViewportState } from './useCanvasViewport';
 
 /** Corners + edges, clockwise from north-west (drag target ids double as CSS class suffixes). */
@@ -209,6 +212,8 @@ export function CropOverlay({ view, canvasWidth, canvasHeight, setViewFree }: Pr
   const geometry = inputNode?.geometry ?? defaultGeometryParams();
   const { crop, angle } = geometry;
   const orientation = geometry.orientation ?? defaultGeometryOrientation();
+  // Carried through every edit below unchanged (no perspective controls here yet).
+  const perspective = geometry.perspective ?? defaultGeometryPerspective();
 
   const [dragging, setDragging] = useState(false);
   /** True while a rotate-zone drag is in flight — swaps the thirds grid for the fine straighten grid (LR behavior). */
@@ -255,7 +260,7 @@ export function CropOverlay({ view, canvasWidth, canvasHeight, setViewFree }: Pr
 
   const commitCrop = (next: GeometryCrop) => {
     sessionRef.current ??= Date.now();
-    setGeometry({ crop: next, angle, orientation }, `geometry:${sessionRef.current}`);
+    setGeometry({ crop: next, angle, orientation, perspective }, `geometry:${sessionRef.current}`);
   };
 
   const beginDrag = (kind: 'move' | HandleId) => (ev: React.PointerEvent) => {
@@ -411,7 +416,7 @@ export function CropOverlay({ view, canvasWidth, canvasHeight, setViewFree }: Pr
       angle0: angle,
       angle: value,
     });
-    setGeometry({ crop: nextCrop, angle: value, orientation }, `geometry:${angleSessionRef.current}`);
+    setGeometry({ crop: nextCrop, angle: value, orientation, perspective }, `geometry:${angleSessionRef.current}`);
   };
 
   /**
@@ -474,7 +479,7 @@ export function CropOverlay({ view, canvasWidth, canvasHeight, setViewFree }: Pr
         angle0,
         angle: nextAngle,
       });
-      setGeometry({ crop: nextCrop, angle: nextAngle, orientation }, sessionKey);
+      setGeometry({ crop: nextCrop, angle: nextAngle, orientation, perspective }, sessionKey);
       // pin the rect's screen box: keep its center under screenC0, scale up
       // by 1/s so its screen size is unchanged
       const scaleNew = view0.scale / s;
@@ -507,20 +512,54 @@ export function CropOverlay({ view, canvasWidth, canvasHeight, setViewFree }: Pr
     } else {
       h = (w * canvasWidth) / (ar * canvasHeight);
     }
-    const next = clampGeometry({ crop: { x: cx - w / 2, y: cy - h / 2, w, h }, angle, orientation });
+    const next = clampGeometry({ crop: { x: cx - w / 2, y: cy - h / 2, w, h }, angle, orientation, perspective });
     setGeometry(next, null);
   };
 
+  // With non-zero perspective a 90° turn or flip also swaps/negates the
+  // values and carries the crop along (perspective.ts); at zero both are
+  // exactly today's orientation-only edit.
   const rotateBy = (delta: 1 | 3) => {
     const next: GeometryOrientation = {
       quarterTurns: (((orientation.quarterTurns + delta) % 4) as 0 | 1 | 2 | 3),
       flipH: orientation.flipH,
     };
-    setGeometry({ crop, angle, orientation: next }, null);
+    if (isIdentityPerspective(perspective)) {
+      setGeometry({ crop, angle, orientation: next, perspective }, null);
+      return;
+    }
+    const turned = rotatePerspective90({
+      W: canvasWidth,
+      H: canvasHeight,
+      angle,
+      values: perspective,
+      crop,
+      direction: delta === 1 ? 'left' : 'right',
+    });
+    setGeometry(
+      { crop: turned.crop, angle, orientation: next, perspective: { vertical: turned.vertical, horizontal: turned.horizontal } },
+      null
+    );
   };
 
   const flipH = () => {
-    setGeometry({ crop, angle, orientation: { quarterTurns: orientation.quarterTurns, flipH: !orientation.flipH } }, null);
+    const next: GeometryOrientation = { quarterTurns: orientation.quarterTurns, flipH: !orientation.flipH };
+    if (isIdentityPerspective(perspective)) {
+      setGeometry({ crop, angle, orientation: next, perspective }, null);
+      return;
+    }
+    const flipped = flipPerspective({
+      W: canvasWidth,
+      H: canvasHeight,
+      angle,
+      values: perspective,
+      crop,
+      quarterTurns: orientation.quarterTurns,
+    });
+    setGeometry(
+      { crop: flipped.crop, angle, orientation: next, perspective: { vertical: flipped.vertical, horizontal: flipped.horizontal } },
+      null
+    );
   };
 
   const pct = (v: number) => `${v * 100}%`;
