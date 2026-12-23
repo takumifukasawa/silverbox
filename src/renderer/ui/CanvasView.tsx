@@ -80,6 +80,7 @@ import { cpuRgb2hsl } from '../engine/graph/developOps';
 import { isDevelopFamily, isKnownFamilyId, type PresetFamilyId } from '../engine/graph/presetFamilies';
 import { parsePresetFile } from '../engine/graph/presetDoc';
 import { isTextEntry } from './textEntry';
+import { controlOwnsKey } from './kit';
 import { PixelLoupe, type LoupePoint } from './PixelLoupe';
 import { localToImagePixel } from './loupeGeometry';
 import type { BaseToneId } from '../engine/color/baseTone';
@@ -945,7 +946,7 @@ export function CanvasView() {
     const onKeyDown = (ev: KeyboardEvent) => {
       if (ev.key !== '[' && ev.key !== ']') return;
       if (!useAppStore.getState().spotMode) return;
-      if (isTextEntry(ev.target)) return;
+      if (isTextEntry(ev.target) || controlOwnsKey(ev)) return;
       ev.preventDefault();
       const factor = ev.key === ']' ? 1.1 : 1 / 1.1;
       const cursor = spotCursorRef.current;

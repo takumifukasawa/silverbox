@@ -12,7 +12,7 @@
 
 2026-12-10: `refactor/store-split` で横断レビューを実施。設定保存の競合を修正（store 分割の本体は未着手）。2026-12-23 に harness を 2.15.0 へ更新。結果と対応順は [architecture-audit.md](architecture-audit.md)。
 
-2026-12-23: UI を vernia-ui とデザインガイドラインに揃える作業を `feat/vernia-ui` で開始。計画は [plans/active/vernia-ui.md](plans/active/vernia-ui.md)。
+2026-12-23: UI を vernia-ui とデザインガイドラインに揃える作業を `feat/vernia-ui` で進めている（未 push）。土台（kit、テーマ、スライダー行）まで済み、次は T02〜T06 の並列。計画は [plans/active/vernia-ui.md](plans/active/vernia-ui.md)、再開の情報は `.harness/state/progress.json` の `resume_notes`。
 
 ## 状態
 
@@ -28,6 +28,7 @@
 
 ## NEXT（依存順。順序制約があれば明記）
 
+0. **vernia-ui の置き換えの続き**（T02〜T07 → 全検査 → レビュー → 手触り確認 → main）。
 1. **ランタイム依存と IPC を優先**。レビューの P1 に沿って Electron・sharp の更新検証、IPC 境界の強化、manifest 保存競合の再現・修正を進める。
 2. **store 分割計画を確認**。[store-split の active plan](plans/active/store-split.md) は準備段階。分割と保存挙動の修正は別差分で進める。
 3. **保留**。 LR のパラメトリックトーンカーブ（範囲別スライダー）。ユーザーが欲しいと言うまで着手しない。

@@ -11,6 +11,7 @@ import { SidecarDiffDialog } from './SidecarDiffDialog';
 import { useAppStore } from '../store/appStore';
 import { isBypassableNodeKind } from '../engine/graph/graphDoc';
 import { isTextEntry } from './textEntry';
+import { controlOwnsKey } from './kit';
 import { PROJECT_MANIFEST_NAME } from '../../../shared/ipc';
 
 // Re-exported for back-compat — isTextEntry used to be defined here; it moved
@@ -66,6 +67,9 @@ export function App() {
     window.__openProjectByPath = (dir: string) => useAppStore.getState().openProjectByPath(dir).then(() => undefined);
     window.__newProject = () => useAppStore.getState().newProject();
     const onKeyDown = (ev: KeyboardEvent) => {
+      // a key the focused control uses (a number field's arrows, a checkbox's letters, …) acts
+      // once, there; kit/keys.ts lists which
+      if (controlOwnsKey(ev)) return;
       const cmd = ev.metaKey || ev.ctrlKey;
       if (cmd && !ev.altKey && !ev.shiftKey && ev.key === 'o') {
         ev.preventDefault();
@@ -333,15 +337,9 @@ export function App() {
         // open doesn't even preventDefault — nothing to lose focus/scroll to).
         if (isTextEntry(ev.target)) return;
         // Arrows are ALSO meaningful on non-text controls (a range slider
-        // steps, a select navigates its options) — unlike ⌘Z/O-style
-        // shortcuts, this handler must yield to ANY focused input/select,
-        // not just text entry. Before the always-visible filmstrip (per-
-        // launch project pack) folderDir was null on a single-file open and
-        // masked this; now it's always set, and without this guard arrow
-        // keys on a focused slider stepped the filmstrip instead
-        // (verify-ms4's arrow-on-slider check caught it).
-        const tag = (ev.target as HTMLElement | null)?.tagName;
-        if (tag === 'INPUT' || tag === 'SELECT') return;
+        // steps, a select navigates its options): controlOwnsKey at the top
+        // of this handler yields them to any focused input/select (verify-
+        // ms4's arrow-on-slider check caught the filmstrip stepping instead).
         const s = useAppStore.getState();
         if (!s.folderDir) return;
         ev.preventDefault();

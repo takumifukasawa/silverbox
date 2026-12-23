@@ -1,0 +1,91 @@
+/**
+ * Driving the UI kit (src/renderer/ui/kit/) from verify scripts. Every helper takes a Playwright
+ * locator for either the control itself (its data-testid) or anything around exactly one of them
+ * (a `.param-row`, a section), so a script says WHICH control and the helper knows HOW to drive it.
+ *
+ * NumberField (vernia-ui): a click opens a text entry, Enter commits it; a drag changes the value;
+ * the field is a `[role=spinbutton]` box inside `.sb-num` (the kit wrapper, which also carries the
+ * data-testid and `data-value`). Checkbox / Switch: a button with role checkbox / switch and
+ * aria-checked; a native checkbox still works.
+ */
+
+/** The kit NumberField wrapper; `.sb-num` count = number fields in a panel. */
+export const NUMBER_FIELD = '.sb-num';
+const TOGGLE = '[role="checkbox"], [role="switch"], input[type="checkbox"]';
+
+/** `locator` itself when it matches `selector`, else its one descendant that does. */
+function resolve(locator, selector) {
+  return locator.and(locator.page().locator(selector)).or(locator.locator(selector)).first();
+}
+
+export const numberField = (locator) => resolve(locator, NUMBER_FIELD);
+
+/** Types `value` into the field (click → text entry → Enter), as a user would. */
+export async function setNumber(locator, value) {
+  const field = numberField(locator);
+  await field.scrollIntoViewIfNeeded();
+  await field.locator('[role="spinbutton"], [role="slider"]').click();
+  const input = field.locator('input');
+  await input.waitFor({ state: 'visible', timeout: 5_000 });
+  await input.fill(String(value));
+  await input.press('Enter');
+  await input.waitFor({ state: 'detached', timeout: 5_000 });
+}
+
+/** The field's committed value (the wrapper's data-value), as a number. */
+export async function readNumber(locator) {
+  return Number(await numberField(locator).getAttribute('data-value'));
+}
+
+/** The value as the field shows it (formatted to its precision, without the unit). */
+export async function readNumberText(locator) {
+  const field = numberField(locator);
+  return field.locator('.vn-num-text').evaluate((el) => {
+    let text = '';
+    for (const node of el.childNodes) if (node.nodeType === Node.TEXT_NODE) text += node.textContent;
+    return text.trim();
+  });
+}
+
+/** Focuses the field's box (for key presses). */
+export async function focusNumber(locator) {
+  const box = numberField(locator).locator('[role="spinbutton"], [role="slider"]');
+  await box.scrollIntoViewIfNeeded();
+  await box.focus();
+}
+
+/**
+ * Drags the field `dx` px sideways in one gesture (press, `steps` moves, release): one drag, one
+ * undo entry. The press lands on the value line when the field has a bar (a relative drag from
+ * the value), else at the centre, and never on the ◂ ▸ step buttons at the ends.
+ */
+export async function dragNumber(page, locator, dx, { steps = 8 } = {}) {
+  const field = numberField(locator);
+  await field.scrollIntoViewIfNeeded();
+  const box = await field.boundingBox();
+  if (!box) throw new Error('dragNumber: the number field is not visible');
+  const line = await field.locator('.vn-num-line').boundingBox().catch(() => null);
+  const inset = Math.min(20, box.width / 4);
+  const x0 = Math.min(box.x + box.width - inset, Math.max(box.x + inset, line ? line.x : box.x + box.width / 2));
+  const y = box.y + box.height / 2;
+  await page.mouse.move(x0, y);
+  await page.mouse.down();
+  await page.mouse.move(x0 + dx, y, { steps });
+  await page.mouse.up();
+}
+
+const toggle = (locator) => resolve(locator, TOGGLE);
+
+export async function isChecked(locator) {
+  const el = toggle(locator);
+  const native = await el.evaluate((n) => n.tagName === 'INPUT');
+  return native ? el.isChecked() : (await el.getAttribute('aria-checked')) === 'true';
+}
+
+/** Clicks the toggle when it is not already `checked`. */
+export async function setChecked(locator, checked) {
+  if ((await isChecked(locator)) === checked) return;
+  const el = toggle(locator);
+  await el.scrollIntoViewIfNeeded();
+  await el.click();
+}

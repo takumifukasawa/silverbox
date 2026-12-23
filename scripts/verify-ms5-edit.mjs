@@ -10,6 +10,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { _electron as electron } from 'playwright';
 import { ensureTestProjectEnv, rmLook } from './lib/testProject.mjs';
+import { NUMBER_FIELD } from './lib/ui.mjs';
 
 // never steal focus while the suite runs (see testMode in src/main/index.ts)
 process.env.SILVERBOX_TEST = '1';
@@ -91,7 +92,7 @@ try {
   });
   check(
     'adding a node selects it and shows its sliders',
-    (await page.locator('.inspector input[type="range"]').count()) === 1 &&
+    (await page.locator(`.inspector ${NUMBER_FIELD}`).count()) === 1 &&
       (await page.locator('.inspector-title').textContent()) === 'Contrast',
     await page.locator('.inspector-title').textContent()
   );

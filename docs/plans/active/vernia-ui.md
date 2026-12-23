@@ -17,7 +17,7 @@
 | T05 | Canvas の操作列と写真の上の表示 | `CanvasView.tsx`、`CropOverlay.tsx` ほか | T01 |
 | T06 | Filmstrip、ノードエディタ、パネルの境目 | `Filmstrip.tsx`、`NodeEditorPanel.tsx` ほか | T01 |
 | T07 | 例外の一覧の整理、全画面の見た目の統一、残った色の除去 | 全体 | T02〜T06 |
-| T08 | vernia-ui 0.4.0 に上げ、色の帯・対数・既定値を使う | `ui/kit/`、Inspector | V1 の公開、T07 |
+| T08 | （T01 に吸収。0.4.0 が T01 の途中で公開されたため） | | |
 
 T02〜T06 は worktree で並列に進め、1 つずつマージする。その後、全検査、レビュー、ユーザーの手触り確認の順に進める。
 
@@ -25,7 +25,9 @@ T02〜T06 は worktree で並列に進め、1 つずつマージする。その�
 
 - 2026-12-23: 範囲・行の形・配色・大きさをユーザーが選択（決定 0006）。並列での実行も了承。
 - 2026-12-23: vernia-ui の push と公開はユーザーの確認を取ってから行う。
+- 2026-12-23: vernia-ui 0.4.0 が T01 の途中で公開された。T01 が 0.4.0 を使い、`ParamRow` は最初から `NumberField` 1 本（`track`、`scale: 'log'`、`defaultValue`）にした。T08 は T01 に吸収。
 
 ## 進捗
 
 - 2026-12-23: ガイドライン、決定、spec、この計画を作成。
+- 2026-12-23: T01 完了。kit（`src/renderer/ui/kit/`）、テーマ、Geist、`styles/` への分割、`check-ui-kit.mjs`（画面ごとの残りは `PENDING`）、`scripts/lib/ui.mjs`、Inspector の `ParamRow`。

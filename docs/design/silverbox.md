@@ -35,14 +35,17 @@ vernia-ui のテーマに無い色は `src/renderer/styles/tokens.css` に `--sb
 
 | 用途 | 部品 | 備考 |
 |---|---|---|
-| パラメータの行 | `ParamRow`（ラベル + `NumberField`） | ダブルクリックで既定値。undo のまとめ方は下の差分 |
-| 範囲のない数値、行でない数値 | `NumberField` | |
+| パラメータの行 | `ParamRow`（ラベル + `NumberField`） | ラベルか欄のダブルクリック、欄の Backspace / Delete で既定値。def の `gradient` は欄の下端の色の帯、`scale: 'log'` は対数の範囲。入力した値はそのまま（範囲で clamp）、ドラッグとキーの値は def の刻みに丸める。undo のまとめ方は下の差分 |
+| 範囲のない数値、行でない数値 | `NumberField` | `data-testid` は入力中も消えない外側の要素に付く。`onChange` の 2 つ目の引数で変化の元（drag / type / step / reset）が分かる |
 | 空にできる数値（書き出しの最大辺など） | `TextField numeric` | `NumberField` は空の値を持てない |
 | On / Off | `Checkbox`、設定は `Switch` | |
 | 2〜4 択 | `Segmented` | |
 | 5 択以上、項目が増減する選択 | `Select` | 下の差分を参照 |
-| 操作 | `Button`、`IconButton` | |
+| 操作 | `Button`、`IconButton` | モードの切り替えは `aria-pressed` |
 | 文字 | `TextField` | |
+| Inspector の折りたたみ | `Section` | クラス名（`inspector-section*`）は今のまま |
+
+欄やトグルにフォーカスがあるとき、その部品が使うキーはアプリのショートカットに渡さない。どのキーを誰が持つかは `kit/keys.ts` の `controlOwnsKey` 1 か所で決め、`App.tsx` と `CanvasView.tsx` のショートカットはそれを最初に見る。verify スクリプトは `scripts/lib/ui.mjs` で部品を操作する。
 
 ## 共通の規則からの差分
 

@@ -13,6 +13,7 @@ import { existsSync, unlinkSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { _electron as electron } from 'playwright';
 import { ensureTestProjectEnv, lookPathFor } from './lib/testProject.mjs';
+import { dragNumber, numberField } from './lib/ui.mjs';
 
 // never steal focus while the suite runs (see testMode in src/main/index.ts)
 process.env.SILVERBOX_TEST = '1';
@@ -208,16 +209,13 @@ try {
     (await effectsSection.locator('.param-row').count()) === 7,
     await effectsSection.locator('.param-row').count()
   );
-  const dehazeSlider = effectsSection.locator('.param-row').first().locator('input[type="range"]');
-  // the inspector column scrolls and Effects sits at the bottom — bring the
-  // slider into view before reading the bounding box the mouse events use
-  await dehazeSlider.scrollIntoViewIfNeeded();
-  const box = await dehazeSlider.boundingBox();
+  const dehazeRow = effectsSection.locator('.param-row').first();
+  // the inspector column scrolls and Effects sits at the bottom — dragNumber
+  // brings the field into view before reading the box the mouse events use
+  await numberField(dehazeRow).scrollIntoViewIfNeeded();
+  const dehazeWidth = (await numberField(dehazeRow).boundingBox()).width;
   const pastBefore = await page.evaluate(() => window.__debug.historyState().past);
-  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
-  await page.mouse.down();
-  await page.mouse.move(box.x + box.width * 0.85, box.y + box.height / 2, { steps: 6 });
-  await page.mouse.up();
+  await dragNumber(page, dehazeRow, dehazeWidth * 0.35, { steps: 6 });
   const draggedDehaze = await page.evaluate(
     () => window.__debug.graphState().nodes.find((n) => n.id === 'dev')?.develop?.effects?.dehaze
   );

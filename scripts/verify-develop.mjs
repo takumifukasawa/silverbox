@@ -12,6 +12,7 @@ import { join } from 'node:path';
 import { mkdirSync } from 'node:fs';
 import { _electron as electron } from 'playwright';
 import { ensureTestProjectEnv, rmLook } from './lib/testProject.mjs';
+import { setNumber } from './lib/ui.mjs';
 
 // never steal focus while the suite runs (see testMode in src/main/index.ts)
 process.env.SILVERBOX_TEST = '1';
@@ -122,7 +123,7 @@ try {
     { title: await page.locator('.inspector-title').textContent(), rows: await basicSection.locator('.param-row').count() }
   );
   const evRow = basicSection.locator('.param-row').nth(2); // Temp, Tint, then Exposure
-  await evRow.locator('input[type="number"]').fill('2');
+  await setNumber(evRow, 2);
   const evAfterNumber = await page.evaluate(
     () => window.__debug.graphState().nodes.find((n) => n.id === 'dev')?.develop?.basic?.ev
   );

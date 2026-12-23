@@ -29,3 +29,18 @@
 - 症状: `src/main/externalTool.ts` に「同梱の sharp 0.35.3 では 16-bit TIFF の往復が壊れる」と記録されていた。G0 で Electron 43 の main で測ると、0〜65535 の全値と 7008×4672 の乱数画像が完全に一致した。
 - 原因: エラーにならずに結果だけが変わる箇所が 4 つある。書くときに `toColourspace('rgb16')` が無いと 8-bit になる。`tiff()` の圧縮を指定しないと JPEG になり、これも 8-bit になる。読むときに `.raw({ depth: 'ushort' })` の前に `toColourspace('rgb16')` が無いと値が変わる。16-bit の画像に `withIccProfile('srgb')` を付けると、sharp は元を P3 とみなして変換する（`withIccProfile('p3')` は画素を変えない）。ICC 付きの 16-bit TIFF を既定のまま読むと、P3 への変換が掛かる。
 - 対処 / 再発したら: 書きは `sharp(Uint16Array, { raw }).toColourspace('rgb16').tiff({ compression: 'deflate', predictor: 'horizontal' })`、読みは `sharp(file, { ignoreIcc: true }).toColourspace('rgb16').raw({ depth: 'ushort' })` を `Uint16Array` で見る。sRGB の ICC は、ICC なしで書いたファイルの IFD0 にタグ 34675 を足して付ける（G0 で画素が変わらないこと、sharp・sips・tiffinfo が読めることを確認した）。8-bit の書き出しの ICC が画素を変える件は `docs/decisions/0007-export-icc-attach-only.md`。
+
+## 2026-12-23 アプリの `button {}` が vernia-ui のボタンを上書きする
+- 症状: vernia-ui の CSS を `@import ... layer(vernia)` で読むと、`base.css` の要素セレクタ `button { background; border; padding }` が vernia-ui のボタン（◂ ▸、Button、Checkbox）の見た目を消す。
+- 原因: layer に入っていない CSS は、詳細度に関係なく layer の中の CSS に勝つ。
+- 対処 / 再発したら: アプリ側の要素セレクタは `button:where(:not([class*='vn-']))` のように vernia-ui の要素を外す。`:where()` で詳細度を上げないので、画面ごとの上書きは今までどおり効く。生の `input` / `select` に要素セレクタを足すときも同じ形にする。
+
+## 2026-12-23 フォーカスした NumberField で Backspace がノードを消す
+- 症状: vernia-ui の NumberField は `<div role="spinbutton">` なので、フォーカスがあっても React Flow は入力欄と見なさず、Backspace / Delete で選択中のノードを消す。
+- 原因: React Flow は `input` / `select` / `textarea` / contenteditable と `.nokey` の中のキーだけを無視する。
+- 対処 / 再発したら: kit の NumberField と Checkbox / Switch の外側に `nokey` を付けている。kit に新しいフォーカスを取る部品を足すときも `nokey` を付け、`kit/keys.ts` にその部品のキーを足す。
+
+## 2026-12-23 verify を 1 本だけ直接回すと、全体の実行では通る検査が落ちる
+- 症状: `npm run verify:ms4` が「autosave persists the arranged positions」の前の `waitForFunction(!graphDirty)` で timeout する。`npm run verify` の中では通る。
+- 原因: 直接回すと `scripts/run-verify.mjs` の隔離（テスト画像のハードリンク、空の userData、空の project）が無く、手元の設定や前に残った sidecar の影響を受ける。同じコードを隔離して回すと 23 件すべて通る。
+- 対処 / 再発したら: コードを疑う前に、`SILVERBOX_TEST_ARW` / `SILVERBOX_TEST_JPG` / `SILVERBOX_USER_DATA` / `SILVERBOX_TEST_PROJECT` に一時フォルダのパスを渡して回し直す（渡し方は `run-verify.mjs` の `setupIsolation`）。
