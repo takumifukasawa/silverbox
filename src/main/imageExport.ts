@@ -9,14 +9,17 @@
  * addon, hence main-process only.
  *
  * Color note: the pixels are already display-encoded in the target color
- * space — no gamma or colourspace operation happens here, so the file matches
- * the preview/export GPU pass exactly; `withIccProfile` only ATTACHES the
- * matching profile (sharp does not re-transform untagged raw pixel input).
+ * space — no gamma or colourspace operation may happen here, so the file
+ * matches the preview/export GPU pass exactly. sharp's `withIccProfile`
+ * TRANSFORMS from an assumed source profile as well as attaching, so the
+ * source image is built by exportIcc.ts such that the transform is the
+ * identity for both sRGB and P3 (S0; docs/decisions/0007).
  * Orientation is baked into the pixels (applied once at decode), so no
  * Orientation tag is written.
  */
 import { rm } from 'node:fs/promises';
-import sharp, { type OutputInfo, type Sharp } from 'sharp';
+import { type OutputInfo, type Sharp } from 'sharp';
+import { exportSourceImage, iccProfileName } from './exportIcc';
 import { claimWithoutOverwrite, tempPathFor } from './noOverwrite';
 import type {
   ExportColorSpace,
@@ -86,16 +89,11 @@ function buildExif(meta: ExportExifMeta, policy: ExportMetadataPolicy): Record<s
   return { IFD0: ifd0, IFD2: ifd2 };
 }
 
-/** sharp's built-in ICC profile name for a given export color space. */
-function iccProfileName(colorSpace: ExportColorSpace): string {
-  return colorSpace === 'p3' ? 'p3' : 'srgb';
-}
-
 function buildPipeline(req: ExportEncodeRequest, attachExif: boolean): Sharp {
   const { width, height, quality, maxDim } = req;
   const policy: ExportMetadataPolicy = req.metadata ?? 'all';
   const colorSpace: ExportColorSpace = req.colorSpace ?? 'srgb';
-  let img = sharp(Buffer.from(req.data), { raw: { width, height, channels: 4 }, limitInputPixels: false }).removeAlpha();
+  let img = exportSourceImage(req.data, width, height, colorSpace);
   if (maxDim && maxDim > 0 && maxDim < Math.max(width, height)) {
     img = img.resize({ width: maxDim, height: maxDim, fit: 'inside', withoutEnlargement: true });
   }
@@ -106,7 +104,9 @@ function buildPipeline(req: ExportEncodeRequest, attachExif: boolean): Sharp {
   }
   // The color-space ICC profile is always attached regardless of metadata
   // policy — it's correctness (which primaries the pixel bytes mean), not
-  // descriptive metadata, so 'none' does not affect it.
+  // descriptive metadata, so 'none' does not affect it. It is attached
+  // without changing the pixels only because exportSourceImage set the
+  // source up that way.
   img = img.withIccProfile(iccProfileName(colorSpace));
   if (attachExif && policy !== 'none' && req.meta) img = img.withExif(buildExif(req.meta, policy));
   return img;
