@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type MouseEvent } from 'react';
 import {
+  EXPORT_COLOR_SPACES,
   EXPORT_SHARPEN_VALUES,
   type ExportColorSpace,
   type ExportMetadataPolicy,
@@ -22,10 +23,6 @@ const METADATA_ITEMS = [
   { id: 'minimal', label: 'Minimal' },
   { id: 'none', label: 'None' },
 ];
-const COLOR_SPACE_ITEMS = [
-  { id: 'srgb', label: 'sRGB' },
-  { id: 'p3', label: 'Display P3' },
-];
 const SHARPEN_ITEMS = EXPORT_SHARPEN_VALUES.map((id) => ({ id, label: capitalized(id) }));
 
 export type SettingKey = keyof ExportOverrides;
@@ -43,7 +40,7 @@ export const SETTING_COLUMNS: { key: SettingKey; label: string }[] = [
 export function settingText(settings: ExportOverrides, key: SettingKey): string {
   const value = settings[key];
   if (key === 'maxDim') return value == null ? 'full' : `${value} px`;
-  if (key === 'colorSpace') return COLOR_SPACE_ITEMS.find((i) => i.id === value)?.label ?? String(value);
+  if (key === 'colorSpace') return EXPORT_COLOR_SPACES.find((i) => i.id === value)?.label ?? String(value);
   return String(value);
 }
 
@@ -150,7 +147,7 @@ function ColorSpaceRow({ value, disabled, onChange, override }: FieldRowProps<Ex
     <DialogRow label="Color space" title="Export color space / ICC profile">
       <Segmented
         aria-label="Color space"
-        items={COLOR_SPACE_ITEMS}
+        items={[...EXPORT_COLOR_SPACES]}
         value={value}
         data-testid="export-colorspace"
         disabled={disabled}

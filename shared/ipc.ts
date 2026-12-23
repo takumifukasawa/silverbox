@@ -1091,8 +1091,23 @@ export interface PresetSummary {
 /** EXIF policy for exported images (Toolbar's "export-metadata" select). */
 export type ExportMetadataPolicy = 'all' | 'minimal' | 'none';
 
-/** Export color space (Toolbar's "export-colorspace" select); both use the sRGB transfer curve. */
-export type ExportColorSpace = 'srgb' | 'p3';
+/**
+ * Export color space (the export dialog's "export-colorspace", the CLI's
+ * --colorspace). 'srgb' and 'p3' use the sRGB transfer curve; 'adobergb' has
+ * the Adobe RGB (1998) primaries and gamma and is tagged with the CC0
+ * AdobeCompat-v2.icc, not with Adobe's own profile, hence the label.
+ */
+export type ExportColorSpace = 'srgb' | 'p3' | 'adobergb';
+
+export const EXPORT_COLOR_SPACES: readonly { id: ExportColorSpace; label: string }[] = [
+  { id: 'srgb', label: 'sRGB' },
+  { id: 'p3', label: 'Display P3' },
+  { id: 'adobergb', label: 'Adobe RGB (1998) compatible' },
+];
+
+export function isExportColorSpace(v: unknown): v is ExportColorSpace {
+  return EXPORT_COLOR_SPACES.some((c) => c.id === v);
+}
 
 /**
  * Output sharpening strength (docs/spec/features-next-2.md F), applied by
@@ -1332,8 +1347,8 @@ export interface ExportExifMeta {
 
 export interface ExportEncodeRequest {
   /**
-   * Tightly packed display-encoded pixels (sRGB or Display P3 primaries per
-   * `colorSpace`, same transfer curve), laid out as `pixelFormat` says.
+   * Tightly packed display-encoded pixels (in the primaries and transfer curve
+   * of `colorSpace`), laid out as `pixelFormat` says.
    */
   data: ArrayBuffer;
   /**

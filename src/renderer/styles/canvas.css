@@ -83,6 +83,41 @@
   display: none;
 }
 
+/* Wipe layout: the pane lies over the main one (CanvasView.tsx clips it at the
+   divider). It takes no pointer events, so pan, zoom and canvas picking work
+   across the whole width; it is opaque so the current edit never shows around
+   the before image. */
+.canvas-compare-pane--wipe {
+  position: absolute;
+  inset: 0;
+  border-left: none;
+  background: var(--vn-panel);
+  pointer-events: none;
+}
+
+/* A wide hit area around a 1px line. Below the mask/crop overlays (z-index 6). */
+.wipe-divider {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 13px;
+  transform: translateX(-50%);
+  z-index: 5;
+  cursor: col-resize;
+  touch-action: none;
+}
+
+.wipe-divider::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 6px;
+  width: 1px;
+  background: var(--sb-overlay-line);
+  box-shadow: 0 0 2px var(--sb-overlay-shadow);
+}
+
 .compare-pane-badge {
   position: absolute;
   top: 10px;

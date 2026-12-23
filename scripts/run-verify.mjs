@@ -147,6 +147,7 @@ const ALL_SCRIPTS = [
   { name: 'preview', file: 'verify-preview.mjs' },
   { name: 'filmstrip', file: 'verify-filmstrip.mjs' },
   { name: 'compare', file: 'verify-compare.mjs' },
+  { name: 'wipe', file: 'verify-wipe.mjs' },
   { name: 'nodepreview', file: 'verify-nodepreview.mjs' },
   { name: 'ratings', file: 'verify-ratings.mjs' },
   { name: 'flags', file: 'verify-flags.mjs' },
@@ -184,6 +185,7 @@ const ALL_SCRIPTS = [
   { name: 'batchexport-ui', file: 'verify-batchexport-ui.mjs' },
   { name: 'nodeeditor-ux', file: 'verify-nodeeditor-ux.mjs' },
   { name: 'tiff', file: 'verify-tiff.mjs' },
+  { name: 'adobergb', file: 'verify-adobergb.mjs' },
   { name: 'ms14', file: 'verify-ms14-package.mjs', exclusive: true },
 ];
 
