@@ -111,6 +111,7 @@ const ALL_SCRIPTS = [
   { name: 'editing', file: 'verify-editing.mjs' },
   { name: 'wb', file: 'verify-wb.mjs' },
   { name: 'tonecurve', file: 'verify-tonecurve.mjs' },
+  { name: 'paracurve', file: 'verify-paracurve.mjs' },
   { name: 'hsl', file: 'verify-hsl.mjs' },
   { name: 'bw', file: 'verify-bw.mjs' },
   { name: 'detail', file: 'verify-detail.mjs' },
