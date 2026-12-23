@@ -6026,6 +6026,9 @@ export const useAppStore = create<AppState>((rawSet, get) => {
   shaderRev: 0,
 
   async applyShaderSource(nodeId, src) {
+    // A validated shader reaches the render worker outside `set`, so the
+    // edit freeze alone would let it change a batch photo's pixels.
+    if (batchExportBlocks()) return;
     await validateShaderSource(nodeId, src, { history: true });
   },
 
@@ -7377,6 +7380,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
   },
 
   async saveRepairSheet(name) {
+    if (batchExportBlocks()) return; // would save the batch's photo, not the user's
     const trimmed = name.trim();
     if (!trimmed) return;
     const s = get();
@@ -7704,6 +7708,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
   },
 
   async savePreset(name, families) {
+    if (batchExportBlocks()) return; // would save the batch's photo, not the user's
     const trimmed = name.trim();
     if (!trimmed) return;
     const { graph, activeOutputId } = get();
@@ -8693,6 +8698,8 @@ export const useAppStore = create<AppState>((rawSet, get) => {
     if (!target) {
       const result = await window.silverbox.exportImageDialog(imagePath.replace(/\.[^.]+$/, '') + '.jpg');
       if (result.canceled) return;
+      // A batch may have started while the dialog was open; the open photo is then the batch's.
+      if (batchExportBlocks() || get().imagePath !== imagePath) return;
       target = result.path;
     }
     set({ exportStatus: 'working', exportError: null, exportInfo: null });
@@ -8737,6 +8744,8 @@ export const useAppStore = create<AppState>((rawSet, get) => {
     if (!basePath) {
       const result = await window.silverbox.exportImageDialog(imagePath.replace(/\.[^.]+$/, '') + '.jpg');
       if (result.canceled) return;
+      // A batch may have started while the dialog was open; the open photo is then the batch's.
+      if (batchExportBlocks() || get().imagePath !== imagePath) return;
       basePath = result.path;
     }
 
