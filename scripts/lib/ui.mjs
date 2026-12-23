@@ -89,3 +89,14 @@ export async function setChecked(locator, checked) {
   await el.scrollIntoViewIfNeeded();
   await el.click();
 }
+
+/** The chosen item's value of a kit Segmented (`locator` = its data-testid), or null. */
+export async function readSegment(locator) {
+  const chosen = locator.locator('[role="radio"][aria-checked="true"]');
+  return (await chosen.count()) === 0 ? null : chosen.getAttribute('data-value');
+}
+
+/** Clicks the item with this value in a kit Segmented. */
+export async function chooseSegment(locator, value) {
+  await locator.locator(`[role="radio"][data-value="${value}"]`).click();
+}

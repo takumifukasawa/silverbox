@@ -1,7 +1,119 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ExportColorSpace, ExportMetadataPolicy, ExportPreset } from '../../../shared/ipc';
 import { useAppStore } from '../store/appStore';
-import { describeExportOverrides, outputName } from '../engine/graph/graphDoc';
+import { describeExportOverrides, outputName, type GraphNode } from '../engine/graph/graphDoc';
+import { Button, Dialog, DialogRow, NumberField, Segmented, Select, TextField } from './kit';
+
+const METADATA_ITEMS = [
+  { id: 'all', label: 'all' },
+  { id: 'minimal', label: 'minimal' },
+  { id: 'none', label: 'none' },
+];
+const COLOR_SPACE_ITEMS = [
+  { id: 'srgb', label: 'sRGB' },
+  { id: 'p3', label: 'Display P3' },
+];
+
+/** The long edge the text stands for; null (full resolution) when empty or not a positive number. */
+function parseMaxDim(text: string): number | null {
+  const dim = Math.round(Number(text));
+  return text.trim() !== '' && Number.isFinite(dim) && dim > 0 ? dim : null;
+}
+
+// One component per row: what a row adds after its field (a note, a button) stays inside it.
+type FieldRowProps<T> = { value: T; disabled: boolean; onChange: (value: T) => void };
+
+function OutputTargetRow({ outputs, value, disabled, onChange }: FieldRowProps<string> & { outputs: GraphNode[] }) {
+  return (
+    <DialogRow label="Output" title="Which output(s) to render and write" htmlFor="export-output-target">
+      <Select
+        id="export-output-target"
+        data-testid="export-output-target"
+        value={value}
+        disabled={disabled}
+        onChange={(ev) => onChange(ev.target.value)}
+      >
+        {outputs.map((n) => {
+          const badge = describeExportOverrides(n);
+          return (
+            <option key={n.id} value={n.id}>
+              {outputName(n)}
+              {badge ? ` — ${badge}` : ''}
+            </option>
+          );
+        })}
+        <option value="all">All outputs</option>
+      </Select>
+    </DialogRow>
+  );
+}
+
+function QualityRow({ value, disabled, onChange }: FieldRowProps<number>) {
+  return (
+    <DialogRow label="Quality" title="JPEG quality (1–100)">
+      <NumberField
+        label="Quality"
+        value={value}
+        min={1}
+        max={100}
+        step={1}
+        data-testid="export-quality"
+        disabled={disabled}
+        onChange={(v) => onChange(Math.round(v))}
+      />
+    </DialogRow>
+  );
+}
+
+function LongEdgeRow({ value, disabled, onChange }: FieldRowProps<string>) {
+  return (
+    <DialogRow label="Long edge" title="Long-edge resize in px (empty = full resolution)" htmlFor="export-maxdim">
+      <TextField
+        id="export-maxdim"
+        numeric
+        placeholder="full"
+        value={value}
+        invalid={value.trim() !== '' && parseMaxDim(value) === null}
+        data-testid="export-maxdim"
+        disabled={disabled}
+        onChange={(ev) => onChange(ev.target.value)}
+      />
+    </DialogRow>
+  );
+}
+
+function MetadataRow({ value, disabled, onChange }: FieldRowProps<ExportMetadataPolicy>) {
+  return (
+    <DialogRow
+      label="Metadata"
+      title="EXIF metadata carried into the export ('all' | 'minimal' | 'none' — the color-space ICC profile is always attached regardless)"
+    >
+      <Segmented
+        aria-label="Metadata"
+        items={METADATA_ITEMS}
+        value={value}
+        data-testid="export-metadata"
+        disabled={disabled}
+        onChange={(id) => onChange(id as ExportMetadataPolicy)}
+      />
+    </DialogRow>
+  );
+}
+
+function ColorSpaceRow({ value, disabled, onChange }: FieldRowProps<ExportColorSpace>) {
+  return (
+    <DialogRow label="Color space" title="Export color space / ICC profile">
+      <Segmented
+        aria-label="Color space"
+        items={COLOR_SPACE_ITEMS}
+        value={value}
+        data-testid="export-colorspace"
+        disabled={disabled}
+        onChange={(id) => onChange(id as ExportColorSpace)}
+      />
+    </DialogRow>
+  );
+}
 
 /**
  * Export dialog (UX pack B §4): the quality/long-edge/metadata/color-space/
@@ -39,7 +151,7 @@ export function ExportDialog() {
   const defaultTarget = (activeOutputId && outputs.some((n) => n.id === activeOutputId) ? activeOutputId : outputs[0]?.id) ?? '';
 
   const [target, setTarget] = useState(defaultTarget);
-  const [quality, setQuality] = useState('90');
+  const [quality, setQuality] = useState(90);
   const [maxDim, setMaxDim] = useState('');
   const [metadata, setMetadata] = useState<ExportMetadataPolicy>('all');
   const [colorSpace, setColorSpace] = useState<ExportColorSpace>('srgb');
@@ -52,7 +164,7 @@ export function ExportDialog() {
   useEffect(() => {
     if (open && !wasOpenRef.current) {
       setTarget(defaultTarget);
-      setQuality(String(settings.export.quality));
+      setQuality(settings.export.quality);
       setMaxDim(settings.export.maxDim != null ? String(settings.export.maxDim) : '');
       setMetadata(settings.export.metadata);
       setColorSpace(settings.export.colorSpace);
@@ -64,12 +176,12 @@ export function ExportDialog() {
   if (!open) return null;
 
   const exporting = exportStatus === 'working';
-  const q = Math.min(100, Math.max(1, Math.round(Number(quality) || 90)));
-  const dim = Math.round(Number(maxDim));
-  const maxDimValue = maxDim.trim() !== '' && Number.isFinite(dim) && dim > 0 ? dim : null;
+  // a preset edited by hand in settings.json may hold anything
+  const q = Math.min(100, Math.max(1, Math.round(quality || 90)));
+  const maxDimValue = parseMaxDim(maxDim);
 
   const applyPreset = (preset: ExportPreset) => {
-    setQuality(String(preset.quality));
+    setQuality(preset.quality);
     setMaxDim(preset.maxDim != null ? String(preset.maxDim) : '');
     setMetadata(preset.metadata);
     setColorSpace(preset.colorSpace);
@@ -93,180 +205,102 @@ export function ExportDialog() {
   };
 
   return (
-    <div className="export-dialog-backdrop" data-testid="export-dialog-backdrop" onClick={() => !exporting && setOpen(false)}>
-      <div className="export-dialog" data-testid="export-dialog" onClick={(ev) => ev.stopPropagation()}>
-        <div className="export-dialog-header">
-          <h3>Export</h3>
-        </div>
-        <div className="export-dialog-body">
-          {outputs.length > 1 && (
-            <label className="export-dialog-row" title="Which output(s) to render and write">
-              Output
-              <select
-                data-testid="export-output-target"
-                value={target}
-                disabled={exporting}
-                onChange={(ev) => setTarget(ev.target.value)}
-              >
-                {outputs.map((n) => {
-                  const badge = describeExportOverrides(n);
-                  return (
-                    <option key={n.id} value={n.id}>
-                      {outputName(n)}
-                      {badge ? ` — ${badge}` : ''}
-                    </option>
-                  );
-                })}
-                <option value="all">All outputs</option>
-              </select>
-            </label>
-          )}
-          <div className="export-dialog-defaults-label" data-testid="export-defaults-label">
-            Defaults (per-output overrides win)
-          </div>
-          <label className="export-dialog-row" title="JPEG quality (1–100)">
-            Quality
-            <input
-              type="number"
-              min={1}
-              max={100}
-              value={quality}
-              data-testid="export-quality"
-              disabled={exporting}
-              onChange={(ev) => setQuality(ev.target.value)}
-            />
-          </label>
-          <label className="export-dialog-row" title="Long-edge resize in px (empty = full resolution)">
-            Long edge
-            <input
-              type="number"
-              min={16}
-              placeholder="full"
-              value={maxDim}
-              data-testid="export-maxdim"
-              disabled={exporting}
-              onChange={(ev) => setMaxDim(ev.target.value)}
-            />
-          </label>
-          <label
-            className="export-dialog-row"
-            title="EXIF metadata carried into the export ('all' | 'minimal' | 'none' — the color-space ICC profile is always attached regardless)"
-          >
-            Metadata
-            <select
-              value={metadata}
-              data-testid="export-metadata"
-              disabled={exporting}
-              onChange={(ev) => setMetadata(ev.target.value as ExportMetadataPolicy)}
-            >
-              <option value="all">all</option>
-              <option value="minimal">minimal</option>
-              <option value="none">none</option>
-            </select>
-          </label>
-          <label className="export-dialog-row" title="Export color space / ICC profile">
-            Color space
-            <select
-              value={colorSpace}
-              data-testid="export-colorspace"
-              disabled={exporting}
-              onChange={(ev) => setColorSpace(ev.target.value as ExportColorSpace)}
-            >
-              <option value="srgb">sRGB</option>
-              <option value="p3">Display P3</option>
-            </select>
-          </label>
-          <label className="export-dialog-row" title="Apply a saved export preset (quality/long edge/metadata/color space)">
-            Preset
-            <select
-              value={settings.exportPresets.some((p) => p.name === presetName) ? presetName : ''}
-              data-testid="export-preset"
-              disabled={exporting || settings.exportPresets.length === 0}
-              onChange={(ev) => {
-                const preset = settings.exportPresets.find((p) => p.name === ev.target.value);
-                if (preset) applyPreset(preset);
-              }}
-            >
-              <option value="">–</option>
-              {settings.exportPresets.map((p) => (
-                <option key={p.name} value={p.name}>
-                  {p.name}
-                </option>
-              ))}
-            </select>
-          </label>
-          <div className="export-dialog-row">
-            <input
-              type="text"
-              placeholder="preset name"
-              value={presetName}
-              data-testid="export-preset-name"
-              disabled={exporting}
-              onChange={(ev) => setPresetName(ev.target.value)}
-            />
-            <button
-              type="button"
-              onClick={savePreset}
-              disabled={exporting || presetName.trim() === ''}
-              data-testid="export-save-preset"
-              title="Save the current quality/long edge/metadata/color space as a named preset"
-            >
-              Save preset
-            </button>
-          </div>
-          <div className="export-dialog-row">
-            <button
-              type="button"
-              onClick={runLutExport}
-              disabled={exporting || imageStatus !== 'ready'}
-              data-testid="export-lut-button"
-              title="Export the active output's color pipeline as a .cube + Unity/Unreal strip LUTs + a WebGL snippet (geometry, spatial ops and masked local adjustments can't be captured — see the note below)"
-            >
-              {exporting ? 'Exporting…' : 'Export LUT (.cube + engine strips)'}
-            </button>
-          </div>
-          {exportLutInfo && (
-            <>
-              <span className="toolbar-dim" data-testid="export-lut-info">
-                lut: {exportLutInfo.count} file{exportLutInfo.count === 1 ? '' : 's'}
-              </span>
-              {exportLutInfo.skipped.length > 0 && (
-                <span className="toolbar-dim" data-testid="export-lut-skipped" title={exportLutInfo.skipped.join('\n')}>
-                  LUT excludes: {exportLutInfo.skipped.join('; ')}
-                </span>
-              )}
-            </>
-          )}
-          {exportStatus === 'error' && (
-            <span className="toolbar-error" title={exportError ?? ''}>
-              export failed: {exportError}
-            </span>
-          )}
-          {exportBatchInfo ? (
-            <span className="toolbar-dim" data-testid="export-info">
-              exported {exportBatchInfo.count} file{exportBatchInfo.count === 1 ? '' : 's'}
-            </span>
-          ) : (
-            exportInfo && (
-              <span className="toolbar-dim" data-testid="export-info">
-                exported {exportInfo.width}×{exportInfo.height} ({(exportInfo.bytes / 1024 / 1024).toFixed(1)}MB)
-              </span>
-            )
-          )}
-        </div>
-        <div className="export-dialog-footer">
-          {/* The autosave checkbox moved to the Settings dialog (UX pack C §4)
-              — it felt out of place among export controls. */}
-          <div className="export-dialog-footer-buttons">
-            <button type="button" onClick={() => setOpen(false)} disabled={exporting} data-testid="export-close-button">
-              Close
-            </button>
-            <button type="button" onClick={runExport} disabled={exporting || outputs.length === 0} data-testid="export-run-button">
-              {exporting ? 'Exporting…' : 'Export'}
-            </button>
-          </div>
-        </div>
+    <Dialog
+      title="Export"
+      testId="export-dialog"
+      onBackdropClick={() => !exporting && setOpen(false)}
+      footer={
+        <>
+          <Button onClick={() => setOpen(false)} disabled={exporting} data-testid="export-close-button">
+            Close
+          </Button>
+          <Button variant="primary" onClick={runExport} disabled={exporting || outputs.length === 0} data-testid="export-run-button">
+            {exporting ? 'Exporting…' : 'Export'}
+          </Button>
+        </>
+      }
+    >
+      {outputs.length > 1 && <OutputTargetRow outputs={outputs} value={target} disabled={exporting} onChange={setTarget} />}
+      <div className="dialog-group-label" data-testid="export-defaults-label">
+        Defaults (per-output overrides win)
       </div>
-    </div>
+      <QualityRow value={q} disabled={exporting} onChange={setQuality} />
+      <LongEdgeRow value={maxDim} disabled={exporting} onChange={setMaxDim} />
+      <MetadataRow value={metadata} disabled={exporting} onChange={setMetadata} />
+      <ColorSpaceRow value={colorSpace} disabled={exporting} onChange={setColorSpace} />
+      <DialogRow label="Preset" title="Apply a saved export preset (quality/long edge/metadata/color space)" htmlFor="export-preset">
+        <Select
+          id="export-preset"
+          value={settings.exportPresets.some((p) => p.name === presetName) ? presetName : ''}
+          data-testid="export-preset"
+          disabled={exporting || settings.exportPresets.length === 0}
+          onChange={(ev) => {
+            const preset = settings.exportPresets.find((p) => p.name === ev.target.value);
+            if (preset) applyPreset(preset);
+          }}
+        >
+          <option value="">–</option>
+          {settings.exportPresets.map((p) => (
+            <option key={p.name} value={p.name}>
+              {p.name}
+            </option>
+          ))}
+        </Select>
+      </DialogRow>
+      <DialogRow>
+        <TextField
+          aria-label="Preset name"
+          placeholder="preset name"
+          value={presetName}
+          data-testid="export-preset-name"
+          disabled={exporting}
+          onChange={(ev) => setPresetName(ev.target.value)}
+        />
+        <Button
+          onClick={savePreset}
+          disabled={exporting || presetName.trim() === ''}
+          data-testid="export-save-preset"
+          tip="Save the current quality/long edge/metadata/color space as a named preset"
+        >
+          Save preset
+        </Button>
+      </DialogRow>
+      <Button
+        onClick={runLutExport}
+        disabled={exporting || imageStatus !== 'ready'}
+        data-testid="export-lut-button"
+        tip="Export the active output's color pipeline as a .cube + Unity/Unreal strip LUTs + a WebGL snippet (geometry, spatial ops and masked local adjustments can't be captured — see the note below)"
+      >
+        {exporting ? 'Exporting…' : 'Export LUT (.cube + engine strips)'}
+      </Button>
+      {exportLutInfo && (
+        <>
+          <span className="toolbar-dim" data-testid="export-lut-info">
+            lut: {exportLutInfo.count} file{exportLutInfo.count === 1 ? '' : 's'}
+          </span>
+          {exportLutInfo.skipped.length > 0 && (
+            <span className="toolbar-dim" data-testid="export-lut-skipped" title={exportLutInfo.skipped.join('\n')}>
+              LUT excludes: {exportLutInfo.skipped.join('; ')}
+            </span>
+          )}
+        </>
+      )}
+      {exportStatus === 'error' && (
+        <span className="toolbar-error" title={exportError ?? ''}>
+          export failed: {exportError}
+        </span>
+      )}
+      {exportBatchInfo ? (
+        <span className="toolbar-dim" data-testid="export-info">
+          exported {exportBatchInfo.count} file{exportBatchInfo.count === 1 ? '' : 's'}
+        </span>
+      ) : (
+        exportInfo && (
+          <span className="toolbar-dim" data-testid="export-info">
+            exported {exportInfo.width}×{exportInfo.height} ({(exportInfo.bytes / 1024 / 1024).toFixed(1)}MB)
+          </span>
+        )
+      )}
+    </Dialog>
   );
 }

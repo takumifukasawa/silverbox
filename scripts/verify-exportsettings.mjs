@@ -42,6 +42,7 @@ import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { _electron as electron } from 'playwright';
 import { ensureTestProjectEnv, lookPathFor } from './lib/testProject.mjs';
+import { chooseSegment, isChecked, readNumber, readNumberText, readSegment, setNumber } from './lib/ui.mjs';
 import sharp from 'sharp';
 
 // never steal focus while the suite runs (see testMode in src/main/index.ts)
@@ -444,10 +445,10 @@ try {
 
   // ---------------------------------------------------------------------
   console.log('verify-exportsettings (5. export presets, via the UI, inside the dialog):');
-  await page.locator('[data-testid="export-quality"]').fill('72');
+  await setNumber(page.locator('[data-testid="export-quality"]'), 72);
   await page.locator('[data-testid="export-maxdim"]').fill('1600');
-  await page.locator('[data-testid="export-metadata"]').selectOption('minimal');
-  await page.locator('[data-testid="export-colorspace"]').selectOption('p3');
+  await chooseSegment(page.locator('[data-testid="export-metadata"]'), 'minimal');
+  await chooseSegment(page.locator('[data-testid="export-colorspace"]'), 'p3');
   await page.locator('[data-testid="export-preset-name"]').fill('web-share');
   await page.locator('[data-testid="export-save-preset"]').click();
   await page.waitForFunction(
@@ -465,15 +466,15 @@ try {
   );
 
   // change the controls away from the preset, then re-select it
-  await page.locator('[data-testid="export-quality"]').fill('40');
+  await setNumber(page.locator('[data-testid="export-quality"]'), 40);
   await page.locator('[data-testid="export-maxdim"]').fill('');
-  await page.locator('[data-testid="export-metadata"]').selectOption('all');
-  await page.locator('[data-testid="export-colorspace"]').selectOption('srgb');
+  await chooseSegment(page.locator('[data-testid="export-metadata"]'), 'all');
+  await chooseSegment(page.locator('[data-testid="export-colorspace"]'), 'srgb');
   await page.locator('[data-testid="export-preset"]').selectOption('web-share');
-  const restoredQuality = await page.locator('[data-testid="export-quality"]').inputValue();
+  const restoredQuality = await readNumberText(page.locator('[data-testid="export-quality"]'));
   const restoredMaxDim = await page.locator('[data-testid="export-maxdim"]').inputValue();
-  const restoredMetadata = await page.locator('[data-testid="export-metadata"]').inputValue();
-  const restoredColorSpace = await page.locator('[data-testid="export-colorspace"]').inputValue();
+  const restoredMetadata = await readSegment(page.locator('[data-testid="export-metadata"]'));
+  const restoredColorSpace = await readSegment(page.locator('[data-testid="export-colorspace"]'));
   check(
     're-selecting the preset restores quality/maxDim/metadata/colorSpace on the controls',
     restoredQuality === '72' && restoredMaxDim === '1600' && restoredMetadata === 'minimal' && restoredColorSpace === 'p3',
@@ -493,7 +494,7 @@ try {
   await page.locator('[data-testid="settings-button"]').click();
   await page.waitForSelector('[data-testid="settings-dialog"]', { timeout: 5_000 });
   const autosaveCheckbox = page.locator('[data-testid="settings-autosave-checkbox"]');
-  check('settings dialog autosave checkbox reflects the current (default true) setting', await autosaveCheckbox.isChecked(), true);
+  check('settings dialog autosave checkbox reflects the current (default true) setting', await isChecked(autosaveCheckbox), true);
   await autosaveCheckbox.click();
   await page.waitForFunction(() => window.__debug.settingsState().autosaveSidecar === false, { timeout: 5_000 });
   check('unchecking it turns settings.autosaveSidecar off', !(await page.evaluate(() => window.__debug.settingsState().autosaveSidecar)), true);
@@ -530,11 +531,11 @@ try {
   const baselineInput = page.locator('[data-testid="settings-baseline-ev"]');
   check(
     'settings dialog shows the current baselineExposureEV before editing',
-    Number(await baselineInput.inputValue()) === beforeReload.baselineExposureEV,
-    { fieldValue: await baselineInput.inputValue(), storeValue: beforeReload.baselineExposureEV }
+    (await readNumber(baselineInput)) === beforeReload.baselineExposureEV,
+    { fieldValue: await readNumber(baselineInput), storeValue: beforeReload.baselineExposureEV }
   );
-  await baselineInput.fill(String(beforeReload.baselineExposureEV + 1));
-  await page.keyboard.press('Escape'); // closes the dialog; the change itself already committed on input
+  await setNumber(baselineInput, beforeReload.baselineExposureEV + 1);
+  await page.keyboard.press('Escape'); // closes the dialog; the change itself was committed by Enter
   await page.waitForFunction(() => document.querySelector('[data-testid="settings-dialog"]') === null, {
     timeout: 5_000,
   });
@@ -634,8 +635,8 @@ try {
     outputTargetOptions
   );
   await page.locator('[data-testid="export-output-target"]').selectOption('all');
-  await page.locator('[data-testid="export-quality"]').fill('81');
-  await page.locator('[data-testid="export-colorspace"]').selectOption('srgb');
+  await setNumber(page.locator('[data-testid="export-quality"]'), 81);
+  await chooseSegment(page.locator('[data-testid="export-colorspace"]'), 'srgb');
 
   const OUT_ALL_BASE = join(projectRoot, 'test-artifacts', 'exportsettings-alloutputs.jpg');
   const OUT_ALL_MAIN = join(projectRoot, 'test-artifacts', 'exportsettings-alloutputs-main.jpg');

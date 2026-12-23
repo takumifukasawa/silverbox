@@ -42,7 +42,7 @@
   --sb-loupe-border: #000;
   --sb-loupe-text: #e7e6e2;
   --sb-loupe-text-dim: #9b9da1;
-  /* behind a drop target over the whole window */
+  /* behind a drop target over the whole window, and behind a dialog */
   --sb-scrim: rgba(0, 0, 0, 0.45);
 
   /* ---- colours with a meaning ---- */

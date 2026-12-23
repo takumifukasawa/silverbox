@@ -70,3 +70,91 @@
   color: var(--vn-text-inert);
   cursor: not-allowed;
 }
+
+/* ---- Dialog (Dialog.tsx): the modal frame and its label | field rows ---- */
+
+.sb-dialog-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--sb-scrim);
+}
+
+/* the panel's own grey, so the fields show their fill; the shadow and the line lift it off the
+   panels behind, which have the same grey */
+.sb-dialog {
+  display: flex;
+  flex-direction: column;
+  width: 360px;
+  max-width: calc(100vw - 40px);
+  max-height: calc(100vh - 40px);
+  overflow-y: auto;
+  background: var(--vn-panel);
+  border: 1px solid var(--vn-border);
+  border-radius: var(--vn-radius-popup);
+  box-shadow: 0 8px 24px var(--sb-overlay-shadow);
+  color: var(--vn-text);
+  font-size: var(--vn-font-size);
+}
+
+.sb-dialog-header {
+  display: flex;
+  flex-direction: column;
+  gap: var(--vn-gap-related);
+  padding: var(--vn-gap-section) var(--vn-gap-section) 0;
+}
+
+.sb-dialog-header h3 {
+  margin: 0;
+  font-size: var(--vn-font-size);
+  font-weight: 600;
+}
+
+/* one label column for every row of the dialog: the rows are subgrids of the body */
+.sb-dialog-body {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: var(--vn-gap-control);
+  padding: var(--vn-gap-section);
+}
+
+.sb-dialog-body > * {
+  grid-column: 1 / -1;
+  min-width: 0;
+}
+
+.sb-dialog-body > button {
+  justify-self: start;
+}
+
+.sb-dialog-row {
+  display: grid;
+  grid-template-columns: subgrid;
+  align-items: center;
+}
+
+.sb-dialog-label {
+  color: var(--vn-text-muted);
+}
+
+.sb-dialog-field {
+  grid-column: 2;
+  display: flex;
+  align-items: center;
+  gap: var(--vn-gap-related);
+  min-width: 0;
+}
+
+.sb-dialog-field > :is(.sb-num, .sb-select, .vn-text) {
+  flex: 1 1 0;
+}
+
+.sb-dialog-footer {
+  display: flex;
+  align-items: center;
+  gap: var(--vn-gap-control);
+  padding: 0 var(--vn-gap-section) var(--vn-gap-section);
+}

@@ -152,7 +152,7 @@ try {
   check('compare mode starts off', (await compareState()).mode === false, await compareState());
   await page.locator('[data-testid="sidecar-diff-compare-visually"]').click();
   await page.waitForFunction(() => window.__debug.compareState().mode === true, { timeout: 5_000 });
-  const isActive = await page.locator('[data-testid="sidecar-diff-compare-visually"]').evaluate((el) => el.classList.contains('active'));
+  const isActive = await page.locator('[data-testid="sidecar-diff-compare-visually"]').evaluate((el) => el.getAttribute('aria-pressed') === 'true');
   check('the toggle shows active once compare mode is on', isActive, isActive);
   await page.waitForTimeout(300); // let the compare pane's render settle
   const m1 = await mainMean();

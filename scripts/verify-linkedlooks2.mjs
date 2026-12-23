@@ -47,6 +47,7 @@ import { fileURLToPath } from 'node:url';
 import { _electron as electron } from 'playwright';
 import sharp from 'sharp';
 import { ensureTestProjectEnv, hasSharedLook, lookPathFor, readLook, readSharedLook, sharedLookPathFor } from './lib/testProject.mjs';
+import { isChecked, setChecked } from './lib/ui.mjs';
 
 process.env.SILVERBOX_TEST = '1';
 
@@ -152,15 +153,14 @@ try {
   const setFamilyCheckboxes = async (idsToCheck) => {
     const want = new Set(idsToCheck);
     for (const id of DEVELOP_FAMILY_IDS) {
-      const checkbox = page.locator(`[data-testid="family-scope-checkbox-${id}"] input[type="checkbox"]`);
-      if (want.has(id)) await checkbox.check();
-      else await checkbox.uncheck();
+      const checkbox = page.locator(`[data-testid="family-scope-checkbox-${id}"]`);
+      await setChecked(checkbox, want.has(id));
     }
   };
   const familyCheckboxState = async () => {
     const state = {};
     for (const id of DEVELOP_FAMILY_IDS) {
-      state[id] = await page.locator(`[data-testid="family-scope-checkbox-${id}"] input[type="checkbox"]`).isChecked();
+      state[id] = await isChecked(page.locator(`[data-testid="family-scope-checkbox-${id}"]`));
     }
     return state;
   };

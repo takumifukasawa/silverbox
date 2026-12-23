@@ -39,6 +39,7 @@ import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { _electron as electron } from 'playwright';
 import { ensureTestProjectEnv, lookPathFor, seedLibraryDir } from './lib/testProject.mjs';
+import { isChecked, setChecked } from './lib/ui.mjs';
 
 // never steal focus while the suite runs (see testMode in src/main/index.ts)
 process.env.SILVERBOX_TEST = '1';
@@ -175,9 +176,8 @@ try {
   const setFamilyCheckboxes = async (idsToCheck) => {
     const want = new Set(idsToCheck);
     for (const id of ALL_FAMILY_IDS) {
-      const checkbox = page.locator(`[data-testid="family-scope-checkbox-${id}"] input[type="checkbox"]`);
-      if (want.has(id)) await checkbox.check();
-      else await checkbox.uncheck();
+      const checkbox = page.locator(`[data-testid="family-scope-checkbox-${id}"]`);
+      await setChecked(checkbox, want.has(id));
     }
   };
 
@@ -731,7 +731,7 @@ try {
   await page.locator('[data-testid="preset-save-name"]').fill('Defaults Check');
   await page.locator('[data-testid="preset-save"]').click();
   await page.waitForSelector('[data-testid="family-scope-dialog"]', { timeout: 5_000 });
-  const isFamilyChecked = async (id) => page.locator(`[data-testid="family-scope-checkbox-${id}"] input[type="checkbox"]`).isChecked();
+  const isFamilyChecked = async (id) => isChecked(page.locator(`[data-testid="family-scope-checkbox-${id}"]`));
   for (const id of ['basic-tone', 'wb', 'curves', 'hsl', 'bw', 'grading', 'effects', 'detail']) {
     check(`"${id}" is checked by default (develop group)`, await isFamilyChecked(id), id);
   }
@@ -825,7 +825,7 @@ try {
   await page2.locator('[data-testid="preset-save"]').click();
   await page2.waitForSelector('[data-testid="family-scope-dialog"]', { timeout: 5_000 });
 
-  const isFamilyCheckedIn2 = async (id) => page2.locator(`[data-testid="family-scope-checkbox-${id}"] input[type="checkbox"]`).isChecked();
+  const isFamilyCheckedIn2 = async (id) => isChecked(page2.locator(`[data-testid="family-scope-checkbox-${id}"]`));
   for (const id of ['wb', 'detail']) {
     check(`(relaunch) the dialog pre-checks "${id}", matching the persisted selection`, await isFamilyCheckedIn2(id), id);
   }

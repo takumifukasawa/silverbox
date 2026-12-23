@@ -1,4 +1,5 @@
 import { useAppStore } from '../store/appStore';
+import { Button, Dialog } from './kit';
 
 /**
  * Sidecar visual diff dialog (git-native completion brief §1) — the
@@ -16,8 +17,8 @@ import { useAppStore } from '../store/appStore';
  *    just reachable from inside the review dialog so a decision can be made
  *    without hunting back to the toolbar.
  *
- * Same export-dialog-backdrop/export-dialog shell as SettingsDialog/
- * ExportDialog (Escape + backdrop-click close, wired in App.tsx).
+ * Same kit Dialog frame as SettingsDialog/ExportDialog (backdrop click closes;
+ * Escape too, wired in App.tsx).
  */
 export function SidecarDiffDialog() {
   const dialog = useAppStore((s) => s.sidecarDiffDialog);
@@ -53,47 +54,44 @@ export function SidecarDiffDialog() {
   };
 
   return (
-    <div className="export-dialog-backdrop" data-testid="sidecar-diff-dialog-backdrop" onClick={closeSidecarDiff}>
-      <div className="export-dialog sidecar-diff-dialog" data-testid="sidecar-diff-dialog" onClick={(ev) => ev.stopPropagation()}>
-        <div className="export-dialog-header">
-          <h3>Sidecar diff — current vs disk</h3>
-        </div>
-        <div className="export-dialog-body">
-          {dialog.lines.length === 0 ? (
-            <p className="toolbar-dim" data-testid="sidecar-diff-empty">
-              No differences — the in-app graph and the disk content are look-equivalent.
-            </p>
-          ) : (
-            <ul className="sidecar-diff-lines" data-testid="sidecar-diff-lines">
-              {dialog.lines.map((line, i) => (
-                <li key={i}>{line}</li>
-              ))}
-            </ul>
-          )}
-          <button
-            type="button"
-            onClick={toggleVisualCompare}
-            data-testid="sidecar-diff-compare-visually"
-            className={comparingVisually ? 'active' : undefined}
-            title="Split-pane compare: current (left) vs the disk content (right) — the same compare view as the toolbar's Compare button"
-          >
-            {comparingVisually ? 'Stop visual compare' : 'Compare visually'}
-          </button>
-        </div>
-        <div className="export-dialog-footer">
-          <div className="export-dialog-footer-buttons">
-            <button type="button" onClick={() => void handleKeepMine()} data-testid="sidecar-diff-keep-mine-button">
-              Keep mine
-            </button>
-            <button type="button" onClick={() => void handleReload()} data-testid="sidecar-diff-reload-button">
-              Reload
-            </button>
-            <button type="button" onClick={closeSidecarDiff} data-testid="sidecar-diff-close-button">
-              Close
-            </button>
-          </div>
-        </div>
-      </div>
-    </div>
+    <Dialog
+      title="Sidecar diff — current vs disk"
+      testId="sidecar-diff-dialog"
+      className="sidecar-diff-dialog"
+      onBackdropClick={closeSidecarDiff}
+      footer={
+        <>
+          <Button onClick={() => void handleKeepMine()} data-testid="sidecar-diff-keep-mine-button">
+            Keep mine
+          </Button>
+          <Button onClick={() => void handleReload()} data-testid="sidecar-diff-reload-button">
+            Reload
+          </Button>
+          <Button onClick={closeSidecarDiff} data-testid="sidecar-diff-close-button">
+            Close
+          </Button>
+        </>
+      }
+    >
+      {dialog.lines.length === 0 ? (
+        <p className="toolbar-dim" data-testid="sidecar-diff-empty">
+          No differences — the in-app graph and the disk content are look-equivalent.
+        </p>
+      ) : (
+        <ul className="sidecar-diff-lines" data-testid="sidecar-diff-lines">
+          {dialog.lines.map((line, i) => (
+            <li key={i}>{line}</li>
+          ))}
+        </ul>
+      )}
+      <Button
+        onClick={toggleVisualCompare}
+        data-testid="sidecar-diff-compare-visually"
+        aria-pressed={comparingVisually}
+        tip="Split-pane compare: current (left) vs the disk content (right) — the same compare view as the toolbar's Compare button"
+      >
+        {comparingVisually ? 'Stop visual compare' : 'Compare visually'}
+      </Button>
+    </Dialog>
   );
 }

@@ -30,18 +30,13 @@ export const EXCEPTIONS = [
  */
 export const PENDING = {
   'src/renderer/styles/canvas.css': { elements: 0, imports: 0, colors: 10 },
-  'src/renderer/styles/dialogs.css': { elements: 0, imports: 0, colors: 18 },
   'src/renderer/styles/inspector.css': { elements: 0, imports: 0, colors: 91 },
   'src/renderer/styles/toolbar.css': { elements: 0, imports: 0, colors: 38 },
   'src/renderer/ui/ColorWheel.tsx': { elements: 1, imports: 0, colors: 0 },
-  'src/renderer/ui/ExportDialog.tsx': { elements: 11, imports: 0, colors: 0 },
-  'src/renderer/ui/FamilyScopeDialog.tsx': { elements: 3, imports: 0, colors: 0 },
   'src/renderer/ui/HistogramPanel.tsx': { elements: 1, imports: 0, colors: 14 },
   'src/renderer/ui/InspectorPanel.tsx': { elements: 59, imports: 0, colors: 3 },
   'src/renderer/ui/PresetsMenu.tsx': { elements: 11, imports: 0, colors: 0 },
-  'src/renderer/ui/SettingsDialog.tsx': { elements: 7, imports: 0, colors: 0 },
   'src/renderer/ui/SharedLookMenu.tsx': { elements: 7, imports: 0, colors: 0 },
-  'src/renderer/ui/SidecarDiffDialog.tsx': { elements: 4, imports: 0, colors: 0 },
   'src/renderer/ui/ToneCurveEditor.tsx': { elements: 2, imports: 0, colors: 8 },
   'src/renderer/ui/Toolbar.tsx': { elements: 37, imports: 0, colors: 5 },
 };
