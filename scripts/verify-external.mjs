@@ -141,8 +141,8 @@ async function runInteractiveChecks() {
       await page.evaluate((p) => {
         void window.__openImageByPath(p);
       }, path);
-      await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', { timeout: 120_000 });
-      await page.waitForFunction(() => window.__debug.histogramState() !== null, { timeout: 15_000 });
+      await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', null, { timeout: 120_000 });
+      await page.waitForFunction(() => window.__debug.histogramState() !== null, null, { timeout: 30_000 });
     };
     const graphState = () => page.evaluate(() => window.__debug.graphState());
     const gpuMean = () => page.evaluate(() => window.__debug.readbackMean());
@@ -337,7 +337,7 @@ async function runInteractiveChecks() {
     // -------------------------------------------------------------------
     console.log('verify-external (5. sidecar round-trip preserves command/encoded):');
     await page.keyboard.press('Meta+s');
-    await page.waitForFunction(() => !window.__debug.graphDirty(), { timeout: 10_000 });
+    await page.waitForFunction(() => !window.__debug.graphDirty(), null, { timeout: 30_000 });
     check('doc with the external node saved', existsSync(SIDECAR), SIDECAR);
     const savedJson = JSON.parse(readFileSync(SIDECAR, 'utf8'));
     const savedExtNode = savedJson.graph.nodes.find((n) => n.id === extId);
@@ -379,8 +379,8 @@ async function runInteractiveChecks() {
     await page2.evaluate((p) => {
       void window.__openImageByPath(p);
     }, ARW_PATH);
-    await page2.waitForFunction(() => window.__debug?.imageState().status === 'ready', { timeout: 120_000 });
-    await page2.waitForFunction(() => window.__debug.histogramState() !== null, { timeout: 15_000 });
+    await page2.waitForFunction(() => window.__debug?.imageState().status === 'ready', null, { timeout: 120_000 });
+    await page2.waitForFunction(() => window.__debug.histogramState() !== null, null, { timeout: 30_000 });
 
     const graph2 = await page2.evaluate(() => window.__debug.graphState());
     const extNode2 = graph2.nodes.find((n) => n.kind === 'external');

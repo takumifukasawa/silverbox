@@ -115,7 +115,7 @@ try {
         const s = window.__debug?.imageState();
         return s?.status === 'ready' || s?.status === 'error';
       },
-      { timeout: 120_000 }
+      null, { timeout: 120_000 }
     );
 
   const openImageFireAndForget = (path, opts) =>
@@ -143,8 +143,8 @@ try {
     aDsc1,
     { timeout: 120_000 }
   );
-  await page.waitForFunction(() => document.querySelectorAll('[data-testid="filmstrip-cell"]').length === 4, {
-    timeout: 15_000,
+  await page.waitForFunction(() => document.querySelectorAll('[data-testid="filmstrip-cell"]').length === 4, null, {
+    timeout: 30_000,
   });
   const cellsAfterOpen = await page.$$eval('[data-testid="filmstrip-cell"]', (els) => els.map((e) => e.dataset.path));
   check('4 cells appear', cellsAfterOpen.length === 4, cellsAfterOpen);
@@ -199,8 +199,8 @@ try {
 
   // === 2. Thumbnails materialize for visible cells ===
   console.log('verify-filmstrip (thumbnails materialize lazily for visible cells):');
-  await page.waitForFunction(() => document.querySelectorAll('[data-testid="filmstrip-thumb"]').length === 4, {
-    timeout: 15_000,
+  await page.waitForFunction(() => document.querySelectorAll('[data-testid="filmstrip-thumb"]').length === 4, null, {
+    timeout: 30_000,
   });
   const thumbSrcs = await page.$$eval('[data-testid="filmstrip-thumb"]', (els) => els.map((e) => e.src));
   check('all 4 cells loaded a blob: thumbnail', thumbSrcs.every((s) => s.startsWith('blob:')), thumbSrcs);
@@ -314,8 +314,8 @@ try {
   });
   await openFolderFireAndForget(folderB);
   await waitReadyOrError();
-  await page.waitForFunction(() => document.querySelectorAll('[data-testid="filmstrip-cell"]').length === 6, {
-    timeout: 15_000,
+  await page.waitForFunction(() => document.querySelectorAll('[data-testid="filmstrip-cell"]').length === 6, null, {
+    timeout: 30_000,
   });
   const switchTicks = await page.evaluate(() => {
     clearInterval(window.__filmstripSwitchPoll);
@@ -330,8 +330,8 @@ try {
   );
   const stateB = await page.evaluate(() => window.__debug.folderState());
   check("folder B's own first (sorted) image opens", stateB.currentPath === eDsc5, stateB);
-  await page.waitForFunction(() => document.querySelectorAll('[data-testid="filmstrip-thumb"]').length === 6, {
-    timeout: 15_000,
+  await page.waitForFunction(() => document.querySelectorAll('[data-testid="filmstrip-thumb"]').length === 6, null, {
+    timeout: 30_000,
   });
   const revocationsAfter = await page.evaluate(() => window.__debug.thumbnailRevocations());
   const allPriorRevoked = priorThumbUrls.every((u) => revocationsAfter.includes(u));
@@ -395,8 +395,8 @@ try {
       hDsc8,
       { timeout: 120_000 }
     );
-    await page.waitForFunction(() => document.querySelectorAll('[data-testid="filmstrip-cell"]').length > 0, {
-      timeout: 15_000,
+    await page.waitForFunction(() => document.querySelectorAll('[data-testid="filmstrip-cell"]').length > 0, null, {
+      timeout: 30_000,
     });
     const afterMultiDrop = await page.evaluate(() => ({
       folder: window.__debug.folderState(),

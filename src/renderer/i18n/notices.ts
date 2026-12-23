@@ -94,6 +94,8 @@ const en = {
   // opening
   unsupportedFile: (file: string) => `unsupported file type: ${file}`,
   openFailed: (path: string) => `failed to open ${path}`,
+  openInterrupted: 'opening this photo was interrupted',
+  editsNotSaved: (photo: string | null, detail: string) => `could not save your edits to ${photo ?? 'the open photo'}: ${detail}`,
   noImageOpen: 'no image open',
   photoMissing: 'photo file is missing — relink from the filmstrip',
   quickProjectUnknown: 'quick project directory is not yet known (settings still loading)',
@@ -171,6 +173,10 @@ const en = {
   sharedLookNeedsFamily: 'a shared look needs at least one develop family checked',
   alreadyLinked: 'this photo is already linked to a shared look — unlink it first',
   sharedLookCreated: (name: string) => `created shared look "${name}" and linked this photo to it`,
+  sharedLookCreatedNoDevelop: (name: string) =>
+    `created shared look "${name}", but this photo is not linked to it — its active output has no Develop node`,
+  sharedLookCreatedPhotoLeft: (name: string, photo: string) =>
+    `created shared look "${name}", but ${photo} is not linked to it — another photo was opened meanwhile`,
   sharedLookReadFailed: (slug: string) => `shared look "${slug}" could not be read`,
   sharedLookCorrupt: (slug: string) => `shared look "${slug}" is corrupt`,
   sharedLookCorruptNotLinked: (slug: string) => `shared look "${slug}" is corrupt and could not be linked`,
@@ -199,6 +205,7 @@ const en = {
   batchRunning: 'a batch export is running',
   onlyQuickProject: 'only the Quick project can be saved as a new project',
   destinationInsideQuick: 'destination cannot be inside the Quick project',
+  saveBeforeMoveFailed: (detail: string) => `could not save the open photo first: ${detail}`,
   moveFailed: (detail: string) => `could not move project files: ${detail}`,
   savedAsProject: (name: string, counts: string) => `saved as project "${name}": ${counts}`,
   movedCount: (n: number) => `moved ${n}`,
@@ -409,6 +416,8 @@ const ja: typeof en = {
 
   unsupportedFile: (file) => `対応していない種類のファイルです: ${file}`,
   openFailed: (path) => `${path} を開けませんでした`,
+  openInterrupted: 'この写真を開く処理が途中で止まりました',
+  editsNotSaved: (photo, detail) => `${photo === null ? '開いている写真' : `${photo} `}の編集を保存できませんでした: ${detail}`,
   noImageOpen: '画像を開いていません',
   photoMissing: '写真のファイルが見つかりません。フィルムストリップの「再リンク…」で選び直してください',
   quickProjectUnknown: '設定の読み込みが終わっていないため、クイックプロジェクトのフォルダがまだ分かりません',
@@ -475,6 +484,10 @@ const ja: typeof en = {
   sharedLookNeedsFamily: '共通ルックに含める項目を 1 つ以上選んでください',
   alreadyLinked: 'この写真は既に共通ルックにリンクしています。先にリンクを外してください',
   sharedLookCreated: (name) => `共通ルック「${name}」を作成し、この写真をリンクしました`,
+  sharedLookCreatedNoDevelop: (name) =>
+    `共通ルック「${name}」を作成しましたが、アクティブな出力に現像のノードがないため、この写真はリンクしていません`,
+  sharedLookCreatedPhotoLeft: (name, photo) =>
+    `共通ルック「${name}」を作成しましたが、途中で別の写真が開かれたため、${photo} はリンクしていません`,
   sharedLookReadFailed: (slug) => `共通ルック「${slug}」を読み込めませんでした`,
   sharedLookCorrupt: (slug) => `共通ルック「${slug}」のファイルが壊れています`,
   sharedLookCorruptNotLinked: (slug) => `共通ルック「${slug}」のファイルが壊れているため、リンクできませんでした`,
@@ -502,6 +515,8 @@ const ja: typeof en = {
   batchRunning: '一括書き出しの実行中です',
   onlyQuickProject: '新しいプロジェクトとして保存できるのは、クイックプロジェクトだけです',
   destinationInsideQuick: '保存先に、クイックプロジェクトの中のフォルダは選べません',
+  saveBeforeMoveFailed: (detail) =>
+    `開いている写真の編集を保存できないため、プロジェクトを保存していません: ${detail}`,
   moveFailed: (detail) => `プロジェクトのファイルを移動できませんでした: ${detail}`,
   savedAsProject: (name, counts) => `プロジェクト「${name}」として保存しました（${counts}）`,
   movedCount: (n) => `移動 ${n} 件`,

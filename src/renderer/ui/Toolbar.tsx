@@ -280,6 +280,15 @@ function CompareStrip() {
 }
 
 /**
+ * The star and flag buttons change the open document, which is still the
+ * previous photo's while the next one loads: off then, the same condition as
+ * their keys (App.tsx).
+ */
+function useRatingDisabled(): boolean {
+  return useAppStore((s) => s.imageStatus !== 'ready');
+}
+
+/**
  * "Clear rating" affordance (UX pack, hand-test 2026-07-17 item 2: "setting
  * rating back to 0 is awkward" — the '0' key already does it, but there was
  * no mouse path): a slashed outline star. Sits at the LEFT of the star row (rating-clear reads
@@ -288,9 +297,11 @@ function CompareStrip() {
 function ClearRatingButton() {
   const t = useText('toolbar');
   const setRating = useAppStore((s) => s.setRating);
+  const disabled = useRatingDisabled();
   return (
     <IconButton
       className="toolbar-star-clear"
+      disabled={disabled}
       data-testid="toolbar-star-clear"
       label={t.clearRating}
       onClick={() => setRating(0)}
@@ -315,6 +326,7 @@ function ClearRatingButton() {
 function RatingStars({ rating }: { rating: number }) {
   const t = useText('toolbar');
   const setRating = useAppStore((s) => s.setRating);
+  const disabled = useRatingDisabled();
   return (
     <span className="toolbar-rating" data-testid="toolbar-rating" data-rating={rating} title={t.ratingTip(rating)}>
       <ClearRatingButton />
@@ -325,6 +337,7 @@ function RatingStars({ rating }: { rating: number }) {
             key={i}
             className={i < rating ? 'star--filled' : 'star--empty'}
             data-testid={`toolbar-star-${n}`}
+            disabled={disabled}
             label={n === rating ? t.rateAgain(n) : t.rate(n)}
             onClick={() => setRating(n === rating ? 0 : n)}
           >
@@ -354,6 +367,7 @@ function FlagButton({ flag }: { flag: PhotoFlag | null }) {
   const t = useText('toolbar');
   const currentLookPath = useAppStore((s) => s.currentLookPath);
   const setFlag = useAppStore((s) => s.setFlag);
+  const disabled = useRatingDisabled();
   const cycle = () => {
     if (!currentLookPath) return;
     const next: PhotoFlag | null = flag === null ? 'pick' : flag === 'pick' ? 'reject' : null;
@@ -363,6 +377,7 @@ function FlagButton({ flag }: { flag: PhotoFlag | null }) {
     <IconButton
       className={`flag-glyph--${flag ?? 'none'}`}
       data-testid="toolbar-flag"
+      disabled={disabled}
       data-flag={flag ?? 'none'}
       label={flag === 'pick' ? t.picked : flag === 'reject' ? t.rejected : t.unflagged}
       onClick={cycle}

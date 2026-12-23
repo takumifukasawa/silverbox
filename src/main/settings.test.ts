@@ -119,3 +119,10 @@ it("language: 'system' when absent or unknown, a known one is kept and survives 
   await updateSettings({ language: 'ja' });
   expect(JSON.parse(await readFile(join(dir, 'settings.json'), 'utf8')).language).toBe('ja');
 });
+
+it("keeps the 'adobergb' color space in the export defaults and in presets, and falls back to sRGB on an unknown one", async () => {
+  const { sanitizeSettings } = await import('./settings');
+  const s = sanitizeSettings({ export: { colorSpace: 'adobergb' }, exportPresets: [{ name: 'print', colorSpace: 'adobergb' }] });
+  expect([s.export.colorSpace, s.exportPresets[0]!.colorSpace]).toEqual(['adobergb', 'adobergb']);
+  expect(sanitizeSettings({ export: { colorSpace: 'prophoto' } }).export.colorSpace).toBe('srgb');
+});

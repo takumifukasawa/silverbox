@@ -104,6 +104,7 @@ describe('the reasons written in English', () => {
   it('keeps the values, and leaves anything else alone', () => {
     expect(reasonJa('develop param basic.ev must be a finite number')).toBe('basic.ev が数値ではありません');
     expect(reasonJa('n1.export.metadata must be all|minimal|none')).toBe('n1.export.metadata は all、minimal、none のどれかである必要があります');
+    expect(reasonJa('n1.export.colorSpace must be srgb|p3|adobergb')).toBe('n1.export.colorSpace は srgb、p3、adobergb のどれかである必要があります');
     expect(reasonJa("n1.mask.shapes[0].type must be 'radial', 'linear', or 'colorKey'")).toBe('n1.mask.shapes[0].type は radial、linear、colorKey のどれかである必要があります');
     expect(reasonJa('libraw: expected 3 color channels, got 4')).toContain('4');
     expect(reasonJa('the snapshot could not be read: unknown node kind glow')).toBe(

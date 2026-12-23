@@ -15,6 +15,9 @@ const KEYS = [
   'exportLutInfo',
 ];
 
+/** The name of a color space is the same in every language. */
+const ADOBE_RGB = /^Adobe RGB \(1998\) compatible$/;
+
 /** The dialog in one state; `partial` are keys of the store, `then` works on the open dialog. */
 const dialog = (name, partial, { then, ...rest }) => ({
   name: `export: ${name}`,
@@ -30,7 +33,7 @@ const dialog = (name, partial, { then, ...rest }) => ({
     await byId('export-dialog').waitFor({ state: 'detached', timeout: 5_000 });
   },
   ...rest,
-  same: [/^main( copy)?$/, /^JPEG$/, /^PNG$/, /^sRGB$/, /^Display P3$/, ...(rest.same ?? [])],
+  same: [/^main( copy)?$/, /^JPEG$/, /^PNG$/, /^sRGB$/, /^Display P3$/, ADOBE_RGB, ...(rest.same ?? [])],
 });
 const ONE = { filmstripSelection: [], batchExport: null };
 
@@ -40,7 +43,7 @@ const withOverrides = ({ page }) =>
     const store = window.__storeForVerify;
     const { graph } = store.getState();
     const first = graph.nodes.find((n) => n.kind === 'output');
-    const own = { quality: 80, maxDim: null, metadata: 'minimal', colorSpace: 'p3', sharpen: 'low' };
+    const own = { quality: 80, maxDim: null, metadata: 'minimal', colorSpace: 'adobergb', sharpen: 'low' };
     store.setState({ graph: { ...graph, nodes: graph.nodes.map((n) => (n === first ? { ...n, export: own } : n)) } });
   });
 const outputWithOwn = async (c) => {
@@ -69,8 +72,7 @@ const summary = {
 export const screens = [
   dialog('one photo', ONE, {
     then: outputWithOwn,
-    ja: ['書き出し', '画質', '長辺', 'メタデータ', '色空間', 'シャープ', '元のサイズ', '最小限', '弱', '→ 80（出力の設定）', '→ 最小限（出力の設定）', '→ 元のサイズ（出力の設定）', '解除', 'すべての出力', 'プリセット名', 'プリセットを保存', '閉じる'],
-    same: [/^→ Display P3/],
+    ja: ['書き出し', '画質', '長辺', 'メタデータ', '色空間', 'シャープ', '元のサイズ', '最小限', '弱', '→ 80（出力の設定）', '→ 最小限（出力の設定）', '→ 元のサイズ（出力の設定）', '→ Adobe RGB (1998) compatible（出力の設定）', '解除', 'すべての出力', 'プリセット名', 'プリセットを保存', '閉じる'],
   }),
   dialog('all outputs, done', { ...ONE, exportBatchInfo: { count: 2 }, exportWarnings: ['1'], exportLutInfo: { count: 4, paths: [], skipped: ['dev-1: custom shader node (no CPU reference)'] } }, {
     then: async (c) => {

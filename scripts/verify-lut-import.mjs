@@ -82,8 +82,8 @@ try {
   await page.evaluate((p) => {
     void window.__openImageByPath(p);
   }, ARW_PATH);
-  await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', { timeout: 120_000 });
-  await page.waitForFunction(() => window.__debug.histogramState() !== null, { timeout: 15_000 });
+  await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', null, { timeout: 120_000 });
+  await page.waitForFunction(() => window.__debug.histogramState() !== null, null, { timeout: 30_000 });
 
   const gpuMean = () => page.evaluate(() => window.__debug.readbackMean());
   const cpuMean = () => page.evaluate(() => window.__debug.cpuReferenceMean());
@@ -246,7 +246,7 @@ try {
   check('Inspector state reflects path/amount/inputSpace before save', (await lutNodeState(lutNodeId))?.amount === 0.7 && (await lutNodeState(lutNodeId))?.inputSpace === 'rec709', await lutNodeState(lutNodeId));
 
   await page.keyboard.press('Meta+s');
-  await page.waitForFunction(() => !window.__debug.graphDirty(), { timeout: 10_000 });
+  await page.waitForFunction(() => !window.__debug.graphDirty(), null, { timeout: 30_000 });
   check('doc with a lut node saved', existsSync(SIDECAR), SIDECAR);
   const savedJson = JSON.parse(readFileSync(SIDECAR, 'utf8'));
   check('saved sidecar is STILL schemaVersion 4 (additive node kind, no version bump — same pattern as image/external/denoise)', savedJson.schemaVersion === 4, savedJson.schemaVersion);
@@ -260,7 +260,7 @@ try {
   await page.evaluate((p) => {
     void window.__openImageByPath(p);
   }, ARW_PATH);
-  await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', { timeout: 120_000 });
+  await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', null, { timeout: 120_000 });
   const reloadedGraph = await graphState();
   const reloadedLutNode = reloadedGraph.nodes.find((n) => n.id === lutNodeId);
   check(

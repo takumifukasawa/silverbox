@@ -118,7 +118,10 @@ function extractWrapperMeta(raw: string): {
               ...(typeof exp.quality === 'number' ? { quality: exp.quality } : {}),
               ...('maxDim' in exp ? { maxDim: exp.maxDim as number | null } : {}),
               ...(typeof exp.metadata === 'string' ? { metadata: exp.metadata as ExportMetadataPolicy } : {}),
-              ...(typeof exp.colorSpace === 'string' ? { colorSpace: exp.colorSpace as ExportColorSpace } : {}),
+              // colorSpaceExt: the on-disk form of 'adobergb' (graphDoc.ts's serializeExportOverrides)
+              ...(typeof (exp.colorSpace ?? exp.colorSpaceExt) === 'string'
+                ? { colorSpace: (exp.colorSpace ?? exp.colorSpaceExt) as ExportColorSpace }
+                : {}),
               ...(typeof exp.sharpen === 'string' ? { sharpen: exp.sharpen as ExportSharpen } : {}),
             };
           })

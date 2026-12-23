@@ -100,7 +100,7 @@ try {
     await page.evaluate((p) => {
       void window.__openImageByPath(p);
     }, path);
-    await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', { timeout: 120_000 });
+    await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', null, { timeout: 120_000 });
   };
   const gpuMean = () => page.evaluate(() => window.__debug.readbackMean());
   const cpuMean = () => page.evaluate(() => window.__debug.cpuReferenceMean());
@@ -191,7 +191,7 @@ try {
   const inspectBypassedMean = await gpuMean();
   await page.locator(`.react-flow__node[data-id="${brightId}"] [data-testid="node-inspect-${brightId}"]`).click();
   await page.locator('.react-flow__node[data-id="dev"] [data-testid="node-inspect-dev"]').click();
-  await page.waitForFunction(() => window.__debug.inspectState() === 'dev', { timeout: 5_000 });
+  await page.waitForFunction(() => window.__debug.inspectState() === 'dev', null, { timeout: 30_000 });
   const inspectAncestorMean = await gpuMean();
   await page.keyboard.press('Escape');
   check(
@@ -414,7 +414,7 @@ try {
   await toggleDisabled(dev1);
   check('dev-1 disabled for the sidecar check', await isNodeDisabled(dev1), await graphState());
   await page.keyboard.press('Meta+s');
-  await page.waitForFunction(() => !window.__debug.graphDirty(), { timeout: 10_000 });
+  await page.waitForFunction(() => !window.__debug.graphDirty(), null, { timeout: 30_000 });
   const savedJson = JSON.parse(readFileSync(SIDECAR, 'utf8'));
   const savedDev1 = savedJson.graph.nodes.find((n) => n.id === 'dev-1');
   check('disabled:true is written to the sidecar', savedDev1?.disabled === true, savedDev1);
@@ -422,7 +422,7 @@ try {
   await toggleDisabled(dev1);
   check('dev-1 re-enabled', !(await isNodeDisabled(dev1)), await graphState());
   await page.keyboard.press('Meta+s');
-  await page.waitForFunction(() => !window.__debug.graphDirty(), { timeout: 10_000 });
+  await page.waitForFunction(() => !window.__debug.graphDirty(), null, { timeout: 30_000 });
   const resavedJson = JSON.parse(readFileSync(SIDECAR, 'utf8'));
   const resavedDev1 = resavedJson.graph.nodes.find((n) => n.id === 'dev-1');
   check("re-enabling omits the 'disabled' key entirely (not disabled:false)", !('disabled' in resavedDev1), resavedDev1);
@@ -444,7 +444,7 @@ try {
   await openAndWait(ARW_PATH);
   const exportLutAndWait = async (basePath) => {
     await page.evaluate((p) => window.__debug.exportLutTo(p), basePath);
-    await page.waitForFunction(() => window.__debug.exportState().status !== 'working', { timeout: 120_000 });
+    await page.waitForFunction(() => window.__debug.exportState().status !== 'working', null, { timeout: 120_000 });
     return { state: await page.evaluate(() => window.__debug.exportState()), info: await page.evaluate(() => window.__debug.exportLutState()) };
   };
   // exportLut's `name` (and thus the .cube's TITLE line) is derived from the

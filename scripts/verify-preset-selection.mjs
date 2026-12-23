@@ -104,7 +104,7 @@ try {
         const s = window.__debug?.imageState();
         return s?.status === 'ready' || s?.status === 'error';
       },
-      { timeout: 120_000 }
+      null, { timeout: 120_000 }
     );
   const openImageFireAndForget = (path, opts) =>
     page.evaluate(({ p, o }) => void window.__openImageByPath(p, o), { p: path, o: opts });
@@ -147,7 +147,7 @@ try {
     PRIMARY,
     { timeout: 120_000 }
   );
-  await page.waitForFunction(() => document.querySelectorAll('[data-testid="filmstrip-cell"]').length === 3, { timeout: 15_000 });
+  await page.waitForFunction(() => document.querySelectorAll('[data-testid="filmstrip-cell"]').length === 3, null, { timeout: 30_000 });
 
   // === Fixture: b_target1 gets a REAL pre-existing look with its own hsl edit (the family the preset will NOT touch) ===
   console.log('verify-preset-selection (fixture setup — b_target1 gets a real look with a hsl edit, unchecked family):');
@@ -174,7 +174,7 @@ try {
   // canvas, for ~a few hundred ms after reopening); wait for the histogram
   // (proof a real render completed) plus a short settle before driving the
   // spot-drag gesture below.
-  await page.waitForFunction(() => window.__debug.histogramState() !== null, { timeout: 15_000 });
+  await page.waitForFunction(() => window.__debug.histogramState() !== null, null, { timeout: 30_000 });
   await page.waitForTimeout(500);
   await page.evaluate(() => window.__debug.updateNodeParam('dev', 'basic.ev', 0.6));
 

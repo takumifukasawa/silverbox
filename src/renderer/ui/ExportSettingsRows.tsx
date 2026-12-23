@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type MouseEvent } from 'react';
 import {
+  EXPORT_COLOR_SPACES,
   EXPORT_SHARPEN_VALUES,
   type ExportColorSpace,
   type ExportMetadataPolicy,
@@ -11,7 +12,6 @@ import type { ExportOverrides } from '../engine/graph/graphDoc';
 import { useAppStore } from '../store/appStore';
 import { Button, DialogRow, NumberField, Segmented, Select, TextField } from './kit';
 import { optionLabel } from './labels';
-import { COLOR_SPACES } from './nodeText';
 import { text, useText } from '../i18n';
 
 /**
@@ -20,7 +20,6 @@ import { text, useText } from '../i18n';
  */
 
 const METADATA_VALUES: readonly ExportMetadataPolicy[] = ['all', 'minimal', 'none'];
-const COLOR_SPACE_ITEMS = Object.entries(COLOR_SPACES).map(([id, label]) => ({ id, label }));
 /** Named while rendering: the language can change. */
 const named = (ids: readonly string[]) => ids.map((id) => ({ id, label: optionLabel(id) }));
 
@@ -34,7 +33,7 @@ export function settingText(settings: ExportOverrides, key: SettingKey): string 
   const t = text('exportDialogs');
   const value = settings[key];
   if (key === 'maxDim') return value == null ? t.fullSize : `${value} px`;
-  if (key === 'colorSpace') return COLOR_SPACES[String(value)] ?? String(value);
+  if (key === 'colorSpace') return EXPORT_COLOR_SPACES.find((i) => i.id === value)?.label ?? String(value);
   return t.value(String(value));
 }
 
@@ -143,7 +142,7 @@ function ColorSpaceRow({ value, disabled, onChange, override }: FieldRowProps<Ex
     <DialogRow label={t.settings.colorSpace} title={t.colorSpaceTip}>
       <Segmented
         aria-label={t.settings.colorSpace}
-        items={COLOR_SPACE_ITEMS}
+        items={[...EXPORT_COLOR_SPACES]}
         value={value}
         data-testid="export-colorspace"
         disabled={disabled}

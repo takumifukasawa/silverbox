@@ -186,6 +186,7 @@ const ALL_SCRIPTS = [
   { name: 'nodeeditor-ux', file: 'verify-nodeeditor-ux.mjs' },
   { name: 'i18n', file: 'verify-i18n.mjs' },
   { name: 'tiff', file: 'verify-tiff.mjs' },
+  { name: 'adobergb', file: 'verify-adobergb.mjs' },
   { name: 'ms14', file: 'verify-ms14-package.mjs', exclusive: true },
 ];
 

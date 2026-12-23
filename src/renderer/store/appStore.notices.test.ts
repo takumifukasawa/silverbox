@@ -19,7 +19,7 @@ const labels = () => st().undoStack.undo.map((e) => e.label);
 const devId = () => st().graph.nodes.find((n) => n.kind === DEVELOP_KIND)!.id;
 
 beforeEach(() => {
-  useAppStore.setState({ graph: defaultGraphDoc(), imagePath: '/p/a.JPG', imageStatus: 'ready', undoStack: emptyUndoStackState(), connectNotice: null });
+  useAppStore.setState({ graph: defaultGraphDoc(), imagePath: '/p/a.JPG', fileName: 'a.JPG', imageStatus: 'ready', undoStack: emptyUndoStackState(), connectNotice: null });
 });
 afterEach(() => setLanguageSetting('system'));
 

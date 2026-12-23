@@ -45,6 +45,15 @@ https://knarkowicz.wordpress.com/2016/01/06/aces-filmic-tone-mapping-curve/ —
 offered by its author as "free to use under public domain CC0 or MIT
 license". Taken under CC0; no notice is required, kept here for provenance.
 
+## Compact ICC Profiles — saucecontrol (CC0)
+
+`assets/AdobeCompat-v2.icc`, unmodified, embedded in exports with the "Adobe
+RGB (1998) compatible" color space. Source:
+https://github.com/saucecontrol/Compact-ICC-Profiles (SHA-256
+`60fb2adecacf82132db0b1c09b303316f3bbd9e2823e7ba096d01627d12d57c9`). Released
+by its author under CC0 1.0; no notice is required, kept here for provenance.
+It is not a profile made, distributed or endorsed by Adobe.
+
 ## vernia-ui — takumifukasawa (MIT)
 
 The renderer's input parts (number fields, toggles, buttons, text fields) and

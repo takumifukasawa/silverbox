@@ -111,3 +111,19 @@ describe('parseCliArgs --look-hash (spec H2)', () => {
     expect(formatCliProgress({ input: '/w/a.json', lookHash: h }, true).line).toBe(JSON.stringify({ input: '/w/a.json', lookHash: h }));
   });
 });
+
+// AdobeRGB-compatible export (docs/spec/features-next-3.md A1).
+describe('parseCliArgs --colorspace', () => {
+  it('accepts srgb, p3 and adobergb, and the value reaches the render job', () => {
+    for (const v of ['srgb', 'p3', 'adobergb']) {
+      const parsed = parseCliArgs(['a.ARW', '--colorspace', v]);
+      if ('error' in parsed) throw new Error(parsed.error);
+      const job = buildCliJob(parsed, '/work');
+      expect(job.mode === 'render' && job.colorSpace).toBe(v);
+    }
+  });
+
+  it('rejects anything else', () => {
+    expect(parseCliArgs(['a.ARW', '--colorspace', 'prophoto'])).toEqual({ error: '--colorspace must be srgb|p3|adobergb' });
+  });
+});

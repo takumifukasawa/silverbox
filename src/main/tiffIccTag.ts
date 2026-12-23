@@ -172,3 +172,17 @@ export async function appendIccProfileTag(path: string, icc: Uint8Array): Promis
     await fh.close();
   }
 }
+
+/**
+ * The same append on a TIFF held in memory: returns a new buffer. Used for the
+ * intermediate image of an AdobeRGB-compatible JPEG/PNG (exportIcc.ts).
+ */
+export function withIccProfileTag(tiff: Uint8Array, icc: Uint8Array): Uint8Array {
+  const { littleEndian, ifd0Offset } = parseTiffHeader(tiff.subarray(0, 8), tiff.length);
+  const plan = planIccAppend(parseIfd0(tiff.subarray(ifd0Offset), littleEndian, ifd0Offset, tiff.length), tiff.length, icc);
+  const out = new Uint8Array(tiff.length + plan.bytes.length);
+  out.set(tiff);
+  out.set(plan.bytes, plan.writeOffset);
+  view(out).setUint32(4, plan.newIfd0Offset, littleEndian);
+  return out;
+}

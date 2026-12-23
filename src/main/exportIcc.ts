@@ -17,6 +17,12 @@
  *    transform is the identity and the encoder's 16 → 8-bit reduction gives
  *    back the original bytes. Resizing then happens in 16-bit, which moves a
  *    resized pixel by at most 1/255 against an 8-bit resize.
+ *  - AdobeRGB compatible (docs/spec/features-next-3.md A1): neither trick
+ *    applies, because sharp never assumes an AdobeRGB source, so
+ *    `withIccProfile(file)` always converts ((255,0,0) became (219,0,0)).
+ *    The finished 8-bit pixels go through an uncompressed in-memory TIFF that
+ *    carries the profile, and `keepIccProfile` passes it on to the output;
+ *    with that flag sharp skips every ICC transform (taggedAdobeRgbImage).
  *
  * The P3 path depends on that sharp internal. src/main/imageExport.test.ts
  * pins it (PNG exact, JPEG equal to an untagged encode, resize within 1/255),
@@ -25,6 +31,8 @@
  */
 import sharp, { type Sharp } from 'sharp';
 import type { ExportColorSpace } from '../../shared/ipc';
+import adobeCompatDataUrl from '../../assets/AdobeCompat-v2.icc?url&inline';
+import { withIccProfileTag } from './tiffIccTag';
 
 /**
  * RGBA8 or RGB8 (tightly packed, `channels` bytes per pixel) → RGB16 with
@@ -76,9 +84,28 @@ export function exportSourceImageRgb8(
   return sharp(rgb, { raw: { width, height, channels: 3 }, limitInputPixels: false });
 }
 
-/** sharp's built-in ICC profile name for a given export color space. */
-export function iccProfileName(colorSpace: ExportColorSpace): string {
+/** sharp's built-in ICC profile name; it has none for 'adobergb'. */
+export function iccProfileName(colorSpace: Exclude<ExportColorSpace, 'adobergb'>): string {
   return colorSpace === 'p3' ? 'p3' : 'srgb';
+}
+
+const adobeRgbIcc = Buffer.from(adobeCompatDataUrl.slice(adobeCompatDataUrl.indexOf(',') + 1), 'base64');
+
+/** The bytes of assets/AdobeCompat-v2.icc (CC0; provenance in assets/README.md). */
+export function adobeRgbIccProfileBytes(): Uint8Array {
+  return adobeRgbIcc;
+}
+
+/**
+ * A sharp pipeline over RGB8 pixels in their final size, tagged with the
+ * AdobeRGB-compatible profile, which the output keeps. Only the encoder and
+ * metadata may follow: see the module comment.
+ */
+export async function taggedAdobeRgbImage(rgb: Uint8Array, width: number, height: number): Promise<Sharp> {
+  const tiff = await sharp(rgb, { raw: { width, height, channels: 3 }, limitInputPixels: false })
+    .tiff({ compression: 'none' })
+    .toBuffer();
+  return sharp(withIccProfileTag(tiff, adobeRgbIccProfileBytes()), { limitInputPixels: false }).keepIccProfile();
 }
 
 let srgbIcc: Promise<Uint8Array> | null = null;

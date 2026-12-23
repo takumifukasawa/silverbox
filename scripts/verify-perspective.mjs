@@ -296,13 +296,13 @@ try {
       path,
       { timeout: 120_000 }
     );
-    await page.waitForFunction(() => window.__debug.histogramState() !== null, { timeout: 15_000 });
+    await page.waitForFunction(() => window.__debug.histogramState() !== null, null, { timeout: 30_000 });
     await page.waitForTimeout(500);
   };
   const lookPath = () => page.evaluate(() => window.__debug.projectState().currentLookPath);
   const save = async () => {
     await page.keyboard.press('Meta+s');
-    await page.waitForFunction(() => !window.__debug.graphDirty(), { timeout: 10_000 });
+    await page.waitForFunction(() => !window.__debug.graphDirty(), null, { timeout: 30_000 });
   };
 
   /** Preview readback (8-bit sRGB) as packed RGB. */
@@ -615,7 +615,7 @@ try {
     appExportJpg = join(FIX_DIR, 'app-export.jpg');
     await page.evaluate((p) => window.__debug.exportImageTo(p, { quality: 95, metadata: 'none' }), appExportJpg);
     await page.waitForTimeout(200);
-    await page.waitForFunction(() => window.__debug.exportState().status !== 'working', { timeout: 120_000 });
+    await page.waitForFunction(() => window.__debug.exportState().status !== 'working', null, { timeout: 120_000 });
     check('app export written', existsSync(appExportJpg), await page.evaluate(() => window.__debug.exportState()));
     cliLookText = readFileSync(await lookPath(), 'utf8');
   }
@@ -656,7 +656,7 @@ try {
       await page.waitForFunction(() => {
         const s = window.__debug.exportLutState();
         return s && s !== window.__k5LutBefore && window.__debug.exportState().status !== 'working';
-      }, { timeout: 60_000 });
+      }, null, { timeout: 60_000 });
       const info = await page.evaluate(() => window.__debug.exportLutState());
       const cube = info.paths.find((p) => p.endsWith('.cube'));
       return cube ? readFileSync(cube, 'utf8').replace(/^TITLE .*$/m, 'TITLE') : null;

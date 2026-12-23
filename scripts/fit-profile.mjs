@@ -492,11 +492,11 @@ const perScene = [];
 try {
   const page = await app.firstWindow();
   await page.waitForSelector('.app-layout', { timeout: 15_000 });
-  await page.waitForFunction(() => window.__debug?.imageState() != null, { timeout: 15_000 });
+  await page.waitForFunction(() => window.__debug?.imageState() != null, null, { timeout: 30_000 });
 
   const openDeveloped = async (path, { zeroDetail }) => {
     await page.evaluate((p) => window.__openImageByPath(p), path);
-    await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', { timeout: 120_000 });
+    await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', null, { timeout: 120_000 });
     if (zeroDetail) {
       // zero the seeded default sharpen/NR so the plan keeps a CPU reference
       await page.evaluate(() => {

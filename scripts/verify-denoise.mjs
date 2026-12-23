@@ -174,8 +174,8 @@ async function runPreplacedModelChecks() {
       await page.evaluate((p) => {
         void window.__openImageByPath(p);
       }, path);
-      await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', { timeout: 120_000 });
-      await page.waitForFunction(() => window.__debug.histogramState() !== null, { timeout: 15_000 });
+      await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', null, { timeout: 120_000 });
+      await page.waitForFunction(() => window.__debug.histogramState() !== null, null, { timeout: 30_000 });
     };
     const graphState = () => page.evaluate(() => window.__debug.graphState());
     const linearMean = () => page.evaluate(() => window.__debug.readbackLinearMean());
@@ -312,7 +312,7 @@ async function runPreplacedModelChecks() {
     // -------------------------------------------------------------------
     console.log('verify-denoise (6. sidecar round-trip preserves kind + strength):');
     await page.keyboard.press('Meta+s');
-    await page.waitForFunction(() => !window.__debug.graphDirty(), { timeout: 10_000 });
+    await page.waitForFunction(() => !window.__debug.graphDirty(), null, { timeout: 30_000 });
     check('doc with the denoise node saved', existsSync(SIDECAR), SIDECAR);
     const savedJson = JSON.parse(readFileSync(SIDECAR, 'utf8'));
     const savedNode = savedJson.graph.nodes.find((n) => n.id === denoiseId);
@@ -354,8 +354,8 @@ console.log('verify-denoise (7. no model + no consent ⇒ passthrough + badge; t
     await page.evaluate((p) => {
       void window.__openImageByPath(p);
     }, ARW_PATH);
-    await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', { timeout: 120_000 });
-    await page.waitForFunction(() => window.__debug.histogramState() !== null, { timeout: 15_000 });
+    await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', null, { timeout: 120_000 });
+    await page.waitForFunction(() => window.__debug.histogramState() !== null, null, { timeout: 30_000 });
 
     const graphState = () => page.evaluate(() => window.__debug.graphState());
     const linearMean = () => page.evaluate(() => window.__debug.readbackLinearMean());

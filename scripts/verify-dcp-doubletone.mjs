@@ -113,7 +113,7 @@ try {
     await page.evaluate((path) => {
       void window.__openImageByPath(path);
     }, p);
-    await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', { timeout: 120_000 });
+    await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', null, { timeout: 120_000 });
   };
   const devId = () => page.evaluate(() => window.__debug.graphState().nodes.find((n) => n.kind === 'Develop')?.id ?? null);
   /** A restored pre-0002 doc: its toneCurve.rgb still holds the old fresh-open seed. */
@@ -121,7 +121,7 @@ try {
     await openImage(p);
     await page.evaluate(([id, pts]) => window.__debug.setToneCurvePoints(id, 'rgb', pts), [await devId(), SEED_POINTS]);
     await page.keyboard.press('Meta+s');
-    await page.waitForFunction(() => !window.__debug.graphDirty(), { timeout: 10_000 });
+    await page.waitForFunction(() => !window.__debug.graphDirty(), null, { timeout: 30_000 });
     await openImage(p);
   };
   const devCurve = () =>

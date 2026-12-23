@@ -3,6 +3,7 @@
  * wording as it is; the engine knows no other language (docs/spec/i18n.md), so the Japanese is
  * composed here. Call these while rendering, like ui/labels.ts.
  */
+import { EXPORT_COLOR_SPACES } from '../../../shared/ipc';
 import {
   describeExportOverridesRaw,
   nodeLabel,
@@ -36,10 +37,7 @@ export function overridesBadge(e: ExportOverrides | null | undefined): string | 
   if (e.quality !== undefined) parts.push(t.quality(e.quality));
   if (e.maxDim !== undefined) parts.push(t.maxDim(e.maxDim));
   if (e.metadata !== undefined) parts.push(t.metadata(e.metadata));
-  if (e.colorSpace !== undefined) parts.push(COLOR_SPACES[e.colorSpace] ?? e.colorSpace);
+  if (e.colorSpace !== undefined) parts.push(EXPORT_COLOR_SPACES.find((c) => c.id === e.colorSpace)?.label ?? e.colorSpace);
   if (e.sharpen !== undefined) parts.push(t.sharpen(e.sharpen));
   return parts.length > 0 ? parts.join(' · ') : null;
 }
-
-/** The same in every language. */
-export const COLOR_SPACES: Record<string, string> = { srgb: 'sRGB', p3: 'Display P3' };

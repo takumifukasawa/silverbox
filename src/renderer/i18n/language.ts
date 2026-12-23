@@ -38,7 +38,8 @@ export function onLanguageChange(listener: () => void): () => void {
   return () => listeners.delete(listener);
 }
 
-export const useLanguage = (): Language => useSyncExternalStore(onLanguageChange, currentLanguage);
+/** The last argument is for a static render (renderToStaticMarkup in a test), which throws without it. */
+export const useLanguage = (): Language => useSyncExternalStore(onLanguageChange, currentLanguage, currentLanguage);
 
 /** `<html lang>` picks the Japanese glyph shapes and line breaks. */
 function applyToDocument(): void {

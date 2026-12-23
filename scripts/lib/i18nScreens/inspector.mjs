@@ -247,9 +247,9 @@ export const screens = [
   }),
   screen(
     'output',
-    { select: 'output', patch: { export: { quality: 90, maxDim: null, metadata: 'all', colorSpace: 'srgb', sharpen: 'none' } } },
+    { select: 'output', patch: { export: { quality: 90, maxDim: null, metadata: 'all', colorSpace: 'adobergb', sharpen: 'none' } } },
     ['出力', '名前', '書き出し設定の上書き', '画質', '長辺', '元のサイズ', 'メタデータ', 'すべて', '最小限', '色空間', 'シャープ', 'なし', '標準'],
-    { same: [/^main( copy)?$/, /^sRGB$/, /^Display P3$/] }
+    { same: [/^main( copy)?$/, /^sRGB$/, /^Display P3$/, /^Adobe RGB \(1998\) compatible$/] }
   ),
   screen('reroute', { node: { kind: 'reroute' } }, ['中継点', '入力をそのまま次へ渡します。']),
 ];

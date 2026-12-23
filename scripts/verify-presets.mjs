@@ -115,21 +115,21 @@ try {
   // resolved to (this script's own seedLibraryDir above when standalone, or
   // run-verify.mjs's pool-wide pre-seed when pooled) — ask the app itself
   // rather than re-deriving the path, so this stays correct either way.
-  await page.waitForFunction(() => window.__debug?.settingsState() != null, { timeout: 15_000 });
+  await page.waitForFunction(() => window.__debug?.settingsState() != null, null, { timeout: 30_000 });
   const presetsDir = await page.evaluate(() => window.__debug.settingsState().libraryDir);
 
   const openAndWait = async (path) => {
     await page.evaluate((p) => {
       void window.__openImageByPath(p);
     }, path);
-    await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', { timeout: 120_000 });
+    await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', null, { timeout: 120_000 });
   };
 
   // Presets persist independently of any one image's develop settings, and
   // the sidecar/autosave machinery is orthogonal to this feature — disable
   // autosave so "reopen the image" always yields the clean default graph
   // (no debounced write can race a reopen and reintroduce the edits).
-  await page.waitForFunction(() => window.__debug?.settingsState() != null, { timeout: 15_000 });
+  await page.waitForFunction(() => window.__debug?.settingsState() != null, null, { timeout: 30_000 });
   await page.evaluate(() => window.__debug.updateSettings({ autosaveSidecar: false }));
 
   await openAndWait(ARW_PATH);
@@ -331,6 +331,10 @@ try {
   await page.locator('[data-testid="preset-delete"]').click();
   await waitForCondition(() => !existsSync(secondPath));
   check('the file is gone from disk', !existsSync(secondPath), secondPath);
+  // the list is read again after the file is gone; the check below decides either way
+  await page
+    .waitForFunction(() => ![...document.querySelectorAll('[data-testid="preset-row"]')].some((r) => r.textContent.includes('My/Look')), null, { timeout: 10_000 })
+    .catch(() => {});
   const optionsAfterDelete = await page.locator('[data-testid="preset-row"]').allTextContents();
   check('the deleted preset no longer appears in the select', !optionsAfterDelete.includes('My/Look'), optionsAfterDelete);
   check('"My Look" (the other, differently-named preset) is unaffected', existsSync(myLookPath), myLookPath);
@@ -499,6 +503,8 @@ try {
   await selectPresetRow('My Look'); // click also selects it, same as before
   await page.locator('[data-testid="preset-apply"]').click();
   await waitForCondition(() => page.evaluate(() => window.__debug.graphState().nodes.length === 4));
+  // the graph is there before its render is; the check below decides either way
+  for (let i = 0; i < 100 && !meansMatch(await gpuMean(), hoverMean, 1e-4); i++) await page.waitForTimeout(100);
   const appliedAfterHoverMean = await gpuMean();
   check('hover-then-apply matches the hover preview render (within 1e-4)', meansMatch(appliedAfterHoverMean, hoverMean, 1e-4), {
     hoverMean,
@@ -529,7 +535,7 @@ try {
 
   // rating BEFORE editing — proves reset-all preserves it (metadata, not look)
   await page.keyboard.press('4');
-  await page.waitForFunction(() => window.__debug.sidecarState().rating === 4, { timeout: 5_000 });
+  await page.waitForFunction(() => window.__debug.sidecarState().rating === 4, null, { timeout: 30_000 });
 
   await page.evaluate(() => window.__debug.updateNodeParam('dev', 'basic.ev', 0.5));
   await page.evaluate(() => window.__debug.updateNodeParam('dev', 'basic.contrast', -15));
@@ -804,7 +810,7 @@ const app2 = await electron.launch({ args: [projectRoot] });
 try {
   const page2 = await app2.firstWindow();
   await page2.waitForSelector('.app-layout', { timeout: 15_000 });
-  await page2.waitForFunction(() => window.__debug?.settingsState() != null, { timeout: 15_000 });
+  await page2.waitForFunction(() => window.__debug?.settingsState() != null, null, { timeout: 30_000 });
   await page2.evaluate(() => window.__debug.updateSettings({ autosaveSidecar: false }));
 
   const settingsAfterRelaunch = await page2.evaluate(() => window.__debug.settingsState());
@@ -817,7 +823,7 @@ try {
   await page2.evaluate((p) => {
     void window.__openImageByPath(p);
   }, ARW_PATH);
-  await page2.waitForFunction(() => window.__debug?.imageState().status === 'ready', { timeout: 120_000 });
+  await page2.waitForFunction(() => window.__debug?.imageState().status === 'ready', null, { timeout: 120_000 });
 
   await page2.locator('[data-testid="presets-button"]').click();
   await page2.waitForSelector('[data-testid="presets-menu"]', { timeout: 5_000 });
