@@ -20,3 +20,6 @@
   accepts it). Looks with Dehaze 0 render exactly as before. The look files
   and their hashes do not change. Exported LUTs still include Dehaze, at the
   strength of the photo they were exported from.
+  ignore the key and keep it when they save.
+- "Snapshots" menu in the toolbar: save the current edit under a name, then
+  apply (one undo step), rename or delete it. Delete asks first.
