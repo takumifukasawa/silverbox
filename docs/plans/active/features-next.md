@@ -79,3 +79,4 @@
 - 2026-12-23: Ga（16-bit の読み戻し `renderToPixels16`、`6993f55`）を merge。TIFF の書き出しは出力シャープの後に、`exportOnePath` で `renderToPixels` と差し替えて使う。
 - 2026-12-23: `dd77f99`（F1・F2・G1・F3a・K2・F3b を合わせた状態）で `npm run verify` を 3 並列で回し、終了コード 0。S0 と Ga は含まない。
 - 2026-12-23: K1（遠近補正の保存と型、`8b710d4`）を merge。K3（画像の描画）と K4（マスクとスポットの描画）を並行で開始。K3 と K4 が入るまで、`perspective` のある文書は補正なしで描画される。
+- 2026-12-23: SH（出力シャープ、`0e42084`）を merge。TIFF では 16-bit のまま掛け、一様な色の許容値を 64/65535 にした（実測 41）。不正な `export.sharpen` は、`metadata`・`colorSpace` と同じく文書の読み込みエラーにする。画面は未実装で、F4a が `ExportDialog.tsx` の preset の保存と適用、書き出しの引数に `sharpen` を足す。強さは利用者の確認待ち。
