@@ -15,6 +15,7 @@ import type { PreparedImage } from '../decoder/decodeWorker';
 import type { GraphDoc } from '../graph/graphDoc';
 import type { CustomShaderArtifact } from '../graph/customShaderNode';
 import type { CubeLut } from '../color/lutCube';
+import type { ProofSpace, ProofView } from '../color/softProof';
 import { setOpenPhotoForDehaze } from '../color/dehazeAdaptation';
 import type { DenoiseRunResult, ExportColorSpace, ExternalToolResult } from '../../../../shared/ipc';
 import type { HistogramData, RendererStats, ScopeSamples } from './graphRenderer';
@@ -129,6 +130,8 @@ export class RenderWorkerClient {
   /** Verify/debug-only: counts render() calls (worker posts) — see CanvasView's __debug.renderPostCount(). */
   renderPostCount = 0;
   viewMode: 'color' | 'grayscale' = 'color';
+  /** Soft proof of both canvases; null = off. Like viewMode, it applies from the next render() / compareRender(). */
+  proof: ProofView | null = null;
   private onError: ((message: string, kind: 'init' | 'runtime') => void) | null = null;
   /** External-tool hook node (task #41): registered by CanvasView.tsx, forwards to externalNodeRunner.ts (the confirm-gate + IPC relay lives there, not here). */
   private onExternalRunRequest:
@@ -307,6 +310,7 @@ export class RenderWorkerClient {
       doc: args.doc,
       renderScale: args.renderScale,
       viewMode: this.viewMode,
+      proof: this.proof,
       showBefore: args.showBefore,
       outputId: args.outputId,
       overlayMaskNodeId: args.overlayMaskNodeId ?? null,
@@ -353,6 +357,7 @@ export class RenderWorkerClient {
       doc: args.doc,
       renderScale: args.renderScale,
       viewMode: this.viewMode,
+      proof: this.proof,
       showBefore: args.showBefore,
       outputId: args.outputId,
     };
@@ -394,6 +399,11 @@ export class RenderWorkerClient {
 
   encodedCropForVerify(x0: number, y0: number, w: number, h: number): Promise<Uint8Array | null> {
     return request(this.gen, { method: 'encodedCropForVerify', x0, y0, w, h });
+  }
+
+  /** Verify-only: the current preview as the proof of `space` — RGBA8 rows, alpha 255 where the pixel is outside it. */
+  proofPixelsForVerify(space: ProofSpace): Promise<{ data: Uint8Array; width: number; height: number } | null> {
+    return request(this.gen, { method: 'proofPixelsForVerify', space });
   }
 
   /**

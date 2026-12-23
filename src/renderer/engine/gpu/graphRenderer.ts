@@ -32,6 +32,7 @@ import {
 import { WGSL_ADOBERGB_ENCODE } from '../color/adobeRgb';
 import { WGSL_SRGB_TO_WORK, WGSL_WORK_TO_ADOBERGB, WGSL_WORK_TO_P3, WGSL_WORK_TO_SRGB, WGSL_WORKING_LUMA, WORKING_LUMA } from '../color/workingSpace';
 import { buildLutStripPixels, type CubeLut3D } from '../color/lutCube';
+import { softProofShader, type ProofSpace, type ProofView } from '../color/softProof';
 import { WGSL_SRGB_DECODE, WGSL_SRGB_ENCODE } from '../graph/wgslCommon';
 import { WGSL_BLEND_MODES } from '../graph/blendModes';
 import type { DenoiseRunResult, ExportColorSpace, ExternalToolResult } from '../../../../shared/ipc';
@@ -1430,6 +1431,10 @@ export class GraphRenderer {
 
   /** Viewer-only display mode; readbacks/export always use the color encode. */
   viewMode: 'color' | 'grayscale' = 'color';
+  /** Viewer-only soft proof (softProof.ts), canvas only like viewMode; null leaves the canvas pipelines above untouched. */
+  proof: ProofView | null = null;
+  /** Soft proof pipelines, compiled on first use, keyed by shader id. */
+  private proofPipelines = new Map<string, GPURenderPipeline>();
 
   private constructor(
     private readonly device: GPUDevice,
@@ -2352,6 +2357,22 @@ export class GraphRenderer {
     return pipeline;
   }
 
+  private proofPipeline(proof: ProofView, entryPoint: 'fs' | 'fsReadback', format: GPUTextureFormat): GPURenderPipeline {
+    const shaderId = `proof/${proof.space}/${proof.gamutWarning ? 'warn' : 'plain'}/${entryPoint}`;
+    let pipeline = this.proofPipelines.get(shaderId);
+    if (!pipeline) {
+      const module = this.device.createShaderModule({ code: FULLSCREEN_VS + softProofShader(proof) });
+      void assertShaderCompiles(module, shaderId);
+      pipeline = this.device.createRenderPipeline({
+        layout: 'auto',
+        vertex: { module, entryPoint: 'vs' },
+        fragment: { module, entryPoint, targets: [{ format }] },
+      });
+      this.proofPipelines.set(shaderId, pipeline);
+    }
+    return pipeline;
+  }
+
   /** Clamp-to-edge bilinear sampler — the resample pass's only non-integer-coordinate read. */
   private resampleSampler(): GPUSampler {
     this.resampleSamplerCache ??= this.device.createSampler({
@@ -2974,7 +2995,8 @@ export class GraphRenderer {
    * MASK_OVERLAY_ENCODE_SHADER's doc comment): when a valid step index, the
    * canvas shows that step's own mask value composited as a red overlay
    * instead of the plain color/grayscale exit; null/undefined/out-of-range
-   * falls back to the normal exit. Never affects readbacks, stats, scopes,
+   * falls back to the normal exit. The overlay and the grayscale view win over
+   * a soft proof (`proof`): each answers another question. Never affects readbacks, stats, scopes,
    * or export — those all call addChainPasses/withEncodedPixels directly.
    */
   render(overlayMaskStepIndex?: number | null): void {
@@ -2994,7 +3016,12 @@ export class GraphRenderer {
         { binding: 1, resource: maskView },
       ]);
     } else {
-      const pipeline = this.viewMode === 'grayscale' ? this.canvasGrayscalePipeline : this.canvasEncodePipeline;
+      const pipeline =
+        this.viewMode === 'grayscale'
+          ? this.canvasGrayscalePipeline
+          : this.proof
+            ? this.proofPipeline(this.proof, 'fs', this.canvasFormat)
+            : this.canvasEncodePipeline;
       this.addPass(encoder, canvasView, pipeline, [{ binding: 0, resource: linear }]);
     }
     this.device.queue.submit([encoder.finish()]);
@@ -3398,7 +3425,8 @@ export class GraphRenderer {
    * that always frees both, success or failure.
    */
   private async withEncodedPixels<T>(
-    use: (px: Uint8Array, bytesPerRow: number, width: number, height: number) => T
+    use: (px: Uint8Array, bytesPerRow: number, width: number, height: number) => T,
+    encodePipeline = this.readbackEncodePipeline
   ): Promise<T | null> {
     await this.graphReady;
     if (!this.source) return null;
@@ -3416,7 +3444,7 @@ export class GraphRenderer {
     try {
       const encoder = this.device.createCommandEncoder();
       const linear = this.addChainPasses(encoder);
-      this.addPass(encoder, target.createView(), this.readbackEncodePipeline, [{ binding: 0, resource: linear }]);
+      this.addPass(encoder, target.createView(), encodePipeline, [{ binding: 0, resource: linear }]);
       encoder.copyTextureToBuffer({ texture: target }, { buffer, bytesPerRow, rowsPerImage: height }, [width, height]);
       this.device.queue.submit([encoder.finish()]);
       await buffer.mapAsync(GPUMapMode.READ);
@@ -3696,6 +3724,23 @@ export class GraphRenderer {
       }
       return out;
     });
+  }
+
+  /**
+   * Verify-only (scripts/verify-softproof.mjs): the whole output through the
+   * soft proof's `fsReadback` — RGB as an export in `space` stores it, alpha
+   * 255 where the warning paints the pixel. Same matrix, clip and out-of-gamut
+   * test as the canvas proof (one shader module), before its second clip to sRGB.
+   */
+  proofPixelsForVerify(space: ProofSpace): Promise<{ data: Uint8Array; width: number; height: number } | null> {
+    return this.withEncodedPixels(
+      (px, bytesPerRow, width, height) => {
+        const data = new Uint8Array(width * height * 4);
+        for (let y = 0; y < height; y++) data.set(px.subarray(y * bytesPerRow, y * bytesPerRow + width * 4), y * width * 4);
+        return { data, width, height };
+      },
+      this.proofPipeline({ space, gamutWarning: true }, 'fsReadback', 'rgba8unorm')
+    );
   }
 
   /**
