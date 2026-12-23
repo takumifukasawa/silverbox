@@ -10,6 +10,7 @@ const en = {
 
   current: 'Current',
   before: 'Before',
+  wipePosition: 'Wipe position',
   diskDiff: 'Disk (sidecar diff)',
   inspecting: (node: string) => `Inspecting: ${node}`,
   stopInspecting: 'Stop inspecting (Esc)',
@@ -61,6 +62,7 @@ const ja: typeof en = {
 
   current: '現在',
   before: '補正前',
+  wipePosition: 'ワイプの位置',
   diskDiff: 'ディスク（サイドカーの差分）',
   inspecting: (node) => `ノードの出力を表示中: ${node}`,
   stopInspecting: 'ノードの出力の表示を終了（Esc）',

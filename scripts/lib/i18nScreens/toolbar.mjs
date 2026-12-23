@@ -31,7 +31,7 @@ export const screens = [
     name: 'toolbar',
     root: '.toolbar',
     open: ({ setState }) => setState(NO_NOTICES),
-    ja: ['開く…', '保存', '自動トーン', '切り抜き', '比較', '補正前', 'ノードを追加', '共通ルック', '書き出し…', '設定…'],
+    ja: ['開く…', '保存', '自動トーン', '切り抜き', '比較', '比較の並べ方', '左右に並べる', 'ワイプ', '比較対象', '補正前', 'ノードを追加', '共通ルック', '書き出し…', '設定…'],
     // an undo label stays in the language it was made in (docs/spec/i18n.md)
     same: [...NAMES, /^\+ LUT…$/, /^(取り消し|やり直し): /],
   },

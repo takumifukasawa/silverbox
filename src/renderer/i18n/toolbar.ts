@@ -20,6 +20,9 @@ const en = {
   newProject: 'New project',
   newProjectTip: 'Close the current project/photo and start a fresh quick-project session',
 
+  compareLayout: 'Compare layout',
+  compareSplit: 'Split',
+  compareWipe: 'Wipe',
   compareVs: 'Compare vs',
   compareVsTip: 'Compare the active output against Before or a second output',
   before: 'Before',
@@ -110,6 +113,9 @@ const ja: typeof en = {
   newProject: '新規プロジェクト',
   newProjectTip: '開いているプロジェクトと写真を閉じ、新しいクイックプロジェクトを始めます',
 
+  compareLayout: '比較の並べ方',
+  compareSplit: '左右に並べる',
+  compareWipe: 'ワイプ',
   compareVs: '比較対象',
   compareVsTip: 'アクティブな出力を、補正前か別の出力と比べます',
   before: '補正前',
@@ -142,7 +148,7 @@ const ja: typeof en = {
   spots: 'スポット修正',
   spotsTip: '汚れから、きれいな場所へドラッグして修正します（Esc で終了）',
   compare: '比較',
-  compareTip: '現在の編集を、補正前か別の出力と並べて表示します（Y、Esc で終了）',
+  compareTip: '現在の編集を、補正前か別の出力と比べて表示します（Y、Esc で終了）',
   addRadial: '+ 円形',
   addRadialTip:
     '円形の部分補正を描きます。写真の上をドラッグして中心と半径を決めます（クリックだけなら既定の半径、Esc で中止）',

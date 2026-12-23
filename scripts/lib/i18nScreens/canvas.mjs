@@ -1,4 +1,5 @@
 /** Screens of src/renderer/i18n/canvas.ts; the shape is in index.mjs. */
+import { chooseSegment } from '../ui.mjs';
 import { keep, putBack } from './keep.mjs';
 
 /** A state of the canvas that a few keys of the store make. */
@@ -16,6 +17,19 @@ const state = (name, partial, rest) => ({
 
 export const screens = [
   state('compare', { compareMode: true, compareOutputId: null }, { ja: ['現在', '補正前', '白黒', '全体表示', '波形', 'ベクトル', 'スコープ'] }),
+  {
+    ...state('compare, wipe', { compareMode: true, compareOutputId: null }, { ja: ['現在', '補正前', 'ワイプの位置'] }),
+    open: async ({ page, byId, setState }) => {
+      await keep(page, ['compareMode', 'compareOutputId']);
+      await setState({ compareMode: true, compareOutputId: null });
+      await chooseSegment(byId('compare-layout'), 'wipe');
+      await byId('wipe-divider').waitFor({ timeout: 5_000 });
+    },
+    close: async ({ page, byId }) => {
+      await chooseSegment(byId('compare-layout'), 'split');
+      await putBack(page);
+    },
+  },
   state('before', { compareMode: false, showBefore: true }, { ja: ['補正前'] }),
   {
     ...state('inspecting a node', { inspectNodeId: null }, { ja: ['ノードの出力を表示中: 現像', 'ノードの出力の表示を終了（Esc）'] }),

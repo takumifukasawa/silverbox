@@ -45,6 +45,8 @@ import {
   outputRadiusToAnchor,
 } from '../engine/graph/anchorSpace';
 import { useCanvasViewport, type ViewportState } from './useCanvasViewport';
+import { useCompareViewStore } from '../store/compareViewStore';
+import { WipeDivider } from './WipeDivider';
 import { HistogramPanel } from './HistogramPanel';
 import { CropOverlay } from './CropOverlay';
 import { MaskOverlay } from './MaskOverlay';
@@ -740,6 +742,8 @@ export function CanvasView() {
   const toggleGrayscaleView = useAppStore((s) => s.toggleGrayscaleView);
   const compareMode = useAppStore((s) => s.compareMode);
   const compareOutputId = useAppStore((s) => s.compareOutputId);
+  const compareLayout = useCompareViewStore((s) => s.layout);
+  const wipePosition = useCompareViewStore((s) => s.wipePosition);
   // Sidecar visual diff's "Compare visually" (git-native completion brief
   // §1): a transient whole-graph override for pane B — see appStore.ts's
   // compareDocOverride doc comment. Takes priority over the ordinary
@@ -2746,12 +2750,16 @@ export function CanvasView() {
     // layout effect resolves this before the browser actually paints.
     previewImgStyle = undefined;
   }
+  // Wipe layout: the compare pane covers the main one and is clipped to the
+  // left of the divider, so both canvases share one box and one transform.
+  const wipe = compareMode && compareLayout === 'wipe';
+  const split = compareMode && !wipe;
   return (
     <div className="canvas-view">
       <div className="canvas-panes">
         <div
           ref={containerRef}
-          className={`canvas-viewport${compareMode ? ' canvas-viewport--compare-swap' : ''}`}
+          className={`canvas-viewport${split ? ' canvas-viewport--compare-swap' : ''}`}
           style={{ visibility: overlayVisible ? 'hidden' : 'visible' }}
         >
           <canvas
@@ -2835,7 +2843,12 @@ export function CanvasView() {
             <PixelLoupe source={canvasRef.current} point={loupe.point} bounds={loupe.bounds} />
           )}
           {!overlayVisible && compareMode && (
-            <div className="compare-pane-badge" data-testid="compare-pane-badge-main">
+            <div
+              className="compare-pane-badge"
+              // Wipe: it rides just right of the divider (the top-right corner is the histogram's).
+              style={wipe ? { left: `calc(${wipePosition * 100}% + 10px)` } : undefined}
+              data-testid="compare-pane-badge-main"
+            >
               {t.current}
             </div>
           )}
@@ -2858,7 +2871,10 @@ export function CanvasView() {
             a child of its own pane, so it moves with it for free. */}
         {image && (
           <div
-            className={`canvas-compare-pane${compareMode ? ' canvas-compare-pane--compare-swap' : ' canvas-compare-pane--hidden'}`}
+            className={`canvas-compare-pane${
+              wipe ? ' canvas-compare-pane--wipe' : split ? ' canvas-compare-pane--compare-swap' : ' canvas-compare-pane--hidden'
+            }`}
+            style={wipe ? { clipPath: `inset(0 ${(1 - wipePosition) * 100}% 0 0)` } : undefined}
             data-testid="compare-pane"
           >
             <canvas
@@ -2874,6 +2890,7 @@ export function CanvasView() {
             )}
           </div>
         )}
+        {!overlayVisible && wipe && <WipeDivider />}
       </div>
       {/* CropOverlay renders OUTSIDE .canvas-panes (which clips overflow to
           the zoomed/panned canvas via each pane's own .canvas-viewport)
