@@ -5,7 +5,7 @@
  * which ones did not load.
  */
 import { describe, it, expect, beforeEach } from 'vitest';
-import { defaultGraphDoc, type GraphDoc } from './graphDoc';
+import { defaultGraphDoc, type GraphDoc, type GraphNode } from './graphDoc';
 import { clearLutSourceCache, loadLutSources, lutSourceDecodeCount, syncLutSources } from './lutSource';
 import { LUT_KIND } from './lutNode';
 
@@ -32,7 +32,7 @@ function docWithLuts(...paths: string[]): GraphDoc {
     ...doc,
     nodes: [
       ...doc.nodes,
-      ...paths.map((path, i) => ({ id: `lut${i}`, kind: LUT_KIND, position: { x: 0, y: 0 }, lut: { path, inputSpace: 'srgb' as const, amount: 1 } })),
+      ...paths.map((path, i): GraphNode => ({ id: `lut${i}`, kind: LUT_KIND, position: { x: 0, y: 0 }, lut: { path, inputSpace: 'srgb', amount: 1 } })),
     ],
   };
 }
