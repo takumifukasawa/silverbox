@@ -67,3 +67,4 @@
 - 2026-12-23: レビューを反映。F1 と F2 に着手。
 - 2026-12-23: 第 2 段階の spec の草案を作成し、Fable のレビューと合成モードの描画（G1）を並行で開始。遠近補正の設計を調査中。
 - 2026-12-23: F1 完了（`ccba164`）。粒子の RMS は旧方式の 1.007 倍（中間グレー、grain 50、Roughness 50）。暗い写真では中間調の重みのため旧方式より弱い（grain 80 で 0.090、旧 0.113）。main へ入れる前にユーザーが比較画像を承認する。
+- 2026-12-23: F2 完了（`7eb3b2e`）。`verify:batchexport` 57 項目。画面（F4b）が使う store の入口は `batchExportPrecondition` / `startBatchExport` / `cancelBatchExport` / `clearBatchExport`。ダイアログを開いているだけの間の Esc と ←→、実行中に開くネイティブのダイアログの無効化は F4b で扱う。次は F3a。
