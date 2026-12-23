@@ -57,14 +57,18 @@ export interface NormPoint {
 }
 
 /**
- * True when the anchor↔output map is the identity: full crop + zero angle.
- * Deliberately IGNORES orientation — a 90°/flip turn swaps the oriented dims
- * (ow/oh the caller passes) but never moves a point within its own oriented
- * frame, so with a full crop and no straighten the normalized coords coincide.
+ * True when the anchor↔output map is the identity: full crop + zero angle +
+ * zero perspective. Deliberately IGNORES orientation — a 90°/flip turn swaps
+ * the oriented dims (ow/oh the caller passes) but never moves a point within
+ * its own oriented frame, so with a full crop and no straighten the
+ * normalized coords coincide.
  */
 function isIdentityMap(geom: GeometryParams): boolean {
   const c = geom.crop;
-  return geom.angle === 0 && c.x === 0 && c.y === 0 && c.w === 1 && c.h === 1;
+  // Inline rather than graphDoc's isIdentityPerspective: graphDoc imports this
+  // module, and a value import back would make the two a cycle.
+  const p = geom.perspective;
+  return (!p || (p.vertical === 0 && p.horizontal === 0)) && geom.angle === 0 && c.x === 0 && c.y === 0 && c.w === 1 && c.h === 1;
 }
 
 /** Anchor-space normalized point → output-frame normalized point. `ow`/`oh` = oriented dims. */

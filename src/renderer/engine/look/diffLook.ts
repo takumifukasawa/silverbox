@@ -222,6 +222,9 @@ function diffGeometry(out: string[], id: string, a: GraphNode['geometry'], b: Gr
   numPush(out, `${id}: geometry.angle`, a.angle, b.angle);
   numPush(out, `${id}: geometry.orientation.quarterTurns`, a.orientation.quarterTurns, b.orientation.quarterTurns);
   boolPush(out, `${id}: geometry.orientation.flipH`, a.orientation.flipH, b.orientation.flipH);
+  // Named after the on-disk sibling key (see graphDoc.ts's GeometryPerspective).
+  numPush(out, `${id}: perspective.vertical`, a.perspective.vertical, b.perspective.vertical);
+  numPush(out, `${id}: perspective.horizontal`, a.perspective.horizontal, b.perspective.horizontal);
 }
 
 function diffLens(out: string[], id: string, a: GraphNode['lens'], b: GraphNode['lens']): void {

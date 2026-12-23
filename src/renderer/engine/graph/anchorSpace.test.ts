@@ -16,6 +16,7 @@ const identity: GeometryParams = {
   crop: { x: 0, y: 0, w: 1, h: 1 },
   angle: 0,
   orientation: { quarterTurns: 0, flipH: false },
+  perspective: { vertical: 0, horizontal: 0 },
 };
 
 // angle 10°, cropped to [0.1..0.9]×[0.1..0.7]; oriented frame 1000×800.
@@ -23,6 +24,7 @@ const rotated: GeometryParams = {
   crop: { x: 0.1, y: 0.1, w: 0.8, h: 0.6 },
   angle: 10,
   orientation: { quarterTurns: 0, flipH: false },
+  perspective: { vertical: 0, horizontal: 0 },
 };
 const OW = 1000;
 const OH = 800;
@@ -44,7 +46,7 @@ describe('anchorSpace identity invariant', () => {
   it('is the identity for orientation-only geometry (full crop, zero angle)', () => {
     // a 90° turn swaps the oriented dims the caller passes, but with a full
     // crop and no straighten a point does not move within its oriented frame.
-    const orient: GeometryParams = { crop: { x: 0, y: 0, w: 1, h: 1 }, angle: 0, orientation: { quarterTurns: 1, flipH: true } };
+    const orient: GeometryParams = { crop: { x: 0, y: 0, w: 1, h: 1 }, angle: 0, orientation: { quarterTurns: 1, flipH: true }, perspective: { vertical: 0, horizontal: 0 } };
     expect(anchorToOutput(0.3, 0.7, orient, OH, OW)).toEqual({ x: 0.3, y: 0.7 });
     expect(anchorRadiusToOutput(0.2, orient, OH, OW)).toBe(0.2);
   });
