@@ -39,7 +39,7 @@ import { denoiseRunCount, runDenoise } from './denoise';
 import { externalToolSpawnCount, runExternalTool } from './externalTool';
 import { checkGoldenImage } from './goldenRender';
 import { BatchWriteGate } from './batchWriteGate';
-import { encodeExport } from './imageExport';
+import { encodeExport, type TiffWriteStage } from './imageExport';
 import { encodeLutExport } from './lutExport';
 import { deletePreset, listPresets, migrateLegacyPresetsIfNeeded, readPreset, writePreset } from './presets';
 import { deleteSharedLook, listSharedLooks, readSharedLook, writeSharedLook } from './sharedLooks';
@@ -249,6 +249,22 @@ app.on('before-quit', () => {
 const testBatchWriteDelayMs =
   process.env['SILVERBOX_TEST'] === '1' ? Number.parseInt(process.env['SILVERBOX_TEST_BATCH_WRITE_DELAY_MS'] ?? '', 10) || 0 : 0;
 const delay = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+/**
+ * Verify-harness lever (test mode only): SILVERBOX_TEST_EXPORT_FAULT =
+ * 'encoded' | 'icc-attached' fails every TIFF write right after that stage
+ * (encodeExport's `hooks.onStage`). Read per export, not at startup, so
+ * verify-tiff can set and clear it from the main process mid-run.
+ */
+function testTiffFaultHooks(): { onStage: (stage: TiffWriteStage) => void } | undefined {
+  if (process.env['SILVERBOX_TEST'] !== '1') return undefined;
+  const fault = process.env['SILVERBOX_TEST_EXPORT_FAULT'];
+  if (fault !== 'encoded' && fault !== 'icc-attached') return undefined;
+  return {
+    onStage: (stage) => {
+      if (stage === fault) throw new Error(`injected export failure after the '${stage}' stage`);
+    },
+  };
+}
 let sidecarWatcher: FSWatcher | null = null;
 let sidecarWatchDebounce: ReturnType<typeof setTimeout> | null = null;
 
@@ -853,6 +869,9 @@ function registerIpc(): void {
       filters: [
         { name: 'JPEG', extensions: ['jpg', 'jpeg'] },
         { name: 'PNG', extensions: ['png'] },
+        // 16-bit TIFF (docs/spec/features-next-2.md G9): the chosen file
+        // type sets the extension, and the extension picks the format.
+        { name: 'TIFF (16-bit)', extensions: ['tif', 'tiff'] },
       ],
     });
     if (result.canceled || !result.filePath) return { canceled: true };
@@ -861,10 +880,14 @@ function registerIpc(): void {
 
   ipcMain.handle(IPC.exportEncode, async (_ev, req: ExportEncodeRequest): Promise<ExportEncodeResult> => {
     // Only batch writes (noOverwrite) hold a window close — see batchWriteGate.
-    if (!req.noOverwrite) return encodeExport(req);
+    const fault = testTiffFaultHooks();
+    if (!req.noOverwrite) return encodeExport(req, fault);
     batchWriteGate.begin();
     try {
-      return await encodeExport(req, testBatchWriteDelayMs > 0 ? { beforeClaim: () => delay(testBatchWriteDelayMs) } : undefined);
+      return await encodeExport(
+        req,
+        testBatchWriteDelayMs > 0 ? { ...fault, beforeClaim: () => delay(testBatchWriteDelayMs) } : fault
+      );
     } finally {
       batchWriteGate.end();
     }

@@ -80,3 +80,28 @@ export function exportSourceImageRgb8(
 export function iccProfileName(colorSpace: ExportColorSpace): string {
   return colorSpace === 'p3' ? 'p3' : 'srgb';
 }
+
+let srgbIcc: Promise<Uint8Array> | null = null;
+
+/**
+ * The bytes of sharp's built-in sRGB profile — the same profile
+ * `withIccProfile('srgb')` embeds in an sRGB JPEG/PNG — read once from a
+ * 1-pixel encode and cached. A 16-bit sRGB TIFF gets these bytes appended as
+ * tag 34675 (tiffIccTag.ts), because sharp would convert 16-bit pixels from
+ * P3 if asked to attach sRGB itself (see the module comment).
+ */
+export function srgbIccProfileBytes(): Promise<Uint8Array> {
+  srgbIcc ??= sharp(Buffer.from([0, 0, 0]), { raw: { width: 1, height: 1, channels: 3 } })
+    .withIccProfile('srgb')
+    .png()
+    .toBuffer()
+    .then((png) => sharp(png).metadata())
+    .then((meta) => {
+      if (!meta.icc || meta.icc.length === 0) throw new Error("sharp's sRGB profile could not be read");
+      return new Uint8Array(meta.icc);
+    });
+  srgbIcc.catch(() => {
+    srgbIcc = null;
+  });
+  return srgbIcc;
+}

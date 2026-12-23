@@ -6,6 +6,7 @@
  * this one file so both sides stay in sync.
  */
 import type { DeltaEStats } from './color/deltaE';
+import type { ExportFormat } from './exportFormat';
 import { DEFAULT_PANEL_LAYOUT, type PanelLayout } from './panelLayout';
 
 export const IPC = {
@@ -710,6 +711,12 @@ export interface CliRenderJob {
   /** `--sharpen` (docs/spec/features-next-2.md F); 'none' unless given. */
   sharpen: ExportSharpen;
   /**
+   * `--format` (docs/spec/features-next-2.md G9): the extension of every
+   * output file (`.jpg`/`.png`/`.tif`, see appStore.ts's cliOutputPath);
+   * 'jpeg' unless given, which is today's `.jpg` output.
+   */
+  format: ExportFormat;
+  /**
    * `--min-rating n` (ratings pack): skip any input whose sidecar rating is
    * absent or < n, reported via cliProgress as `{input,status:"skipped-
    * rating"}` rather than rendered — read cheaply (readSidecar + a bare
@@ -1075,6 +1082,8 @@ export function isExportSharpen(v: unknown): v is ExportSharpen {
   return typeof v === 'string' && (EXPORT_SHARPEN_VALUES as readonly string[]).includes(v);
 }
 
+export type { ExportFormat } from './exportFormat';
+
 export interface ExportSettingsShape {
   quality: number;
   maxDim: number | null;
@@ -1086,10 +1095,19 @@ export interface ExportSettingsShape {
    * read back from settings.json is always present.
    */
   sharpen?: ExportSharpen;
+  /**
+   * File format of a BATCH export (docs/spec/features-next-2.md G9); a
+   * single export takes it from the save dialog's file type, the CLI from
+   * `--format`. Optional in the type like `sharpen`; settings.ts's
+   * sanitizer fills 'jpeg' (today's batch output) when absent or invalid.
+   * Not part of an export preset (ExportPreset omits it, and settings.ts
+   * drops it from stored presets).
+   */
+  format?: ExportFormat;
 }
 
-/** A named, saved snapshot of the export controls (Toolbar's "export-preset" select). */
-export interface ExportPreset extends ExportSettingsShape {
+/** A named, saved snapshot of the export controls (Toolbar's "export-preset" select). The file format is not part of it (spec G9). */
+export interface ExportPreset extends Omit<ExportSettingsShape, 'format'> {
   name: string;
 }
 
@@ -1250,7 +1268,7 @@ export const DEFAULT_SETTINGS: Settings = {
   autosaveSidecar: true,
   previewLongEdge: 2560,
   baselineExposureEV: 0.5,
-  export: { quality: 90, maxDim: null, metadata: 'all', colorSpace: 'srgb', sharpen: 'none' },
+  export: { quality: 90, maxDim: null, metadata: 'all', colorSpace: 'srgb', sharpen: 'none', format: 'jpeg' },
   exportPresets: [],
   quickProjectDir: '',
   libraryDir: '',
@@ -1286,13 +1304,22 @@ export interface ExportExifMeta {
 }
 
 export interface ExportEncodeRequest {
-  /** Tightly packed display-encoded RGBA8 pixels (sRGB or Display P3 primaries per `colorSpace`, same transfer curve). */
+  /**
+   * Tightly packed display-encoded pixels (sRGB or Display P3 primaries per
+   * `colorSpace`, same transfer curve), laid out as `pixelFormat` says.
+   */
   data: ArrayBuffer;
+  /**
+   * Layout of `data`: 'rgba8' (default; 4 bytes per pixel, alpha ignored) for
+   * .jpg/.png, 'rgb16' (3 native-endian uint16 per pixel, 0..65535, from
+   * renderToPixels16) for .tif/.tiff. Main rejects any other pairing.
+   */
+  pixelFormat?: 'rgba8' | 'rgb16';
   width: number;
   height: number;
-  /** Output path; extension picks the format (.jpg/.jpeg/.png). */
+  /** Output path; extension picks the format (.jpg/.jpeg/.png, or .tif/.tiff for a 16-bit TIFF — shared/exportFormat.ts). */
   outPath: string;
-  /** JPEG quality 1–100 (ignored for PNG). */
+  /** JPEG quality 1–100 (ignored for PNG and TIFF). */
   quality: number;
   /** Long-edge resize in px; null = full resolution. */
   maxDim: number | null;

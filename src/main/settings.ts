@@ -18,6 +18,7 @@ import {
   DEFAULT_SETTINGS,
   SETTINGS_VERSION,
   type ExportColorSpace,
+  type ExportFormat,
   type ExportMetadataPolicy,
   type ExportPreset,
   type ExportSettingsShape,
@@ -25,6 +26,7 @@ import {
   type Settings,
   isExportSharpen,
 } from '../../shared/ipc';
+import { isExportFormat } from '../../shared/exportFormat';
 
 function settingsPath(): string {
   return join(app.getPath('userData'), 'settings.json');
@@ -66,15 +68,25 @@ function sanitizeExportSettings(raw: unknown): ExportSettingsShape {
   // Absent (a settings.json or preset from before output sharpening) or
   // invalid → 'none', which exports byte-identically to before.
   const sharpen: ExportSharpen = isExportSharpen(src.sharpen) ? src.sharpen : 'none';
-  return { ...src, quality, maxDim, metadata, colorSpace, sharpen };
+  // Batch export file format (spec G9). Absent (a settings.json from before
+  // TIFF export) or invalid → 'jpeg', the batch's `.jpg` output until now.
+  const format: ExportFormat = isExportFormat(src.format) ? src.format : 'jpeg';
+  return { ...src, quality, maxDim, metadata, colorSpace, sharpen, format };
 }
 
+/**
+ * Export presets share sanitizeExportSettings' validation and unknown-key
+ * passthrough, minus `format`: the file format is not part of a preset (spec
+ * G9), so neither the filled-in default nor a stored value rides through —
+ * applying a preset can never switch the batch's format.
+ */
 function sanitizeExportPresets(raw: unknown): ExportPreset[] {
   if (!Array.isArray(raw)) return [];
   const presets: ExportPreset[] = [];
   for (const p of raw) {
     if (!p || typeof p !== 'object' || typeof (p as Record<string, unknown>).name !== 'string') continue;
-    presets.push({ ...sanitizeExportSettings(p), name: (p as Record<string, unknown>).name as string });
+    const { format: _format, ...rest } = sanitizeExportSettings(p);
+    presets.push({ ...rest, name: (p as Record<string, unknown>).name as string });
   }
   return presets;
 }
