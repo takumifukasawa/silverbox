@@ -33,4 +33,15 @@
 ## 影響・やり直す条件
 
 - 規約（2026-12-24 に確認）: Anthropic は、他社の開発者が自分のアプリで claude.ai のログインを提供することと、利用者の契約プランを通してリクエストを送ることを認めていない。利用者本人が改変していない Claude Code にログインすることは妨げないとしている。アプリ内に置いて配布するなら、API キーに対応するか、Anthropic に確認する。出典: https://code.claude.com/docs/en/legal-and-compliance
-- 着手前に確かめること: 動いているアプリへ MCP サーバーがつなぐ方法、Claude Desktop での画像の見え方、ACP のアダプタの安定度、assistant-ui のライセンス、Codex の契約プランの規約。
+- ACP と会話の部品（2026-12-24 に GitHub で確認）: Claude 用は `agentclientprotocol/claude-agent-acp`（Apache-2.0）、Codex 用は `agentclientprotocol/codex-acp`（LICENSE は Apache-2.0。`zed-industries/codex-acp` は archive 済み）、assistant-ui は MIT。3 つとも更新が続いている。両アダプタの README に、アプリ側の MCP サーバーを ACP の接続に載せて渡す機能（MCP-over-ACP）があり、採用案 1 の MCP サーバーを後のチャットで使い回せる見込み（動作は未確認）。
+- 着手前に確かめること: 動いているアプリへ MCP サーバーがつなぐ方法、Claude Desktop での画像の見え方、Codex の契約プランの規約。
+
+## 設計のときに検討すること
+
+render-riff が同じ方針（MCP を先に使う）で設計をレビューして見つけた点（2026-12-24 に共有を受けた。silverbox に当てはまるかは設計のときに確かめる）。
+
+1. ツールごとに種別（読み取り / undo できる編集 / undo できない変更 / ファイルの書き込み）を必ず宣言し、宣言の漏れをテストで落とす。後から付けると漏れて、権限の判断に使えない。
+2. 禁止する操作は、そこへ届く経路をすべて塞ぐ。専用のツールで拒んでも、汎用の「値を書く」ツールから同じ操作ができることがある。
+3. アプリが開いている写真の sidecar を AI が直接書くと、未保存の編集と食い違う。silverbox は外からの変更を検知し、未保存の編集があれば上書きしないが、開いている写真の編集は MCP のツールに揃える方がよい。
+4. 編集のツールは反映済みの番号を返し、画像を取るツールは「この番号が反映されてから」を指定できるようにする。待ち時間を決め打ちせずに「変更 → 描画 → 確認」を回せる。
+5. Claude Agent SDK をアプリに組み込む場合は、利用者の設定や他の連携を読み込まない指定（`settingSources: []`、`strictMcpConfig: true`）が要るとされる（未確認）。
