@@ -32,6 +32,7 @@ import { fileURLToPath } from 'node:url';
 import { existsSync, unlinkSync } from 'node:fs';
 import { _electron as electron } from 'playwright';
 import { ensureTestProjectEnv, lookPathFor } from './lib/testProject.mjs';
+import { isChecked } from './lib/ui.mjs';
 
 // never steal focus while the suite runs (see testMode in src/main/index.ts)
 process.env.SILVERBOX_TEST = '1';
@@ -353,9 +354,9 @@ try {
   await page.locator('[data-testid="preset-save-name"]').fill('BW Family Check');
   await page.locator('[data-testid="preset-save"]').click();
   await page.waitForSelector('[data-testid="family-scope-dialog"]', { timeout: 5_000 });
-  const bwCheckbox = page.locator('[data-testid="family-scope-checkbox-bw"] input[type="checkbox"]');
+  const bwCheckbox = page.locator('[data-testid="family-scope-checkbox-bw"]');
   check('the "bw" family checkbox exists in the family-scope dialog', (await bwCheckbox.count()) === 1, await bwCheckbox.count());
-  check('the "bw" family is checked by default', await bwCheckbox.isChecked(), await bwCheckbox.isChecked());
+  check('the "bw" family is checked by default', await isChecked(bwCheckbox), await isChecked(bwCheckbox));
   await page.locator('[data-testid="family-scope-cancel"]').click();
   await page.waitForSelector('[data-testid="family-scope-dialog"]', { state: 'detached', timeout: 5_000 });
 } finally {

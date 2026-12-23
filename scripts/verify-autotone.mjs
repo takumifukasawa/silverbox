@@ -32,6 +32,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { _electron as electron } from 'playwright';
 import { ensureTestProjectEnv, hasSharedLook, readSharedLook } from './lib/testProject.mjs';
+import { setChecked } from './lib/ui.mjs';
 
 process.env.SILVERBOX_TEST = '1';
 
@@ -120,9 +121,8 @@ try {
   const setFamilyCheckboxes = async (idsToCheck) => {
     const want = new Set(idsToCheck);
     for (const id of DEVELOP_FAMILY_IDS) {
-      const checkbox = page.locator(`[data-testid="family-scope-checkbox-${id}"] input[type="checkbox"]`);
-      if (want.has(id)) await checkbox.check();
-      else await checkbox.uncheck();
+      const checkbox = page.locator(`[data-testid="family-scope-checkbox-${id}"]`);
+      await setChecked(checkbox, want.has(id));
     }
   };
 
