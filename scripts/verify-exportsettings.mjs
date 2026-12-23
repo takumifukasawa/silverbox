@@ -25,6 +25,12 @@
  *     energy; an output's own `sharpen` override beats the dialog value in
  *     both directions; settings.export.sharpen and an unknown override key
  *     survive their round trips.
+ *  10. The dialog shows what each output really uses (docs/spec/features-next.md
+ *     B): the rows edit the defaults, an override shows its effective value
+ *     and a button that removes it (one undo entry, every other key kept),
+ *     "All outputs" lists the values per output, and the files the Export
+ *     button writes match them. Sharpen as a default, a preset value and an
+ *     Inspector override; warnings of a single export shown in full.
  *
  * Isolation: points Electron's userData dir at a fresh temp directory via
  * SILVERBOX_USER_DATA (see testUserData handling in src/main/index.ts;
@@ -42,7 +48,7 @@ import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { _electron as electron } from 'playwright';
 import { ensureTestProjectEnv, lookPathFor } from './lib/testProject.mjs';
-import { chooseSegment, isChecked, readNumber, readNumberText, readSegment, setNumber } from './lib/ui.mjs';
+import { chooseSegment, isChecked, readNumber, readNumberText, readSegment, setChecked, setNumber } from './lib/ui.mjs';
 import sharp from 'sharp';
 
 // never steal focus while the suite runs (see testMode in src/main/index.ts)
@@ -900,6 +906,243 @@ try {
     gAfterLastDelete.nodes.some((n) => n.id === 'out'),
     gAfterLastDelete.nodes.filter((n) => n.kind === 'output').map((n) => n.id)
   );
+
+  // ---------------------------------------------------------------------
+  console.log('verify-exportsettings (10. the dialog shows the values each output really uses):');
+  {
+    const ui = (id) => page.locator(`[data-testid="${id}"]`);
+    const artifact = (name) => join(projectRoot, 'test-artifacts', `exportsettings-effective-${name}.jpg`);
+    const KEYS = ['quality', 'maxdim', 'metadata', 'colorspace', 'sharpen'];
+    const notes = async () =>
+      Object.fromEntries(
+        await Promise.all(KEYS.map(async (k) => [k, (await ui(`export-effective-${k}`).allTextContents())[0] ?? null]))
+      );
+    const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+    const none = { quality: null, maxdim: null, metadata: null, colorspace: null, sharpen: null };
+    const exportOf = (id) => page.evaluate((n) => window.__debug.graphState().nodes.find((x) => x.id === n)?.export ?? null, id);
+    const undoDepth = () => page.evaluate(() => window.__debug.historyState().past);
+    const openDialog = async () => {
+      await ui('export-button').click();
+      await ui('export-dialog').waitFor({ timeout: 5_000 });
+    };
+    const closeDialog = async () => {
+      await ui('export-close-button').click();
+      await ui('export-dialog').waitFor({ state: 'detached', timeout: 5_000 });
+    };
+    /** Presses the dialog's own Export button; only the native save dialog is replaced. */
+    const pressExport = async (path) => {
+      await app.evaluate(({ dialog }, filePath) => {
+        dialog.showSaveDialog = async () => ({ canceled: false, filePath });
+      }, path);
+      await ui('export-run-button').click();
+      await page.waitForFunction(() => window.__debug.exportState().status === 'working', { timeout: 10_000 });
+      await page.waitForFunction(() => window.__debug.exportState().status !== 'working', { timeout: 300_000 });
+      return page.evaluate(() => window.__debug.exportState());
+    };
+    const exportWith = async (target, path, opts) => {
+      await page.evaluate(([t, p, o]) => window.__debug.exportOutputsTo(t, p, o), [target, path, opts]);
+      await page.waitForFunction(() => window.__debug.exportState().status !== 'working', { timeout: 300_000 });
+    };
+    const equalFiles = (a, b) => existsSync(a) && existsSync(b) && readFileSync(a).equals(readFileSync(b));
+    const outFiles = ['all', 'all-main', 'all-web', 'ref-main', 'ref-main-none', 'web', 'ref-web', 'web-default', 'ref-web-default', 'warn', 'warn-all', 'warn-all-main', 'warn-all-web', 'clean'];
+    for (const n of outFiles) if (existsSync(artifact(n))) unlinkSync(artifact(n));
+
+    await ui('add-node-button').click();
+    await ui('add-node-output').click();
+    const webId = await page.evaluate(() => window.__debug.graphState().nodes.find((n) => n.kind === 'output' && n.id !== 'out').id);
+    await page.locator(`.react-flow__node[data-id="${webId}"]`).click();
+    await ui('output-name').fill('web');
+    await page.evaluate((id) => window.__debug.connectEdge('in', id), webId);
+    const webOverrides = { futureKey: { v: 1 }, quality: 40, maxDim: 640, metadata: 'none', colorSpace: 'p3', sharpen: 'high' };
+    await page.evaluate(([id, o]) => window.__debug.setExportOverrides(id, o), [webId, webOverrides]);
+    const webBefore = await exportOf(webId);
+
+    await openDialog();
+    await ui('export-output-target').selectOption('out');
+    check('an output without overrides shows no effective value and no remove button', same(await notes(), none) && (await page.locator('[data-testid^="export-clear-override-"]').count()) === 0, await notes());
+    await setNumber(ui('export-quality'), 95);
+    await ui('export-maxdim').fill('900');
+    await chooseSegment(ui('export-metadata'), 'all');
+    await chooseSegment(ui('export-colorspace'), 'srgb');
+    await chooseSegment(ui('export-sharpen'), 'low');
+
+    await ui('export-output-target').selectOption(webId);
+    const expectedNotes = {
+      quality: '→ 40 (output setting)',
+      maxdim: '→ 640 px (output setting)',
+      metadata: '→ none (output setting)',
+      colorspace: '→ Display P3 (output setting)',
+      sharpen: '→ high (output setting)',
+    };
+    check('every overridden row shows the value the output really uses', same(await notes(), expectedNotes), await notes());
+    const defaultsShown = async () => ({
+      quality: await readNumberText(ui('export-quality')),
+      maxDim: await ui('export-maxdim').inputValue(),
+      metadata: await readSegment(ui('export-metadata')),
+      colorSpace: await readSegment(ui('export-colorspace')),
+      sharpen: await readSegment(ui('export-sharpen')),
+    });
+    check(
+      'the fields still show the defaults, not the overrides',
+      same(await defaultsShown(), { quality: '95', maxDim: '900', metadata: 'all', colorSpace: 'srgb', sharpen: 'low' }),
+      await defaultsShown()
+    );
+    const depthBeforeDefaults = await undoDepth();
+    await setNumber(ui('export-quality'), 77);
+    await chooseSegment(ui('export-sharpen'), 'standard');
+    check(
+      'changing a default leaves the overrides, the shown effective values and the undo history alone',
+      same(await notes(), expectedNotes) && same(await exportOf(webId), webBefore) && (await undoDepth()) === depthBeforeDefaults,
+      { notes: await notes(), node: await exportOf(webId) }
+    );
+    await setNumber(ui('export-quality'), 95);
+    await chooseSegment(ui('export-sharpen'), 'low');
+
+    await ui('export-output-target').selectOption('all');
+    const row = async (id) => page.locator(`[data-testid="export-effective-row-${id}"] :is(th, td)`).allTextContents();
+    check(
+      '"All outputs" lists the effective values of each output, marking the overridden ones',
+      same(await row('out'), ['main', '95', '900 px', 'all', 'sRGB', 'low']) &&
+        same(await row(webId), ['web', '→ 40', '→ 640 px', '→ none', '→ Display P3', '→ high']),
+      { main: await row('out'), web: await row(webId) }
+    );
+    check('"All outputs" shows no per-row override note', same(await notes(), none), await notes());
+
+    // The files the Export button writes. The references name every value explicitly, so equal
+    // bytes mean the dialog's values (sharpen included) and the overrides both reached the encoder.
+    const allState = await pressExport(artifact('all'));
+    const mainDefaults = { quality: 95, maxDim: 900, metadata: 'all', colorSpace: 'srgb', sharpen: 'low' };
+    await exportWith('out', artifact('ref-main'), mainDefaults);
+    await exportWith('out', artifact('ref-main-none'), { ...mainDefaults, sharpen: 'none' });
+    check('the Export button writes both outputs', allState.status === 'idle' && existsSync(artifact('all-main')) && existsSync(artifact('all-web')), allState);
+    check(
+      "main's file uses the dialog's defaults, sharpen included",
+      equalFiles(artifact('all-main'), artifact('ref-main')) && !equalFiles(artifact('all-main'), artifact('ref-main-none')),
+      { main: statSync(artifact('all-main')).size, ref: statSync(artifact('ref-main')).size, unsharpened: statSync(artifact('ref-main-none')).size }
+    );
+    const webMetaAll = await sharp(artifact('all-web')).metadata();
+    check(
+      "web's file uses its effective long edge, metadata and color space",
+      Math.max(webMetaAll.width, webMetaAll.height) === 640 && !webMetaAll.exif && !!webMetaAll.icc?.equals(metaP3.icc),
+      { width: webMetaAll.width, height: webMetaAll.height, exif: !!webMetaAll.exif }
+    );
+
+    // --- removing an override ---
+    await ui('export-output-target').selectOption(webId);
+    const { quality: _quality, ...withoutQuality } = webBefore;
+    const depthBeforeClear = await undoDepth();
+    await ui('export-clear-override-quality').click();
+    check(
+      'removing the quality override keeps every other key, the unknown one included',
+      same(await exportOf(webId), withoutQuality) && same(await notes(), { ...expectedNotes, quality: null }),
+      { node: await exportOf(webId), notes: await notes() }
+    );
+    check('removing it is one undo entry', (await undoDepth()) === depthBeforeClear + 1, await undoDepth());
+    const webDefaultState = await pressExport(artifact('web-default'));
+    // the reference: no overrides at all, the values the dialog showed given explicitly
+    await page.evaluate((id) => window.__debug.setExportOverrides(id, {}), webId);
+    const webValues = { maxDim: 640, metadata: 'none', colorSpace: 'p3', sharpen: 'high' };
+    await exportWith(webId, artifact('ref-web-default'), { ...webValues, quality: 95 });
+    await exportWith(webId, artifact('ref-web'), { ...webValues, quality: 40 });
+    check(
+      "after the removal the file uses the default quality (95), before it web's own (40)",
+      webDefaultState.status === 'idle' &&
+        equalFiles(artifact('web-default'), artifact('ref-web-default')) &&
+        equalFiles(artifact('all-web'), artifact('ref-web')) &&
+        !equalFiles(artifact('ref-web'), artifact('ref-web-default')),
+      { state: webDefaultState, removed: statSync(artifact('web-default')).size, own: statSync(artifact('all-web')).size }
+    );
+    await page.keyboard.press('Meta+z'); // the reference's setExportOverrides
+    await page.waitForFunction(([id, d]) => window.__debug.historyState().past === d && window.__debug.graphState().nodes.some((n) => n.id === id && n.export), [webId, depthBeforeClear + 1], { timeout: 5_000 });
+    await page.keyboard.press('Meta+z');
+    await page.waitForFunction((d) => window.__debug.historyState().past === d, depthBeforeClear, { timeout: 5_000 });
+    check('one undo brings the override back, with the dialog open', same(await exportOf(webId), webBefore) && same(await notes(), expectedNotes), {
+      node: await exportOf(webId),
+      notes: await notes(),
+    });
+    for (const [name, key] of [['maxdim', 'maxDim'], ['metadata', 'metadata'], ['colorspace', 'colorSpace'], ['sharpen', 'sharpen']]) {
+      await ui(`export-clear-override-${name}`).click();
+      const { [key]: _removed, ...rest } = webBefore;
+      const removed = await exportOf(webId);
+      await page.keyboard.press('Meta+z');
+      await page.waitForFunction((d) => window.__debug.historyState().past === d, depthBeforeClear, { timeout: 5_000 }).catch(() => {});
+      check(`removing the ${key} override drops only that key, and one undo restores it`, same(removed, rest) && same(await exportOf(webId), webBefore), {
+        removed,
+        restored: await exportOf(webId),
+      });
+    }
+
+    // --- sharpen in presets, unknown preset keys ---
+    await ui('export-preset-name').fill('sharp-web');
+    await ui('export-save-preset').click();
+    await page.waitForFunction(() => window.__debug.settingsState().exportPresets.some((p) => p.name === 'sharp-web'), { timeout: 10_000 });
+    const presetOnDisk = (name) => JSON.parse(readFileSync(settingsPath, 'utf8')).exportPresets.find((p) => p.name === name);
+    check("a preset saves the default sharpen ('low'), not the chosen output's override ('high')", presetOnDisk('sharp-web')?.sharpen === 'low' && presetOnDisk('sharp-web')?.quality === 95, presetOnDisk('sharp-web'));
+    await page.evaluate(async () => {
+      const presets = window.__debug.settingsState().exportPresets;
+      await window.__debug.updateSettings({
+        exportPresets: [...presets, { name: 'old', quality: 60, maxDim: null, metadata: 'all', colorSpace: 'srgb', futureKey: 7 }],
+      });
+    });
+    await chooseSegment(ui('export-sharpen'), 'high');
+    await ui('export-preset').selectOption('old');
+    check("applying an old preset without sharpen sets 'none'", (await readSegment(ui('export-sharpen'))) === 'none', await readSegment(ui('export-sharpen')));
+    await ui('export-preset').selectOption('sharp-web');
+    check("applying a preset restores its sharpen ('low')", (await readSegment(ui('export-sharpen'))) === 'low', await readSegment(ui('export-sharpen')));
+    await ui('export-preset-name').fill('old');
+    await ui('export-save-preset').click();
+    await page.waitForFunction(() => window.__debug.settingsState().exportPresets.find((p) => p.name === 'old')?.sharpen === 'low', { timeout: 10_000 });
+    check('saving over a preset keeps the key this build does not know', presetOnDisk('old')?.futureKey === 7 && presetOnDisk('old')?.quality === 95, presetOnDisk('old'));
+    await closeDialog();
+
+    // --- the Inspector's Sharpen override ---
+    await page.evaluate(([id, o]) => window.__debug.setExportOverrides(id, o), [webId, { quality: 40, futureKey: { v: 1 } }]);
+    await page.locator(`.react-flow__node[data-id="${webId}"]`).click();
+    const sharpenToggle = ui('export-override-sharpen-enabled');
+    check('the Inspector has a Sharpen override, off while the output inherits', !(await isChecked(sharpenToggle)) && (await ui('export-override-sharpen').count()) === 0, null);
+    await setChecked(sharpenToggle, true);
+    const pinned = await exportOf(webId);
+    check('turning it on pins the default (none) and keeps the other keys', pinned?.sharpen === 'none' && pinned?.quality === 40 && pinned?.futureKey?.v === 1, pinned);
+    await ui('export-override-sharpen').scrollIntoViewIfNeeded();
+    await ui('export-override-sharpen').selectOption('standard');
+    check("choosing 'standard' lands on the node", (await exportOf(webId))?.sharpen === 'standard' && (await exportOf(webId))?.futureKey?.v === 1, await exportOf(webId));
+    await openDialog();
+    await ui('export-output-target').selectOption(webId);
+    check('the dialog shows the Inspector override', (await notes()).sharpen === '→ standard (output setting)', await notes());
+    await closeDialog();
+    await setChecked(sharpenToggle, false);
+    const afterOff = await exportOf(webId);
+    check('turning it off removes only sharpen', afterOff && !('sharpen' in afterOff) && afterOff.quality === 40 && afterOff.futureKey?.v === 1, afterOff);
+
+    // --- warnings of a single export ---
+    await page.locator('.react-flow__node[data-id="out"]').click();
+    await ui('add-node-button').click();
+    await ui('add-node-denoise').click();
+    const denoiseId = await page.evaluate(() => window.__debug.graphState().nodes.at(-1).id);
+    // no consent and no model in this run's userData: the export leaves the node out and says so
+    await page.evaluate((id) => window.__debug.setDenoiseStrength(id, 100), denoiseId);
+    const WARNING = 'denoise node bypassed — model not downloaded (grant consent in the Inspector, then export again)';
+    await openDialog();
+    await ui('export-output-target').selectOption('out');
+    await ui('export-maxdim').fill('640');
+    const warnState = await pressExport(artifact('warn'));
+    const warningTexts = () => page.locator('[data-testid="export-warnings"] li').allTextContents();
+    check('a single export shows its warning in the dialog', warnState.status === 'idle' && existsSync(artifact('warn')) && same(await warningTexts(), [WARNING]), { warnState, warnings: await warningTexts() });
+    const readable = await page.locator('[data-testid="export-warnings"]').evaluate((el) => {
+      const dialog = el.closest('[role="dialog"]').getBoundingClientRect();
+      const box = el.getBoundingClientRect();
+      return { clipped: [el, ...el.querySelectorAll('li')].some((n) => n.scrollWidth > n.clientWidth + 1), inView: box.top >= dialog.top - 1 && box.bottom <= dialog.bottom + 1 };
+    });
+    check('the warning is readable in full: not clipped, inside the dialog', !readable.clipped && readable.inView, readable);
+    await ui('export-output-target').selectOption('all');
+    await pressExport(artifact('warn-all'));
+    check('with several outputs each warning names its output', (await warningTexts()).length > 0 && (await warningTexts()).includes(`main: ${WARNING}`) && (await warningTexts()).every((w) => /^(main|web): /.test(w)), await warningTexts());
+    await page.evaluate((id) => window.__debug.setDenoiseStrength(id, 0), denoiseId);
+    await ui('export-output-target').selectOption('out');
+    await pressExport(artifact('clean'));
+    check('the next export without a warning clears the list', (await ui('export-warnings').count()) === 0, await warningTexts());
+    await closeDialog();
+  }
 
   check('no page errors across the exportsettings checks', pageErrors.length === 0, pageErrors);
 } finally {

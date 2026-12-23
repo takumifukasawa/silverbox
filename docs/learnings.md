@@ -49,3 +49,8 @@
 - 症状: 一時フォルダを `SILVERBOX_USER_DATA` に渡して verify を回したのに、`~/Silverbox/Library` に検査用のプリセットができた。残ったファイルのせいで `verify-presets` も落ちた。
 - 原因: ライブラリの場所は userData ではなく `settings.json` の `libraryDir`（既定は `~/Silverbox/Library`）で決まる。空の userData を渡すと既定の場所になる。単独で回したときに自分で `libraryDir` を用意するスクリプトも、`SILVERBOX_USER_DATA` が渡されていると用意しない。
 - 対処 / 再発したら: verify を自作のスクリプトから回すときは、`scripts/lib/testProject.mjs` の `seedLibraryDir(<userData>)` を先に呼ぶ（`run-verify.mjs` と同じ）。回した後に `~/Silverbox/Library` の更新日時が変わっていないことも見る。
+
+## 2026-12-23 `useEffect(() => el.scrollIntoView())` が画面全体を消す
+- 症状: 部品が消えるときに React の木がまるごと外れ、画面が空になる。verify では `window.__debug` が undefined になる。型検査は通る。
+- 原因: 同梱の Chromium の `scrollIntoView` は Promise を返す。波括弧の無い矢印関数だと、それが effect の後始末の関数として React に渡り、呼び出しで例外になる。
+- 対処 / 再発したら: effect の中の DOM の呼び出しは波括弧で囲み、何も返さない。

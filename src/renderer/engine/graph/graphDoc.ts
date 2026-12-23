@@ -338,6 +338,18 @@ export interface ExportOverrides {
   sharpen?: ExportSharpen;
 }
 
+/** True when `node` sets `key` itself; a present `maxDim: null` (full resolution) counts. */
+export function hasExportOverride(node: GraphNode | undefined, key: keyof ExportOverrides): boolean {
+  return !!node?.export && Object.prototype.hasOwnProperty.call(node.export, key);
+}
+
+/** The node's overrides minus `key`; every other key stays, the ones this build does not know included. */
+export function withoutExportOverride(node: GraphNode, key: keyof ExportOverrides): ExportOverrides {
+  const next: ExportOverrides = { ...node.export };
+  delete next[key];
+  return next;
+}
+
 /**
  * Effective export settings for one output node: each field of `node.export`
  * wins when PRESENT (independently — quality can be overridden while maxDim/
@@ -350,7 +362,7 @@ export interface ExportOverrides {
  */
 export function resolveExportSettings(node: GraphNode | undefined, fallbacks: ExportOverrides): ExportOverrides {
   const ov = node?.export;
-  const has = (key: keyof ExportOverrides) => !!ov && Object.prototype.hasOwnProperty.call(ov, key);
+  const has = (key: keyof ExportOverrides) => hasExportOverride(node, key);
   return {
     quality: has('quality') ? ov!.quality : fallbacks.quality,
     maxDim: has('maxDim') ? ov!.maxDim : fallbacks.maxDim,
