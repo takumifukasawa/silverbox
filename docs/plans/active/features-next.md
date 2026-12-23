@@ -37,7 +37,7 @@
 | 1 | blend node の合成モード | GPU と CPU の式を対で書く。既定は今の動き。描画は画面を待たずに進められる |
 | 2 | 出力シャープ | 縮小の後に掛ける |
 | 3 | 16-bit TIFF | 読み戻しを 16-bit にする |
-| 4 | 再現情報の埋め込み | メタデータ「none」では入れない |
+| 4 | 再現情報の埋め込み | メタデータ「all」のときだけ入れる |
 | 5 | AdobeRGB、色域警告 | 配布できる ICC プロファイルのライセンス確認が先 |
 | 6 | 遠近補正 | 手動の縦・横・回転から。マスクとスポットの座標変換を含むので、ブラシより先 |
 | 7 | ワイプ比較 | 今の 2 画面比較とどちらを主にするか決める（DESIGN.md） |
@@ -69,3 +69,4 @@
 - 2026-12-23: F1 完了（`ccba164`）。粒子の RMS は旧方式の 1.007 倍（中間グレー、grain 50、Roughness 50）。暗い写真では中間調の重みのため旧方式より弱い（grain 80 で 0.090、旧 0.113）。main へ入れる前にユーザーが比較画像を承認する。
 - 2026-12-23: F2 完了（`7eb3b2e`）。`verify:batchexport` 57 項目。画面（F4b）が使う store の入口は `batchExportPrecondition` / `startBatchExport` / `cancelBatchExport` / `clearBatchExport`。ダイアログを開いているだけの間の Esc と ←→、実行中に開くネイティブのダイアログの無効化は F4b で扱う。次は F3a。
 - 2026-12-23: 遠近補正の設計を作成（`docs/spec/perspective.md`、`docs/brief-bank/perspective.md`）。Fable のレビュー待ち。タスクは K1〜K7。
+- 2026-12-23: 第 2 段階の spec に Fable のレビューを反映。P3 の二重変換・16-bit TIFF・EXIF の指摘は sharp を直接呼んで再現した。順番は S0（ICC の修正）と G0（Electron での 16-bit の確認）→ F → G → H。`exportOnePath` の配線（`appStore.ts`）は F3a・F3b と同時に進めない。
