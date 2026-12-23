@@ -901,7 +901,23 @@ export interface CliExtractReferencesJob {
 }
 
 /** Either job shape `cli:run` can carry; the renderer branches on `mode`. */
-export type CliJob = CliRenderJob | CliCheckJob | CliDiffJob | CliExtractLookJob | CliExtractReferencesJob;
+export type CliJob = CliRenderJob | CliCheckJob | CliDiffJob | CliExtractLookJob | CliExtractReferencesJob | CliLookHashJob;
+
+/**
+ * `--look-hash <look.json…>` (docs/spec/features-next-2.md H2): print the
+ * look hash an export from each look file carries — engine/graph/
+ * lookHash.ts's lookHashOfFile, the same function the exports use. Never
+ * opens or decodes a photo. Dispatched through runCliRender (the renderer's
+ * catch-all CLI runner), which hands it to runCliLookHash.
+ */
+export interface CliLookHashJob {
+  mode: 'look-hash';
+  /** Absolute look-file paths. */
+  looks: string[];
+}
+
+/** One look file's hash, or why it has none (unreadable, or the hash depends on the photo — see lookHashOfFile). */
+export type CliLookHashResult = { input: string; lookHash: string } | { input: string; error: string };
 
 /** Golden-render outcome for one status that isn't a pass/fail ΔE comparison. */
 export type CliCheckStatus =
@@ -1000,7 +1016,8 @@ export type CliProgressResult =
   | CliCheckResult
   | CliDiffResult
   | CliExtractLookResult
-  | CliExtractReferencesResult;
+  | CliExtractReferencesResult
+  | CliLookHashResult;
 
 /**
  * Request for one image's golden check/update (`window.silverbox.checkGoldenImage`

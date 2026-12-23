@@ -75,6 +75,7 @@ import {
   type SidecarDoc,
   type SidecarSource,
 } from '../engine/graph/graphDoc';
+import { lookHash, lookHashOfFile } from '../engine/graph/lookHash';
 import {
   defaultProjectManifest,
   deriveLookName,
@@ -168,12 +169,15 @@ import {
   type CliExtractLookResult,
   type CliExtractReferencesJob,
   type CliExtractReferencesResult,
+  type CliLookHashJob,
+  type CliLookHashResult,
   type CliRenderJob,
   type CliRenderResult,
   type FolderImageEntry,
   type MoveProjectFilesResult,
   type PhotoFlag,
   type PresetSummary,
+  type ReproductionInfo,
   type Settings,
 } from '../../../shared/ipc';
 
@@ -1764,7 +1768,17 @@ interface AppState {
    * `input`), streamed as the render completes rather than batched at the
    * end, so main can print progress live.
    */
-  runCliRender(job: CliRenderJob, onResult: (result: CliRenderResult) => void): Promise<void>;
+  runCliRender(
+    job: CliRenderJob | CliLookHashJob,
+    onResult: (result: CliRenderResult | CliLookHashResult) => void
+  ): Promise<void>;
+  /**
+   * `--look-hash` (docs/spec/features-next-2.md H2): read each look file and
+   * report the hash an export from it carries (lookHashOfFile), or why the
+   * file alone cannot tell. Reached through runCliRender (App.tsx's CLI
+   * dispatch sends every mode it does not name there). Never throws per file.
+   */
+  runCliLookHash(job: CliLookHashJob, onResult: (result: CliLookHashResult) => void): Promise<void>;
   /**
    * Golden-render check/update (main/index.ts's `--check` mode, ROADMAP
    * "Golden renders"): opens each image fresh with its OWN sidecar-or-
@@ -3758,16 +3772,25 @@ export const useAppStore = create<AppState>((rawSet, get) => {
    * The write is `noOverwrite` (main numbers the name instead of replacing a
    * file; the returned `path` is the name it got), and a bypassed external
    * node reports `externalWarning` instead of the CLI's flag hint.
+   *
+   * `lookDoc` (docs/spec/features-next-2.md H2): the document whose look hash
+   * the file's reproduction info carries — the batch and the CLI pass the
+   * one they had right after opening the photo and applying its look, before
+   * the DCP/acrlook refresh's profile-curve swap; omitted (the interactive
+   * exports) it is the open document as it is when this export starts.
+   * Either way it is taken before the external/denoise rewrites below.
    */
   const exportOnePath = async (
     targetPath: string,
     outputId: string | undefined,
     opts?: ExportOverrides,
     allowExternal = true,
-    batch?: { assertCurrent: () => void; externalWarning: string }
-  ): Promise<{ path: string; width: number; height: number; bytes: number; warnings?: string[] }> => {
+    batch?: { assertCurrent: () => void; externalWarning: string },
+    lookDoc?: GraphDoc
+  ): Promise<{ path: string; width: number; height: number; bytes: number; warnings?: string[]; reproduction?: ReproductionInfo }> => {
     batch?.assertCurrent();
     const { imagePath, fileName, graph, renderer } = get();
+    const hashDoc = lookDoc ?? graph;
     if (!imagePath || !fileName || !renderer) throw new Error('no image open');
     // Resolve which output node this export actually targets — same
     // "matching id, else the doc's first output" rule buildPlan itself
@@ -3776,9 +3799,14 @@ export const useAppStore = create<AppState>((rawSet, get) => {
     const outputs = graph.nodes.filter((n) => n.kind === 'output');
     const targetNode = (outputId && outputs.find((n) => n.id === outputId)) || outputs[0];
     const effective = resolveExportSettings(targetNode, opts ?? {});
+    const metadata = effective.metadata ?? 'all';
+    // Reproduction info (spec H): only metadata 'all' carries it (H5), so
+    // 'minimal'/'none' never even compute the hash.
+    const lookHashHex = metadata === 'all' ? await lookHash(hashDoc) : null;
     const bytes = await window.silverbox.readFile(imagePath);
     const kind = isRawFileName(fileName) ? 'raw' : 'jpg';
-    const full = await loadImage(bytes, kind, Number.MAX_SAFE_INTEGER, get().settings.baselineExposureEV);
+    const baselineExposureEV = get().settings.baselineExposureEV;
+    const full = await loadImage(bytes, kind, Number.MAX_SAFE_INTEGER, baselineExposureEV);
     const colorSpace = effective.colorSpace ?? 'srgb';
     // External-tool hook node (task #41): a headless CLI render WITHOUT
     // --allow-external never rewrites anything (allowExternal:false makes
@@ -3838,8 +3866,9 @@ export const useAppStore = create<AppState>((rawSet, get) => {
       outPath: targetPath,
       quality: Math.min(100, Math.max(1, Math.round(effective.quality ?? 90))),
       maxDim: effective.maxDim ?? null,
-      metadata: effective.metadata ?? 'all',
+      metadata,
       colorSpace,
+      ...(lookHashHex !== null ? { reproduction: { lookHash: lookHashHex, baselineExposureEV } } : {}),
       // Absent everywhere (no override, no dialog/CLI value) → 'none': main
       // never calls sharpen and the file is byte-identical to before (spec F1).
       sharpen: effective.sharpen ?? 'none',
@@ -3853,7 +3882,11 @@ export const useAppStore = create<AppState>((rawSet, get) => {
         ...(cap?.timestamp ? { timestampIso: new Date(cap.timestamp).toISOString() } : {}),
       },
     });
-    return { ...encodeResult, ...(warnings ? { warnings } : {}) };
+    // Main's own notes (reproduction info it could not embed) join the
+    // render's warnings — the same path the CLI and the batch report.
+    const { warnings: encodeWarnings, ...written } = encodeResult;
+    if (encodeWarnings && encodeWarnings.length > 0) warnings = [...(warnings ?? []), ...encodeWarnings];
+    return { ...written, ...(warnings ? { warnings } : {}) };
   };
 
   /**
@@ -3879,6 +3912,9 @@ export const useAppStore = create<AppState>((rawSet, get) => {
       const opened = get();
       if (opened.imagePath !== path) throw new Error('a different photo was opened');
       if (opened.imageStatus !== 'ready') throw new Error(opened.imageError ?? `failed to open ${path}`);
+      // Spec H2: the look as opened — before the profile refreshes below can
+      // swap its tone curve (a swap this batch never saves).
+      const lookDoc = opened.graph;
       // A12: the photo this result is for must still be the open one — same
       // OpenSession epoch, same path, ready — before the render and right
       // before the write (exportOnePath calls this at both points).
@@ -3904,7 +3940,8 @@ export const useAppStore = create<AppState>((rawSet, get) => {
           target.id,
           opts.overrides,
           false,
-          { assertCurrent, externalWarning: BATCH_EXTERNAL_WARNING }
+          { assertCurrent, externalWarning: BATCH_EXTERNAL_WARNING },
+          lookDoc
         );
         result.outputs.push(written.path);
         for (const w of written.warnings ?? []) if (!result.warnings.includes(w)) result.warnings.push(w);
@@ -8857,7 +8894,20 @@ export const useAppStore = create<AppState>((rawSet, get) => {
     set((s) => (s.batchExport && !s.batchExport.running ? { batchExport: null } : {}));
   },
 
+  async runCliLookHash(job, onResult) {
+    for (const input of job.looks) {
+      try {
+        const text = new TextDecoder().decode(await window.silverbox.readFile(input));
+        const r = await lookHashOfFile(text);
+        onResult('error' in r ? { input, error: r.error } : { input, lookHash: r.hash });
+      } catch (err) {
+        onResult({ input, error: err instanceof Error ? err.message : String(err) });
+      }
+    }
+  },
+
   async runCliRender(job, onResult) {
+    if (job.mode === 'look-hash') return get().runCliLookHash(job, onResult);
     for (const input of job.images) {
       const startedAt = Date.now();
       try {
@@ -8960,6 +9010,10 @@ export const useAppStore = create<AppState>((rawSet, get) => {
         // Awaited HERE (after openImageByPath, the lookGraphText full-graph
         // replace, and any --preset apply above — whichever of those actually
         // set the FINAL develop.profile.dcpPath this render should use).
+        // Spec H2: the look hash is of the document as it stands here, before
+        // the refresh's profile-curve swap (which a CLI run never saves), so
+        // a look-file render carries what `--look-hash` prints for that file.
+        const lookDoc = get().graph;
         await get().refreshDcpProfile();
         // Same one-shot reasoning for stage base-2's fix ②: 'acrlook' mode
         // (if the final doc's profile.source names it — e.g. an explicit
@@ -9004,7 +9058,9 @@ export const useAppStore = create<AppState>((rawSet, get) => {
               colorSpace: job.colorSpace,
               sharpen: job.sharpen,
             },
-            job.allowExternal
+            job.allowExternal,
+            undefined,
+            lookDoc
           );
           onResult({
             input,
@@ -9014,6 +9070,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
             bytes: result.bytes,
             ms: Date.now() - startedAt,
             ...(result.warnings ? { warnings: result.warnings } : {}),
+            ...(result.reproduction ? { reproduction: result.reproduction } : {}),
           });
         }
       } catch (err) {

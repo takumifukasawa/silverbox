@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { buildCliJob, parseCliArgs } from './cliArgs';
+import { buildCliJob, formatCliProgress, parseCliArgs } from './cliArgs';
 
 // `--sharpen` (docs/spec/features-next-2.md F3): render-only, like its
 // neighbours --quality/--max-dim/--metadata/--colorspace.
@@ -79,5 +79,35 @@ describe('parseCliArgs --format', () => {
     if ('error' in plain) throw new Error(plain.error);
     const plainJob = buildCliJob(plain, '/work');
     expect(plainJob.mode === 'render' && plainJob.format).toBe('jpeg');
+  });
+});
+
+describe('parseCliArgs --look-hash (spec H2)', () => {
+  it('builds a look-hash job with absolute paths', () => {
+    const parsed = parseCliArgs(['--look-hash', 'a.json', 'sub/b.json']);
+    if ('error' in parsed) throw new Error(parsed.error);
+    expect(parsed.mode).toBe('look-hash');
+    expect(buildCliJob(parsed, '/w')).toEqual({ mode: 'look-hash', looks: ['/w/a.json', '/w/sub/b.json'] });
+    const json = parseCliArgs(['--look-hash', 'a.json', '--json']);
+    expect('error' in json || json.json).toBe(true);
+  });
+
+  it('needs a look file and takes no render options', () => {
+    expect(parseCliArgs(['--look-hash'])).toEqual({ error: '--look-hash needs at least one look file' });
+    for (const [args, error] of [
+      [['--look-hash', 'a.json', '--out', 'x'], '--out is not valid with --look-hash'],
+      [['--look-hash', 'a.json', '--format', 'tiff'], '--format is not valid with --look-hash'],
+      [['--look-hash', 'a.json', '--metadata', 'none'], '--metadata is not valid with --look-hash'],
+      [['--look-hash', 'a.json', '--preset', 'p'], '--preset is not valid with --look-hash'],
+    ] as const) {
+      expect(parseCliArgs([...args])).toEqual({ error });
+    }
+  });
+
+  it('prints sha256sum-style lines, errors on stderr, the object itself with --json', () => {
+    const h = 'a'.repeat(64);
+    expect(formatCliProgress({ input: '/w/a.json', lookHash: h }, false)).toEqual({ stderr: false, line: `${h}  /w/a.json` });
+    expect(formatCliProgress({ input: '/w/a.json', error: 'boom' }, false)).toEqual({ stderr: true, line: '/w/a.json: ERROR boom' });
+    expect(formatCliProgress({ input: '/w/a.json', lookHash: h }, true).line).toBe(JSON.stringify({ input: '/w/a.json', lookHash: h }));
   });
 });
