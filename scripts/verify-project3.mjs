@@ -312,6 +312,9 @@ try {
   // === A4: "New Project" — fresh dated subdir, empty playlist, old subdir left on disk untouched ===
   console.log('verify-project3 (A4 — New Project starts a fresh dated subdir with an empty playlist):');
   const oldSessionManifest = join(expectedSessionDirB, 'project.silverbox');
+  // The removals above are written 300ms after the last one: take the reference once they are in.
+  const photosLeft = (await page.evaluate(() => window.__debug.projectState())).photoCount;
+  for (let i = 0; i < 100 && JSON.parse(readFileSync(oldSessionManifest, 'utf8')).photos.length !== photosLeft; i++) await page.waitForTimeout(100);
   const oldManifestBefore = existsSync(oldSessionManifest) ? readFileSync(oldSessionManifest, 'utf8') : null;
   await page.evaluate(() => window.__newProject());
   await waitReadyOrIdle(page);

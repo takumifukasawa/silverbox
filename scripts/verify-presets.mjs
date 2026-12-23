@@ -331,6 +331,10 @@ try {
   await page.locator('[data-testid="preset-delete"]').click();
   await waitForCondition(() => !existsSync(secondPath));
   check('the file is gone from disk', !existsSync(secondPath), secondPath);
+  // the list is read again after the file is gone; the check below decides either way
+  await page
+    .waitForFunction(() => ![...document.querySelectorAll('[data-testid="preset-row"]')].some((r) => r.textContent.includes('My/Look')), null, { timeout: 10_000 })
+    .catch(() => {});
   const optionsAfterDelete = await page.locator('[data-testid="preset-row"]').allTextContents();
   check('the deleted preset no longer appears in the select', !optionsAfterDelete.includes('My/Look'), optionsAfterDelete);
   check('"My Look" (the other, differently-named preset) is unaffected', existsSync(myLookPath), myLookPath);
@@ -499,6 +503,8 @@ try {
   await selectPresetRow('My Look'); // click also selects it, same as before
   await page.locator('[data-testid="preset-apply"]').click();
   await waitForCondition(() => page.evaluate(() => window.__debug.graphState().nodes.length === 4));
+  // the graph is there before its render is; the check below decides either way
+  for (let i = 0; i < 100 && !meansMatch(await gpuMean(), hoverMean, 1e-4); i++) await page.waitForTimeout(100);
   const appliedAfterHoverMean = await gpuMean();
   check('hover-then-apply matches the hover preview render (within 1e-4)', meansMatch(appliedAfterHoverMean, hoverMean, 1e-4), {
     hoverMean,
