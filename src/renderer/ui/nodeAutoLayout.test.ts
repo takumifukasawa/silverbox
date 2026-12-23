@@ -5,7 +5,7 @@
  * of NodeEditorPanel.tsx rather than only exercised via the app.
  */
 import { describe, it, expect } from 'vitest';
-import { computeAutoLayout, type LayoutEdgeInput, type LayoutNodeInput } from './nodeAutoLayout';
+import { computeAutoLayout, REROUTE_NODE_SIZE, type LayoutEdgeInput, type LayoutNodeInput } from './nodeAutoLayout';
 
 describe('computeAutoLayout', () => {
   it('lays out a linear chain left-to-right, monotonically increasing x', () => {
@@ -100,6 +100,23 @@ describe('computeAutoLayout', () => {
     const dxMeasured = measured.get('out')!.x - measured.get('in')!.x;
     const dxUnmeasured = unmeasured.get('out')!.x - unmeasured.get('in')!.x;
     expect(dxMeasured).toBeGreaterThan(dxUnmeasured);
+  });
+
+  it('gives an unmeasured reroute the size of its dot, centred on the wire', () => {
+    const p = computeAutoLayout(
+      [
+        { id: 'in', kind: 'input' },
+        { id: 'r', kind: 'reroute' },
+        { id: 'out', kind: 'output' },
+      ],
+      [
+        { source: 'in', target: 'r' },
+        { source: 'r', target: 'out' },
+      ]
+    );
+    const gap = p.get('r')!.x - (p.get('in')!.x + 170);
+    expect(p.get('out')!.x - (p.get('r')!.x + REROUTE_NODE_SIZE)).toBeCloseTo(gap);
+    expect(p.get('r')!.y + REROUTE_NODE_SIZE / 2).toBeCloseTo(p.get('in')!.y + 20);
   });
 
   it('skips edges referencing a node not present in the node list (defensive — should not throw)', () => {

@@ -42,6 +42,7 @@ import { denoiseModelSizeLabel } from '../../../shared/denoiseModel';
 import { EXPORT_SHARPEN_VALUES } from '../../../shared/ipc';
 import { defaultLutParams, LUT_KIND } from '../engine/graph/lutNode';
 import { defaultLocalToneParams, LOCALTONE_KIND, LOCALTONE_SIGMA_R_DEFAULT } from '../engine/graph/localToneNode';
+import { REROUTE_KIND } from '../engine/graph/rerouteNode';
 import { anchorRadiusToOutput, outputRadiusToAnchor } from '../engine/graph/anchorSpace';
 import {
   defaultDevelopParams,
@@ -1729,6 +1730,14 @@ function NodeContent({ node }: { node: GraphNode | undefined }) {
   }
   if (node.kind === 'output') {
     return <OutputInspector node={node} />;
+  }
+  if (node.kind === REROUTE_KIND) {
+    return (
+      <>
+        <div className="inspector-title">Reroute</div>
+        <div className="inspector-placeholder">Passes its input on unchanged.</div>
+      </>
+    );
   }
   if (!isOpKind(node.kind)) {
     return <div className="inspector-placeholder">Output: sRGB-encoded display.</div>;

@@ -12,6 +12,8 @@ import { LUT_KIND } from '../engine/graph/lutNode';
 import { LOCALTONE_KIND } from '../engine/graph/localToneNode';
 import { PresetsMenu } from './PresetsMenu';
 import { SharedLookMenu } from './SharedLookMenu';
+import { isRemovableNode } from '../store/nodeEdits';
+import { useNodeSelection } from './nodeSelectionStore';
 import { Button, IconButton, Select } from './kit';
 import { CaretIcon, CrossIcon, FlagIcon, RedoIcon, StarClearIcon, StarIcon, UndoIcon } from './toolbarIcons';
 
@@ -401,7 +403,8 @@ export function Toolbar() {
   const redo = useAppStore((s) => s.redo);
   const resetAllEdits = useAppStore((s) => s.resetAllEdits);
   const autoTone = useAppStore((s) => s.autoTone);
-  const removeOpNode = useAppStore((s) => s.removeOpNode);
+  const removeNodesAndEdges = useAppStore((s) => s.removeNodesAndEdges);
+  const selection = useNodeSelection();
   const cropMode = useAppStore((s) => s.cropMode);
   const toggleCropMode = useAppStore((s) => s.toggleCropMode);
   const maskDrawMode = useAppStore((s) => s.maskDrawMode);
@@ -423,11 +426,7 @@ export function Toolbar() {
 
   const cap = image?.capture;
   const selected = graph.nodes.find((n) => n.id === selectedNodeId);
-  const deletable =
-    selected &&
-    selected.kind !== 'input' &&
-    // an output is deletable only while another remains (removeOpNode enforces the same)
-    (selected.kind !== 'output' || graph.nodes.filter((n) => n.kind === 'output').length > 1);
+  const deletable = selection.edgeIds.length > 0 || selection.nodeIds.some((id) => isRemovableNode(graph, id));
   const selectedIsMask = selected?.kind === MASK_KIND;
 
   return (
@@ -555,10 +554,10 @@ export function Toolbar() {
         Mask overlay
       </Button>
       <Button
-        onClick={() => selectedNodeId && removeOpNode(selectedNodeId)}
+        onClick={() => removeNodesAndEdges([...selection.nodeIds], [...selection.edgeIds])}
         disabled={!deletable}
         data-testid="delete-node-button"
-        tip="Delete the selected node"
+        tip="Delete what is selected in the node editor (⌫)"
       >
         Delete node
       </Button>
