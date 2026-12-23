@@ -138,10 +138,19 @@ export function sanitizeSettings(raw: unknown): Settings {
 }
 
 let cache: Settings | null = null;
+let loading: Promise<Settings> | null = null;
+let updateQueue = Promise.resolve();
 
 /** Read + sanitize settings.json, writing fresh defaults if it is missing. */
 export async function readSettings(): Promise<Settings> {
   if (cache) return cache;
+  loading ??= loadSettings().finally(() => {
+    loading = null;
+  });
+  return loading;
+}
+
+async function loadSettings(): Promise<Settings> {
   const target = settingsPath();
   let raw: unknown = null;
   try {
@@ -152,25 +161,32 @@ export async function readSettings(): Promise<Settings> {
     }
   }
   const sanitized = sanitizeSettings(raw);
-  cache = sanitized;
   // Missing file (first run) or a payload sanitization changed (malformed
   // JSON, older/newer known-field shapes) — persist the sanitized result so
   // the file on disk always reflects what this build will actually read back.
   if (raw === null || JSON.stringify(raw) !== JSON.stringify(sanitized)) {
     await atomicWriteFile(target, JSON.stringify(sanitized, null, 2) + '\n');
   }
+  cache = sanitized;
   return sanitized;
 }
 
 /** Merge `partial` into the persisted settings (one level deep for `export`), persist, return the full result. */
-export async function updateSettings(partial: Partial<Settings>): Promise<Settings> {
+export function updateSettings(partial: Partial<Settings>): Promise<Settings> {
+  const update = updateQueue.then(() => persistSettingsUpdate(partial));
+  // A failed write rejects its caller while leaving the queue available for later updates.
+  updateQueue = update.then(() => {}, () => {});
+  return update;
+}
+
+async function persistSettingsUpdate(partial: Partial<Settings>): Promise<Settings> {
   const current = await readSettings();
   const merged: Record<string, unknown> = { ...current, ...partial };
   if (partial && typeof partial === 'object' && 'export' in partial && partial.export) {
     merged.export = { ...current.export, ...partial.export };
   }
   const sanitized = sanitizeSettings(merged);
-  cache = sanitized;
   await atomicWriteFile(settingsPath(), JSON.stringify(sanitized, null, 2) + '\n');
+  cache = sanitized;
   return sanitized;
 }
