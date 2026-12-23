@@ -15,7 +15,9 @@
  * Orientation is baked into the pixels (applied once at decode), so no
  * Orientation tag is written.
  */
-import sharp, { type Sharp } from 'sharp';
+import { rm } from 'node:fs/promises';
+import sharp, { type OutputInfo, type Sharp } from 'sharp';
+import { claimWithoutOverwrite, tempPathFor } from './noOverwrite';
 import type {
   ExportColorSpace,
   ExportEncodeRequest,
@@ -110,7 +112,16 @@ function buildPipeline(req: ExportEncodeRequest, attachExif: boolean): Sharp {
   return img;
 }
 
-export async function encodeExport(req: ExportEncodeRequest): Promise<ExportEncodeResult> {
+/**
+ * `hooks.beforeClaim` (test harness only — main/index.ts wires it from
+ * SILVERBOX_TEST_BATCH_WRITE_DELAY_MS): awaited between the encode and the
+ * final-name claim of a `noOverwrite` write, so verify-batchexport can close
+ * the window while a batch file is provably in flight.
+ */
+export async function encodeExport(
+  req: ExportEncodeRequest,
+  hooks?: { beforeClaim?: () => Promise<void> }
+): Promise<ExportEncodeResult> {
   const expected = req.width * req.height * 4;
   if (req.data.byteLength !== expected) {
     throw new Error(`exportEncode: pixel buffer is ${req.data.byteLength} bytes, expected ${expected}`);
@@ -118,15 +129,38 @@ export async function encodeExport(req: ExportEncodeRequest): Promise<ExportEnco
   if (!/\.(jpg|jpeg|png)$/i.test(req.outPath)) {
     throw new Error('exportEncode: outPath must end with .jpg/.jpeg/.png');
   }
+  // No-overwrite (batch export): encode into a hidden temp file next to the
+  // destination, then claim the final name atomically — see noOverwrite.ts.
+  // The format is still picked from `req.outPath` (buildPipeline), and the
+  // temp name keeps the same extension.
+  const writePath = req.noOverwrite ? tempPathFor(req.outPath) : req.outPath;
+  let info: OutputInfo;
   try {
-    const info = await buildPipeline(req, true).toFile(req.outPath);
-    return { path: req.outPath, width: info.width, height: info.height, bytes: info.size };
+    info = await encodeTo(req, writePath);
+  } catch (err) {
+    if (req.noOverwrite) await rm(writePath, { force: true });
+    throw err;
+  }
+  if (req.noOverwrite && hooks?.beforeClaim) {
+    try {
+      await hooks.beforeClaim();
+    } catch (err) {
+      await rm(writePath, { force: true });
+      throw err;
+    }
+  }
+  const path = req.noOverwrite ? await claimWithoutOverwrite(writePath, req.outPath) : req.outPath;
+  return { path, width: info.width, height: info.height, bytes: info.size };
+}
+
+async function encodeTo(req: ExportEncodeRequest, path: string): Promise<OutputInfo> {
+  try {
+    return await buildPipeline(req, true).toFile(path);
   } catch (err) {
     if (!req.meta || req.metadata === 'none') throw err;
     // EXIF strings are parsed by libvips at encode time — metadata problems
     // must never sink the export itself.
     console.warn('exportEncode: EXIF embedding failed, retrying without EXIF:', err);
-    const info = await buildPipeline(req, false).toFile(req.outPath);
-    return { path: req.outPath, width: info.width, height: info.height, bytes: info.size };
+    return buildPipeline(req, false).toFile(path);
   }
 }

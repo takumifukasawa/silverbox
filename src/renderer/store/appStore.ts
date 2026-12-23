@@ -1,6 +1,18 @@
 import { create } from 'zustand';
 import { OpenSession, StaleOpenError } from './openSession';
 import {
+  batchExportPhotoPaths,
+  isBlockedBatchUpdate,
+  resolveBatchPrecondition,
+  resolveBatchTargets,
+  summarizeBatchResults,
+  type BatchExportOptions,
+  type BatchExportPhotoResult,
+  type BatchExportPrecondition,
+  type BatchExportState,
+  type BatchExportSummary,
+} from './batchExport';
+import {
   emptyUndoStackState,
   moveTopToRedo,
   moveTopToUndo,
@@ -80,7 +92,7 @@ import { parseRepairSheet, serializeRepairSheet, type RepairSheetDoc } from '../
 import { defaultImageParams, dirnameOf, IMAGE_KIND } from '../engine/graph/imageNode';
 import { clearImageNodeSourceCache } from '../engine/graph/imageNodeSource';
 import { defaultExternalParams, EXTERNAL_KIND } from '../engine/graph/externalNode';
-import { confirmAndRetry, pendingExternalRequest } from '../engine/graph/externalNodeRunner';
+import { confirmAndRetry, pendingExternalRequest, setExternalRunsSuspended } from '../engine/graph/externalNodeRunner';
 import { defaultDenoiseParams, DENOISE_KIND } from '../engine/graph/denoiseNode';
 import { retryPendingDenoise } from '../engine/graph/denoiseNodeRunner';
 import { defaultLutParams, LUT_KIND } from '../engine/graph/lutNode';
@@ -1272,10 +1284,14 @@ interface AppState {
    * resolveCliProjectLook). Mutually exclusive with `legacySidecarOnly` —
    * exactly one of the two is set by the CLI runners, based on whether
    * `--project` was given.
+   *
+   * `opts.batchToken` (startBatchExport only): while a batch export runs,
+   * every open is a no-op except the batch's own, which carry its token
+   * (docs/spec/features-next.md A11).
    */
   openImageByPath(
     path: string,
-    opts?: { skipSidecar?: boolean; keepFolderContext?: boolean; legacySidecarOnly?: boolean; cliProjectDir?: string }
+    opts?: { skipSidecar?: boolean; keepFolderContext?: boolean; legacySidecarOnly?: boolean; cliProjectDir?: string; batchToken?: symbol }
   ): Promise<void>;
   openImageViaDialog(): Promise<void>;
   selectNode(id: string | null): void;
@@ -1756,6 +1772,36 @@ interface AppState {
   /** Set after a successful exportSelectedOutputs batch — how many files, and their paths (dialog display / verify). */
   exportBatchInfo: { count: number; paths: string[] } | null;
   /**
+   * Batch export of the filmstrip selection (docs/spec/features-next.md, A):
+   * progress while it runs, then the summary until `clearBatchExport()`.
+   * null when no batch has run (or its result was dismissed). While
+   * `running`, the store freezes everything A11 lists — photo switches
+   * (filmstrip, ←/→, ⌘O, Finder open/drop), undo/redo, ⌘S, other exports,
+   * graph/parameter edits, project switches — as silent no-ops inside the
+   * actions themselves; only the batch's own opens get through.
+   */
+  batchExport: BatchExportState | null;
+  /** Whether a batch export may start now, and what the dialog must ask first (A3). See BatchExportPrecondition. */
+  batchExportPrecondition(): BatchExportPrecondition;
+  /**
+   * Export every photo of the selection (`batchExportPhotoPaths`: the open
+   * photo plus `filmstripSelection`), each with its OWN saved look (or the
+   * default look a fresh open would get), into `opts.outDir` or next to each
+   * photo, never overwriting a file (A2–A12). Returns `{ started: false }`
+   * with the precondition that stopped it (A3: `needs-save-confirmation`
+   * without `opts.saveFirst`, `cannot-save`, `blocked`, or a save that did
+   * not leave the doc clean), else the summary once the original photo,
+   * filmstrip list and selection, selected node and active output are back
+   * (A10). Never throws for one photo's failure (A8).
+   */
+  startBatchExport(
+    opts: BatchExportOptions
+  ): Promise<{ started: false; precondition: BatchExportPrecondition } | { started: true; summary: BatchExportSummary }>;
+  /** Ask a running batch to stop before its next photo (A7); the photo in progress is still written in full. No-op when idle. */
+  cancelBatchExport(): void;
+  /** Drop a finished batch's summary (the dialog closing). No-op while a batch is running. */
+  clearBatchExport(): void;
+  /**
    * LUT export (task #33): captures the ACTIVE output's color pipeline as a
    * .cube + Unity/UE strip PNGs + WebGL snippet — pure function of the graph
    * + wbModel (engine/color/lutExport.ts), no re-decode needed. `path` (a
@@ -1796,6 +1842,38 @@ interface AppState {
    * OpenSession epoch guard openImageByPath uses.
    */
   reloadImageForSettings(): Promise<void>;
+}
+
+// --- Batch export lock (docs/spec/features-next.md A11) ---------------------
+//
+// Module scope (not store state) so every check is synchronous and cannot be
+// raced by a React render: non-null exactly while startBatchExport runs.
+// `batchExportBlocks()` is the one-line guard at the top of every action A11
+// freezes; the store's own `set` (see the top of the store creator) drops
+// document edits while the lock is held, which covers the many graph/param
+// actions without a guard in each. The batch's own opens pass the token
+// through openImageByPath's `batchToken` option.
+let batchExportToken: symbol | null = null;
+/**
+ * True only for the duration of a synchronous `set` the batch's OWN flow
+ * makes that would otherwise look like an edit — the DCP/acrlook profile
+ * refreshes' one-time tone-curve swap, which an interactive open also gets
+ * (A2 "開いたときと同じ既定の look"). See withBatchSetBypass.
+ */
+let batchSetBypass = false;
+
+function batchExportBlocks(): boolean {
+  return batchExportToken !== null;
+}
+
+/** Run `fn` (a synchronous `set`) past the batch edit freeze. */
+function withBatchSetBypass(fn: () => void): void {
+  batchSetBypass = true;
+  try {
+    fn();
+  } finally {
+    batchSetBypass = false;
+  }
 }
 
 // --- Sidecar autosave (settings.autosaveSidecar, default ON) ---------------
@@ -1948,6 +2026,21 @@ function captureGraphSaveSnapshot(state: AppState): GraphSaveSnapshot | null {
     project,
   };
 }
+
+/**
+ * Why saveGraph would silently write nothing for `state` — the same cases
+ * captureGraphSaveSnapshot returns null for, worded for the batch export's
+ * `cannot-save` precondition (docs/spec/features-next.md A3). null = it can save.
+ */
+function batchSaveBlockedReason(state: AppState): string | null {
+  if (!state.imagePath || !state.fileName) return 'no photo is open';
+  if (state.sidecarUnreadable) return "this photo's look file could not be read, so saving would overwrite it — resolve the look file first";
+  if (!state.currentLookPath) return 'this photo has no look file to save to';
+  return null;
+}
+
+/** A9: what a photo whose external node was skipped reports (it still exports, as a success with a warning). */
+const BATCH_EXTERNAL_WARNING = 'external node(s) skipped — external commands never run in a batch export';
 
 /**
  * Write step — serializes `snapshot` and writes it to disk. Reads nothing
@@ -3246,7 +3339,22 @@ function withShader(
   };
 }
 
-export const useAppStore = create<AppState>((set, get) => {
+export const useAppStore = create<AppState>((rawSet, get) => {
+  // Batch export freeze (A11): while a batch runs, an update that edits the
+  // document (see isBlockedBatchUpdate) is dropped here — one choke point
+  // for every graph/param/rating action instead of a guard in each.
+  // Function updates are resolved against the current state first, exactly
+  // as zustand itself would, so the check sees what the update would write.
+  const set = ((partial: AppState | Partial<AppState> | ((state: AppState) => AppState | Partial<AppState>)) => {
+    if (batchExportToken === null || batchSetBypass) {
+      rawSet(partial);
+      return;
+    }
+    const prev = get();
+    const next = typeof partial === 'function' ? partial(prev) : partial;
+    if (isBlockedBatchUpdate(prev, next)) return;
+    rawSet(next);
+  }) as typeof rawSet;
   /** Supersede stale validations: per-node sequence + a global epoch bumped on open/undo/redo. */
   const validationSeq = new Map<string, number>();
   let shaderEpoch = 0;
@@ -3542,12 +3650,24 @@ export const useAppStore = create<AppState>((set, get) => {
     return { graph: working, warnings };
   };
 
+  /**
+   * `batch` (batch export only, docs/spec/features-next.md A5/A9/A12):
+   * `assertCurrent` throws unless the store still holds the photo this
+   * export is for — called before anything is read, again before the render
+   * and once more right before the encode/write, so an open that slipped in
+   * between can never put one photo's pixels under another photo's name.
+   * The write is `noOverwrite` (main numbers the name instead of replacing a
+   * file; the returned `path` is the name it got), and a bypassed external
+   * node reports `externalWarning` instead of the CLI's flag hint.
+   */
   const exportOnePath = async (
     targetPath: string,
     outputId: string | undefined,
     opts?: ExportOverrides,
-    allowExternal = true
-  ): Promise<{ width: number; height: number; bytes: number; warnings?: string[] }> => {
+    allowExternal = true,
+    batch?: { assertCurrent: () => void; externalWarning: string }
+  ): Promise<{ path: string; width: number; height: number; bytes: number; warnings?: string[] }> => {
+    batch?.assertCurrent();
     const { imagePath, fileName, graph, renderer } = get();
     if (!imagePath || !fileName || !renderer) throw new Error('no image open');
     // Resolve which output node this export actually targets — same
@@ -3575,7 +3695,7 @@ export const useAppStore = create<AppState>((set, get) => {
       try {
         const probe = buildPlan(graph, { outputId, srcWidth: full.width, srcHeight: full.height });
         if (probe.steps.some((s) => s.type === 'external')) {
-          warnings = ['external node(s) bypassed — pass --allow-external to run them'];
+          warnings = [batch?.externalWarning ?? 'external node(s) bypassed — pass --allow-external to run them'];
         }
       } catch {
         // a broken graph surfaces via the render call below; nothing to warn about here
@@ -3594,9 +3714,12 @@ export const useAppStore = create<AppState>((set, get) => {
     if (denoiseResolved.warnings.length > 0) {
       warnings = [...(warnings ?? []), ...denoiseResolved.warnings];
     }
+    batch?.assertCurrent();
     const { data, width, height } = await renderer.renderToPixels(full, exportGraph, 1, colorSpace, outputId, allowExternal);
+    batch?.assertCurrent();
     const cap = full.capture;
     const encodeResult = await window.silverbox.exportEncode({
+      ...(batch ? { noOverwrite: true } : {}),
       data: data.buffer,
       width,
       height,
@@ -3616,6 +3739,65 @@ export const useAppStore = create<AppState>((set, get) => {
       },
     });
     return { ...encodeResult, ...(warnings ? { warnings } : {}) };
+  };
+
+  /**
+   * One photo of a batch export (docs/spec/features-next.md A2/A4/A6/A9/A12):
+   * open it through the ordinary interactive path (its own look, or the
+   * default look a fresh open gets — preset-on-open included), let the DCP/
+   * acrlook profile bake finish (the CLI's order), resolve the output choice
+   * against THIS photo's outputs, and write each target with no overwrite
+   * and no external commands. Never throws: any failure becomes this
+   * photo's `failed` result. The photo's in-memory doc is left clean
+   * afterwards, so the next open's autosave flush never writes the batch's
+   * own profile-curve swap into its look file.
+   */
+  const exportBatchPhoto = async (path: string, opts: BatchExportOptions, token: symbol): Promise<BatchExportPhotoResult> => {
+    const result: BatchExportPhotoResult = { input: path, status: 'ok', outputs: [], warnings: [], error: null };
+    try {
+      await get().openImageByPath(path, { keepFolderContext: true, batchToken: token });
+      const opened = get();
+      if (opened.imagePath !== path) throw new Error('a different photo was opened');
+      if (opened.imageStatus !== 'ready') throw new Error(opened.imageError ?? `failed to open ${path}`);
+      // A12: the photo this result is for must still be the open one — same
+      // OpenSession epoch, same path, ready — before the render and right
+      // before the write (exportOnePath calls this at both points).
+      const epoch = OpenSession.currentEpoch();
+      const assertCurrent = (): void => {
+        const s = get();
+        if (OpenSession.currentEpoch() !== epoch || s.imagePath !== path || s.imageStatus !== 'ready') {
+          throw new Error('the open photo changed during its export — nothing was written for it');
+        }
+      };
+      await get().refreshDcpProfile();
+      await get().refreshAcrLook();
+      assertCurrent();
+      const outputs = get()
+        .graph.nodes.filter((n) => n.kind === 'output')
+        .map((n) => ({ id: n.id, name: outputName(n) }));
+      const resolved = resolveBatchTargets(outputs, opts.output);
+      if ('error' in resolved) throw new Error(resolved.error);
+      const basePath = cliOutputPath(path, opts.outDir);
+      for (const target of resolved.targets) {
+        const written = await exportOnePath(
+          target.suffix !== null ? suffixExportPath(basePath, target.suffix) : basePath,
+          target.id,
+          opts.overrides,
+          false,
+          { assertCurrent, externalWarning: BATCH_EXTERNAL_WARNING }
+        );
+        result.outputs.push(written.path);
+        for (const w of written.warnings ?? []) if (!result.warnings.includes(w)) result.warnings.push(w);
+      }
+      if (result.warnings.length > 0) result.status = 'warning';
+    } catch (err) {
+      result.status = 'failed';
+      result.error = err instanceof Error ? err.message : String(err);
+    } finally {
+      cancelAutosaveTimer();
+      if (get().imagePath === path && get().graphDirty) set({ graphDirty: false });
+    }
+    return result;
   };
 
   /**
@@ -4359,6 +4541,7 @@ export const useAppStore = create<AppState>((set, get) => {
   exportDialogOpen: false,
   settingsDialogOpen: false,
   exportBatchInfo: null,
+  batchExport: null,
   exportLutInfo: null,
   histogram: null,
   scopeMode: 'histogram',
@@ -4398,8 +4581,10 @@ export const useAppStore = create<AppState>((set, get) => {
 
   async openImageByPath(
     path: string,
-    opts?: { skipSidecar?: boolean; keepFolderContext?: boolean; legacySidecarOnly?: boolean; cliProjectDir?: string }
+    opts?: { skipSidecar?: boolean; keepFolderContext?: boolean; legacySidecarOnly?: boolean; cliProjectDir?: string; batchToken?: symbol }
   ) {
+    // Batch export freeze (A11): only the running batch's own opens.
+    if (batchExportToken !== null && opts?.batchToken !== batchExportToken) return;
     // Newest-open-wins epoch guard + cleanup ledger (OpenSession extraction —
     // architecture-audit risk #1) — see openSession.ts's doc comment for the
     // race this guards (the filmstrip's arrow-key switching resolving
@@ -4797,6 +4982,7 @@ export const useAppStore = create<AppState>((set, get) => {
   },
 
   async openImageViaDialog() {
+    if (batchExportBlocks()) return;
     if (get().imageStatus === 'loading') return;
     const result = await window.silverbox.openImageDialog();
     if (result.canceled) return;
@@ -4833,6 +5019,7 @@ export const useAppStore = create<AppState>((set, get) => {
   },
 
   async openFolder(dir: string) {
+    if (batchExportBlocks()) return true; // handled (ignored) — the drop handler must not fall back to another open
     // Project-storage migration (stage 1): "open a folder" now means EXTEND
     // the active project's playlist with this folder's images (create/
     // activate the quick project first if none) — listImages stays pure
@@ -4875,6 +5062,7 @@ export const useAppStore = create<AppState>((set, get) => {
   },
 
   async openMultiDrop(paths: string[]) {
+    if (batchExportBlocks()) return;
     if (paths.length === 0) return;
     // Project-wins detection (see this action's own interface doc comment
     // above): tried against EVERY dropped path, same basename-strip
@@ -4931,6 +5119,7 @@ export const useAppStore = create<AppState>((set, get) => {
   },
 
   async openProjectByPath(dir: string) {
+    if (batchExportBlocks()) return false;
     set({ projectNotice: null }); // a fresh attempt (including a retry) starts clean
     let text: string | null;
     try {
@@ -5017,6 +5206,7 @@ export const useAppStore = create<AppState>((set, get) => {
   },
 
   async newProject() {
+    if (batchExportBlocks()) return;
     // Same flush-before-close as openProjectByPath's own AWAITED flush
     // (data-loss precedent) — closing the current project is itself a photo
     // switch a moment later (down to the empty state), so whatever's
@@ -5047,6 +5237,7 @@ export const useAppStore = create<AppState>((set, get) => {
   },
 
   stepFilmstrip(delta) {
+    if (batchExportBlocks()) return;
     const { folderDir, folderEntries, imagePath, imageStatus } = get();
     if (!folderDir || folderEntries.length === 0 || imageStatus === 'loading') return;
     const idx = folderEntries.findIndex((e) => e.path === imagePath);
@@ -5963,22 +6154,30 @@ export const useAppStore = create<AppState>((set, get) => {
         const isUntouchedSeed =
           node?.kind === DEVELOP_KIND && node.develop != null && curvePointsEqual(node.develop.toneCurve.rgb, seed);
         if (isUntouchedSeed) {
-          set((s) => ({
-            ...pushHistory(s, null, { label: 'Flatten tone curve for DCP profile' }),
-            graph: {
-              ...s.graph,
-              nodes: s.graph.nodes.map((n) => {
-                if (n.id !== nodeId || n.kind !== DEVELOP_KIND || !n.develop) return n;
-                const develop = { ...n.develop, toneCurve: { ...n.develop.toneCurve, rgb: identityCurvePoints() } };
-                return forkLinkedFamilies({ ...n, develop }, ['toneCurve.rgb']);
-              }),
-            },
-            graphDirty: true,
-          }));
-          raiseNotice('projectNotice', {
-            kind: 'success',
-            message: 'DCPプロファイルのトーンカーブを使用中 — 写真側のトーンカーブはフラットにしました（元に戻すには ⌘Z）',
-          });
+          // Bypasses the batch-export edit freeze: a batch photo must get the
+          // same swap an interactive open gets (A2); the batch drops the undo
+          // entry again when it restores the stack. No notice for a photo
+          // that is only open inside a batch.
+          withBatchSetBypass(() =>
+            set((s) => ({
+              ...pushHistory(s, null, { label: 'Flatten tone curve for DCP profile' }),
+              graph: {
+                ...s.graph,
+                nodes: s.graph.nodes.map((n) => {
+                  if (n.id !== nodeId || n.kind !== DEVELOP_KIND || !n.develop) return n;
+                  const develop = { ...n.develop, toneCurve: { ...n.develop.toneCurve, rgb: identityCurvePoints() } };
+                  return forkLinkedFamilies({ ...n, develop }, ['toneCurve.rgb']);
+                }),
+              },
+              graphDirty: true,
+            }))
+          );
+          if (!batchExportBlocks()) {
+            raiseNotice('projectNotice', {
+              kind: 'success',
+              message: 'DCPプロファイルのトーンカーブを使用中 — 写真側のトーンカーブはフラットにしました（元に戻すには ⌘Z）',
+            });
+          }
         }
       }
     } catch (err) {
@@ -6141,22 +6340,28 @@ export const useAppStore = create<AppState>((set, get) => {
       const isUntouchedBuiltinSeed = currentCurve != null && curvePointsEqual(currentCurve, builtinSeed);
       const alreadyAcrlookCurve = currentCurve != null && curvePointsEqual(currentCurve, ACRLOOK_BASE_CURVE);
       if (isUntouchedBuiltinSeed && !alreadyAcrlookCurve) {
-        set((s) => ({
-          ...pushHistory(s, null, { label: 'Switch tone curve for Adobe Color (local)' }),
-          graph: {
-            ...s.graph,
-            nodes: s.graph.nodes.map((n) => {
-              if (n.id !== nodeId || n.kind !== DEVELOP_KIND || !n.develop) return n;
-              const develop = { ...n.develop, toneCurve: { ...n.develop.toneCurve, rgb: ACRLOOK_BASE_CURVE.map((p) => [p[0], p[1]] as [number, number]) } };
-              return forkLinkedFamilies({ ...n, develop }, ['toneCurve.rgb']);
-            }),
-          },
-          graphDirty: true,
-        }));
-        raiseNotice('projectNotice', {
-          kind: 'success',
-          message: 'Adobe Color (local) 用のトーンカーブに切り替えました（元に戻すには ⌘Z）',
-        });
+        // Past the batch-export edit freeze, no notice inside a batch — same
+        // reasoning as refreshDcpProfile's flatten.
+        withBatchSetBypass(() =>
+          set((s) => ({
+            ...pushHistory(s, null, { label: 'Switch tone curve for Adobe Color (local)' }),
+            graph: {
+              ...s.graph,
+              nodes: s.graph.nodes.map((n) => {
+                if (n.id !== nodeId || n.kind !== DEVELOP_KIND || !n.develop) return n;
+                const develop = { ...n.develop, toneCurve: { ...n.develop.toneCurve, rgb: ACRLOOK_BASE_CURVE.map((p) => [p[0], p[1]] as [number, number]) } };
+                return forkLinkedFamilies({ ...n, develop }, ['toneCurve.rgb']);
+              }),
+            },
+            graphDirty: true,
+          }))
+        );
+        if (!batchExportBlocks()) {
+          raiseNotice('projectNotice', {
+            kind: 'success',
+            message: 'Adobe Color (local) 用のトーンカーブに切り替えました（元に戻すには ⌘Z）',
+          });
+        }
       }
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
@@ -6382,6 +6587,7 @@ export const useAppStore = create<AppState>((set, get) => {
   },
 
   async undo() {
+    if (batchExportBlocks()) return;
     const entry = peekUndo(get().undoStack);
     if (!entry) return;
     switch (entry.kind) {
@@ -6569,6 +6775,7 @@ export const useAppStore = create<AppState>((set, get) => {
   },
 
   async redo() {
+    if (batchExportBlocks()) return;
     const entry = peekRedo(get().undoStack);
     if (!entry) return;
     switch (entry.kind) {
@@ -6821,6 +7028,7 @@ export const useAppStore = create<AppState>((set, get) => {
   },
 
   pasteDevelopSettings() {
+    if (batchExportBlocks()) return;
     let nextGraph: GraphDoc | null = null;
     set((s) => {
       const clip = s.developClipboard;
@@ -6835,6 +7043,7 @@ export const useAppStore = create<AppState>((set, get) => {
   },
 
   async resetAllEdits() {
+    if (batchExportBlocks()) return;
     const s = get();
     if (s.imageStatus !== 'ready' || !s.image) return;
     const kind = isRawFileName(s.fileName ?? '') ? 'raw' : 'jpg';
@@ -7094,6 +7303,7 @@ export const useAppStore = create<AppState>((set, get) => {
   },
 
   async applyRepairSheet(slug) {
+    if (batchExportBlocks()) return;
     const s = get();
     const primaryPath = s.imagePath;
     if (!primaryPath || s.imageStatus !== 'ready') return;
@@ -7430,6 +7640,7 @@ export const useAppStore = create<AppState>((set, get) => {
   },
 
   async applyPreset(slug) {
+    if (batchExportBlocks()) return;
     if (get().imageStatus !== 'ready') return;
     const text = await window.silverbox.presetRead(slug);
     if (!text) return;
@@ -7455,6 +7666,7 @@ export const useAppStore = create<AppState>((set, get) => {
   },
 
   async createSharedLook(name, families) {
+    if (batchExportBlocks()) return;
     const trimmed = name.trim();
     if (!trimmed) return;
     const s = get();
@@ -7542,6 +7754,7 @@ export const useAppStore = create<AppState>((set, get) => {
   },
 
   async linkPhotosToLook(targets, slug) {
+    if (batchExportBlocks()) return;
     const s = get();
     const project = s.project;
     if (!project || targets.length === 0) return;
@@ -7759,6 +7972,7 @@ export const useAppStore = create<AppState>((set, get) => {
   },
 
   async revertFamilyToLook(nodeId, family) {
+    if (batchExportBlocks()) return;
     const s = get();
     const primaryPath = s.imagePath;
     if (!primaryPath || s.imageStatus !== 'ready') return;
@@ -7815,6 +8029,7 @@ export const useAppStore = create<AppState>((set, get) => {
   },
 
   async resetAllFamiliesToLook(nodeId) {
+    if (batchExportBlocks()) return;
     const s = get();
     const primaryPath = s.imagePath;
     if (!primaryPath || s.imageStatus !== 'ready') return;
@@ -7868,6 +8083,7 @@ export const useAppStore = create<AppState>((set, get) => {
   },
 
   async unlinkLook(nodeId) {
+    if (batchExportBlocks()) return;
     const s = get();
     const primaryPath = s.imagePath;
     if (!primaryPath || s.imageStatus !== 'ready') return;
@@ -7892,6 +8108,7 @@ export const useAppStore = create<AppState>((set, get) => {
   },
 
   async deleteSharedLook(slug) {
+    if (batchExportBlocks()) return;
     const s = get();
     const project = s.project;
     if (!project) return;
@@ -8021,6 +8238,7 @@ export const useAppStore = create<AppState>((set, get) => {
   },
 
   async publishToSharedLook(families) {
+    if (batchExportBlocks()) return;
     const s = get();
     const primaryPath = s.imagePath;
     if (!primaryPath || s.imageStatus !== 'ready') return; // UI gates the button on this — silent, same posture as every sibling shared-look action
@@ -8334,6 +8552,7 @@ export const useAppStore = create<AppState>((set, get) => {
   },
 
   async exportImage(path, opts) {
+    if (batchExportBlocks()) return;
     const { imagePath, fileName, renderer, imageStatus, exportStatus, activeOutputId } = get();
     if (!imagePath || !fileName || !renderer || imageStatus !== 'ready' || exportStatus === 'working') return;
     let target = path ?? null;
@@ -8365,6 +8584,7 @@ export const useAppStore = create<AppState>((set, get) => {
   },
 
   async exportSelectedOutputs(target, path, opts) {
+    if (batchExportBlocks()) return;
     const { imagePath, fileName, graph, renderer, imageStatus, exportStatus, activeOutputId } = get();
     if (!imagePath || !fileName || !renderer || imageStatus !== 'ready' || exportStatus === 'working') return;
     const outputs = graph.nodes.filter((n) => n.kind === 'output');
@@ -8413,6 +8633,129 @@ export const useAppStore = create<AppState>((set, get) => {
     } catch (err) {
       set({ exportStatus: 'error', exportError: err instanceof Error ? err.message : String(err) });
     }
+  },
+
+  batchExportPrecondition() {
+    const s = get();
+    return resolveBatchPrecondition({
+      photoCount: batchExportPhotoPaths(s.imagePath, s.filmstripSelection).length,
+      running: batchExportToken !== null,
+      imageLoading: s.imageStatus === 'loading',
+      exportBusy: s.exportStatus === 'working',
+      hasRenderer: s.renderer !== null,
+      graphDirty: s.graphDirty,
+      autosave: s.settings.autosaveSidecar,
+      saveBlockedReason: batchSaveBlockedReason(s),
+    });
+  },
+
+  async startBatchExport(opts) {
+    const pre = get().batchExportPrecondition();
+    if (pre.kind === 'blocked' || pre.kind === 'cannot-save') return { started: false, precondition: pre };
+    if (pre.kind === 'needs-save-confirmation' && !opts.saveFirst) return { started: false, precondition: pre };
+    if (pre.kind !== 'ready') {
+      // A3: autosave ON waits for the save, autosave OFF saves on the
+      // user's "保存して書き出す" — the same awaited saveGraph either way,
+      // then the doc must actually be clean before anything starts.
+      try {
+        await get().saveGraph();
+      } catch (err) {
+        const reason = `saving the open photo failed: ${err instanceof Error ? err.message : String(err)}`;
+        return { started: false, precondition: { kind: 'cannot-save', reason } };
+      }
+      const after = get().batchExportPrecondition();
+      if (after.kind !== 'ready') {
+        const precondition: BatchExportPrecondition =
+          after.kind === 'blocked' || after.kind === 'cannot-save'
+            ? after
+            : { kind: 'cannot-save', reason: 'the open photo still has unsaved edits after saving' };
+        return { started: false, precondition };
+      }
+    }
+
+    // Take the lock synchronously, right after the last check (A11).
+    const token = Symbol('batch-export');
+    batchExportToken = token;
+    setExternalRunsSuspended(true);
+    const start = get();
+    const photos = batchExportPhotoPaths(start.imagePath, start.filmstripSelection);
+    // A10: what comes back afterwards. Modes (crop, compare, …) do not.
+    const restore = {
+      imagePath: start.imagePath,
+      folderDir: start.folderDir,
+      folderEntries: start.folderEntries,
+      filmstripSelection: start.filmstripSelection,
+      filmstripSelectionAnchor: start.filmstripSelectionAnchor,
+      selectedNodeId: start.selectedNodeId,
+      activeOutputId: start.activeOutputId,
+      undoStack: start.undoStack,
+    };
+    const results: BatchExportPhotoResult[] = [];
+    let restoreError: string | null = null;
+    set({ batchExport: { running: true, total: photos.length, completed: 0, currentPath: null, cancelRequested: false, summary: null } });
+    try {
+      for (const path of photos) {
+        // A7: cancel takes effect between photos only.
+        if (get().batchExport?.cancelRequested) {
+          results.push({ input: path, status: 'skipped', outputs: [], warnings: [], error: null });
+          continue;
+        }
+        set((s) => ({ batchExport: { ...s.batchExport!, currentPath: path } }));
+        results.push(await exportBatchPhoto(path, opts, token));
+        set((s) => ({ batchExport: { ...s.batchExport!, completed: s.batchExport!.completed + 1, currentPath: null } }));
+      }
+    } finally {
+      try {
+        if (restore.imagePath) {
+          await get().openImageByPath(restore.imagePath, { keepFolderContext: true, batchToken: token });
+          const s = get();
+          if (s.imagePath === restore.imagePath && s.imageStatus === 'ready') {
+            const ids = new Set(s.graph.nodes.map((n) => n.id));
+            set({
+              selectedNodeId: restore.selectedNodeId !== null && ids.has(restore.selectedNodeId) ? restore.selectedNodeId : null,
+              activeOutputId: restore.activeOutputId !== null && ids.has(restore.activeOutputId) ? restore.activeOutputId : null,
+            });
+          } else {
+            restoreError = `could not reopen ${restore.imagePath}: ${s.imageError ?? 'unknown error'}`;
+          }
+        } else {
+          cancelAutosaveTimer();
+          set(emptyPhotoFields());
+        }
+      } catch (err) {
+        restoreError = `could not reopen ${restore.imagePath}: ${err instanceof Error ? err.message : String(err)}`;
+      } finally {
+        // Always: the list and selection come back, and the undo stack loses
+        // whatever the batch's profile-curve swaps pushed (A10, "undo は増えない").
+        withBatchSetBypass(() =>
+          set({
+            folderDir: restore.folderDir,
+            folderEntries: restore.folderEntries,
+            filmstripSelection: restore.filmstripSelection,
+            filmstripSelectionAnchor: restore.filmstripSelectionAnchor,
+            undoStack: restore.undoStack,
+          })
+        );
+        batchExportToken = null;
+        setExternalRunsSuspended(false);
+        for (let i = results.length; i < photos.length; i++) {
+          // only reachable if the loop itself threw — report the rest honestly
+          results.push({ input: photos[i]!, status: 'failed', outputs: [], warnings: [], error: 'the batch export stopped unexpectedly' });
+        }
+        const summary = summarizeBatchResults(results, results.some((r) => r.status === 'skipped'), restoreError);
+        set((s) => ({ batchExport: { ...(s.batchExport ?? { total: photos.length, completed: photos.length, cancelRequested: false }), running: false, currentPath: null, summary } }));
+        if (restoreError) raiseNotice('projectNotice', { kind: 'error', message: restoreError });
+      }
+    }
+    return { started: true, summary: get().batchExport!.summary! };
+  },
+
+  cancelBatchExport() {
+    set((s) => (s.batchExport?.running ? { batchExport: { ...s.batchExport, cancelRequested: true } } : {}));
+  },
+
+  clearBatchExport() {
+    set((s) => (s.batchExport && !s.batchExport.running ? { batchExport: null } : {}));
   },
 
   async runCliRender(job, onResult) {
@@ -8832,6 +9175,7 @@ export const useAppStore = create<AppState>((set, get) => {
   },
 
   async exportLut(path) {
+    if (batchExportBlocks()) return;
     const { imagePath, fileName, graph, wbModel, imageStatus, exportStatus, activeOutputId } = get();
     if (!imagePath || !fileName || imageStatus !== 'ready' || exportStatus === 'working') return;
     let basePath = path ?? null;
@@ -8864,6 +9208,7 @@ export const useAppStore = create<AppState>((set, get) => {
   },
 
   async setRating(rating, lookPath) {
+    if (batchExportBlocks()) return;
     const s = get();
     const next = sanitizeRating(rating);
     if (lookPath === undefined || lookPath === s.currentLookPath) {
@@ -8947,6 +9292,7 @@ export const useAppStore = create<AppState>((set, get) => {
   },
 
   async setFlag(lookPath, flag) {
+    if (batchExportBlocks()) return;
     const next = sanitizeFlag(flag ?? undefined) ?? null;
     // The CANVAS photo (today's only caller — App.tsx's p/x/u keys): update
     // the live in-memory state and let the ordinary autosave/⌘S pipeline
@@ -9043,10 +9389,12 @@ export const useAppStore = create<AppState>((set, get) => {
   },
 
   setFilmstripSelection(paths) {
+    if (batchExportBlocks()) return;
     set((s) => ({ filmstripSelection: Array.from(new Set(paths.filter((p) => p !== s.imagePath))) }));
   },
 
   toggleFilmstripSelection(path) {
+    if (batchExportBlocks()) return;
     set((s) => {
       if (path === s.imagePath) return {}; // the primary can't be toggled out — see this field's own doc comment
       const has = s.filmstripSelection.includes(path);
@@ -9055,10 +9403,12 @@ export const useAppStore = create<AppState>((set, get) => {
   },
 
   setFilmstripSelectionAnchor(path) {
+    if (batchExportBlocks()) return;
     set({ filmstripSelectionAnchor: path });
   },
 
   rangeSelectFilmstrip(path, order) {
+    if (batchExportBlocks()) return;
     set((s) => {
       const anchor = s.filmstripSelectionAnchor ?? s.imagePath;
       const anchorIndex = anchor ? order.indexOf(anchor) : -1;
@@ -9079,6 +9429,7 @@ export const useAppStore = create<AppState>((set, get) => {
   },
 
   async applyPresetToSelection(slug) {
+    if (batchExportBlocks()) return;
     const s = get();
     const primaryPath = s.imagePath;
     if (!primaryPath || s.imageStatus !== 'ready') return;
@@ -9284,6 +9635,7 @@ export const useAppStore = create<AppState>((set, get) => {
   },
 
   async removeFromProject(paths) {
+    if (batchExportBlocks()) return;
     const s = get();
     const project = s.project;
     if (!project || paths.length === 0) return;
@@ -9347,6 +9699,7 @@ export const useAppStore = create<AppState>((set, get) => {
   },
 
   async saveGraph() {
+    if (batchExportBlocks()) return; // ⌘S and the autosave timer alike — the batch saves BEFORE it takes the lock
     // an explicit save (⌘S, or autosave's own timer firing) always cancels
     // any still-pending autosave — nothing left to race it afterward
     cancelAutosaveTimer();
@@ -9384,6 +9737,7 @@ export const useAppStore = create<AppState>((set, get) => {
   },
 
   async importLegacySidecar() {
+    if (batchExportBlocks()) return;
     const { legacySidecarImportNotice, imagePath, image, project } = get();
     if (!legacySidecarImportNotice || !imagePath || !image || !project) return;
     if (legacySidecarImportNotice.imagePath !== imagePath) return; // stale offer — a different image is open now
@@ -9413,6 +9767,7 @@ export const useAppStore = create<AppState>((set, get) => {
   },
 
   async importSidecarsFromFolder(dir) {
+    if (batchExportBlocks()) return { imported: 0, skippedExisting: 0, skippedUnreadable: 0 };
     const project = await ensureActiveProject();
     let sidecarPaths: string[];
     try {
@@ -9482,6 +9837,7 @@ export const useAppStore = create<AppState>((set, get) => {
   },
 
   async relinkPhoto(playlistIndex, newPath, force = false) {
+    if (batchExportBlocks()) return 'error';
     const project = get().project;
     const row = project?.photos[playlistIndex];
     if (!project || !row) return 'error';
@@ -9539,6 +9895,7 @@ export const useAppStore = create<AppState>((set, get) => {
   },
 
   async scanFolderForRelink(playlistIndex, dir) {
+    if (batchExportBlocks()) return 'error';
     const project = get().project;
     const row = project?.photos[playlistIndex];
     if (!project || !row) return 'error';
@@ -9566,6 +9923,7 @@ export const useAppStore = create<AppState>((set, get) => {
   },
 
   async saveQuickProjectAs(destDir) {
+    if (batchExportBlocks()) return { ok: false, message: 'a batch export is running' };
     const project = get().project;
     // Per-launch quick project (item A): `settings.quickProjectDir` is now a
     // ROOT, never equal to any real project's own `dir` (including the
@@ -9671,6 +10029,7 @@ export const useAppStore = create<AppState>((set, get) => {
   // applyExternalGraph above.
 
   async handleExternalSidecarChange() {
+    if (batchExportBlocks()) return;
     const { imagePath, image, currentLookPath } = get();
     if (!imagePath || !image || !currentLookPath) return;
     const result = await readAndParseSidecar(currentLookPath, image);
@@ -9708,6 +10067,7 @@ export const useAppStore = create<AppState>((set, get) => {
   },
 
   async reloadSidecarNow() {
+    if (batchExportBlocks()) return;
     const { imagePath, image, currentLookPath } = get();
     if (!imagePath || !image || !currentLookPath) return;
     const result = await readAndParseSidecar(currentLookPath, image);
@@ -9773,6 +10133,7 @@ export const useAppStore = create<AppState>((set, get) => {
   },
 
   async reloadImageForSettings() {
+    if (batchExportBlocks()) return;
     const { imagePath, imageStatus, fileName } = get();
     if (!imagePath || !fileName || imageStatus !== 'ready') return;
     // Same epoch guard openImageByPath uses: a real open (or another reload)
@@ -9985,3 +10346,16 @@ useAppStore.subscribe((state) => {
   }
   if (Object.keys(patch).length > 0) useAppStore.setState(patch);
 });
+
+// Verify-harness hook for the batch export (scripts/verify-batchexport.mjs):
+// the store itself, so the script can drive startBatchExport and probe every
+// entry point A11 freezes without going through the (later) dialog. Test
+// mode only, same gate as the other test-only levers (testFlags.isTest).
+declare global {
+  interface Window {
+    __storeForVerify?: typeof useAppStore;
+  }
+}
+if (typeof window !== 'undefined' && window.silverbox?.testFlags?.isTest) {
+  window.__storeForVerify = useAppStore;
+}
