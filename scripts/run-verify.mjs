@@ -131,6 +131,7 @@ const ALL_SCRIPTS = [
   { name: 'colorkey', file: 'verify-colorkey.mjs' },
   { name: 'spots', file: 'verify-spots.mjs' },
   { name: 'perspective', file: 'verify-perspective.mjs' },
+  { name: 'perspective-ui', file: 'verify-perspective-ui.mjs' },
   { name: 'lut', file: 'verify-lut.mjs' },
   { name: 'presets', file: 'verify-presets.mjs' },
   { name: 'lensprofile', file: 'verify-lensprofile.mjs' },

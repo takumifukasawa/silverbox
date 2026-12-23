@@ -584,6 +584,11 @@
   flex: 0 0 160px;
 }
 
+/* the two fields line up when a narrow canvas stacks them */
+.crop-perspective-row .param-label {
+  min-width: 56px;
+}
+
 /* ---- mask editing overlay ---- */
 
 .mask-overlay {

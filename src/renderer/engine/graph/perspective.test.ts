@@ -16,6 +16,7 @@ import {
   clipSegmentToHorizon,
   constrainPerspectiveRectAlongPath,
   fitPerspectiveCrop,
+  fitPerspectiveRatio,
   flipPerspective,
   forwardMapSegment,
   mat3RowMajorToWgslColumns,
@@ -446,6 +447,37 @@ describe('perspective crop fit (slider / angle)', () => {
     const r = refitPerspectiveCrop(g, bad);
     expect(refValid(g, r.crop, 1e-3)).toBe(true);
     expect(r.crop.w).toBeLessThan(1);
+  });
+});
+
+describe('perspective ratio pick', () => {
+  const g: PerspectiveGeometry = { W: 6000, H: 4000, angle: 3, horizontal: -20, vertical: 40 };
+
+  it('inside a roomy crop it is the plain shrink about the centre', () => {
+    const { crop, mode } = fitPerspectiveRatio(g, { x: 0.3, y: 0.35, w: 0.3, h: 0.3 }, 1);
+    expect(mode).toBe('unchanged');
+    expect(crop.w).toBeCloseTo(0.2, 12);
+    expect(crop.h).toBeCloseTo(0.3, 12);
+    expect(crop.x + crop.w / 2).toBeCloseTo(0.45, 12);
+    expect(crop.y + crop.h / 2).toBeCloseTo(0.5, 12);
+  });
+
+  it('seeded sweep from valid crops: ratio exact, void-free, minimum side kept', () => {
+    const rnd = mulberry32(61);
+    let raised = 0;
+    for (let i = 0; i < 20000; i++) {
+      const [W, H] = DIMS[i % 2]!;
+      const gi = randomGeometry(rnd, W, H);
+      const start = refitPerspectiveCrop(gi, randomCrop(rnd)).crop;
+      const ar = [1, 3 / 2, 2 / 3, 4 / 3, 16 / 9, W / H][Math.floor(rnd() * 6)]!;
+      const { crop } = fitPerspectiveRatio(gi, start, ar);
+      if (crop.w > start.w + 1e-9 || crop.h > start.h + 1e-9) raised++;
+      const got = (crop.w * W) / (crop.h * H);
+      if (Math.abs(got / ar - 1) > 1e-6 || !refValid(gi, crop) || Math.min(crop.w, crop.h) < PERSPECTIVE_MIN_CROP_SIZE - 1e-12) {
+        throw new Error(JSON.stringify({ gi, start, ar, crop, got }));
+      }
+    }
+    expect(raised).toBeGreaterThan(100);
   });
 });
 

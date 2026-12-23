@@ -530,6 +530,17 @@ function usePlanDoc(doc: GraphDoc): GraphDoc {
  */
 const COMPARE_PANE_SCALE = 1;
 
+/** Height (px) of the two-row crop bar, until CropOverlay reports the measured one. */
+const CROP_BAR_HEIGHT = 57;
+
+/**
+ * What crop mode keeps free besides that height: the bar's 10px bottom offset
+ * plus 56px for the corner rotate zones. A zone reaches 62px below the rect
+ * (canvas.css: centre 41px out + half of 42px) but is drawn at the view's
+ * scale, so 56px covers it up to a fit scale of 0.9.
+ */
+const CROP_BAR_CLEARANCE = 66;
+
 /** Long-edge target (px) for every node-graph thumbnail (per-node-preview pack, tier 1) — a UE-material-editor-style ~64px preview, cheap at this size (see graphRenderer.ts's THUMBNAIL_SHADER). */
 const NODE_THUMBNAIL_LONG_EDGE = 64;
 /** Debounce (ms) after the LAST render before thumbnails refresh — never per-slider-tick (see this file's thumbnail-timer effect below). */
@@ -820,19 +831,20 @@ export function CanvasView() {
   // see NodeEditorPanel.tsx). planDoc keeps the SAME reference across such
   // edits; it — not graphForBuild directly — drives the render effect below.
   const planDoc = usePlanDoc(graphForBuild);
+  const [cropBarHeight, setCropBarHeight] = useState(CROP_BAR_HEIGHT);
   const { view, fit, fitAnimated, oneToOne, setViewFree } = useCanvasViewport(
     containerRef,
     outputDims,
     wbPicking || colorKeyPicking || maskDrawMode !== null || spotMode,
     spotMode, // spot mode repurposes the wheel to adjust brush radius (see the dedicated wheel listener below)
     // Crop mode reserves the floating .crop-controls bar's footprint PLUS
-    // the rotate-zone overhang: the bar band is ~40px (bottom 10 + a 30 px one-row bar),
-    // and the corner rotate zones hang ~40px OUTSIDE the crop rect — a
-    // bottom-edge crop's S handles AND its SE/SW rotate zones must both
-    // clear the bar's higher-z hit area (verify-crop caught each in turn:
-    // first the SE ratio-lock handle at 56px of inset, then the SE rotate
-    // zone once the smaller image put it inside the bar's horizontal span).
-    cropMode ? 96 : 0
+    // the rotate-zone overhang — a bottom-edge crop's S handles AND its
+    // SE/SW rotate zones must both clear the bar's higher-z hit area
+    // (verify-crop caught each in turn: first the SE ratio-lock handle at
+    // 56px of inset, then the SE rotate zone once the smaller image put it
+    // inside the bar's horizontal span). The bar's height is measured, since
+    // its rows wrap on a narrow canvas.
+    cropMode ? cropBarHeight + CROP_BAR_CLEARANCE : 0
   );
   const viewRef = useRef(view);
   viewRef.current = view;
@@ -2863,6 +2875,7 @@ export function CanvasView() {
           canvasWidth={outputDims.width}
           canvasHeight={outputDims.height}
           setViewFree={setViewFree}
+          onBarHeight={setCropBarHeight}
         />
       )}
       {/* Spot-mode brush-radius transient readout (round-10 fix pack item 7):
