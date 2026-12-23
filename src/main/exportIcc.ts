@@ -27,15 +27,16 @@ import sharp, { type Sharp } from 'sharp';
 import type { ExportColorSpace } from '../../shared/ipc';
 
 /**
- * RGBA8 (tightly packed) → RGB16 with every byte widened exactly
- * (v * 257 maps 0..255 onto 0..65535, so v16 >> 8 === v). Alpha is dropped.
+ * RGBA8 or RGB8 (tightly packed, `channels` bytes per pixel) → RGB16 with
+ * every byte widened exactly (v * 257 maps 0..255 onto 0..65535, so
+ * v16 >> 8 === v). Alpha is dropped.
  */
-export function rgba8ToRgb16(rgba: Uint8Array, pixelCount: number): Uint16Array {
+export function rgba8ToRgb16(src: Uint8Array, pixelCount: number, channels: 3 | 4 = 4): Uint16Array {
   const out = new Uint16Array(pixelCount * 3);
-  for (let i = 0, o = 0, s = 0; i < pixelCount; i++, o += 3, s += 4) {
-    out[o] = rgba[s]! * 257;
-    out[o + 1] = rgba[s + 1]! * 257;
-    out[o + 2] = rgba[s + 2]! * 257;
+  for (let i = 0, o = 0, s = 0; i < pixelCount; i++, o += 3, s += channels) {
+    out[o] = src[s]! * 257;
+    out[o + 1] = src[s + 1]! * 257;
+    out[o + 2] = src[s + 2]! * 257;
   }
   return out;
 }
@@ -56,6 +57,23 @@ export function exportSourceImage(
     return sharp(rgb16, { raw: { width, height, channels: 3 }, limitInputPixels: false });
   }
   return sharp(Buffer.from(data), { raw: { width, height, channels: 4 }, limitInputPixels: false }).removeAlpha();
+}
+
+/**
+ * Same as exportSourceImage, over tightly packed RGB8 that is already in its
+ * final size — the second stage of a sharpened Display P3 export
+ * (imageExport.ts sharpens in 8-bit first, see exportSharpen.ts).
+ */
+export function exportSourceImageRgb8(
+  rgb: Uint8Array,
+  width: number,
+  height: number,
+  colorSpace: ExportColorSpace
+): Sharp {
+  if (colorSpace === 'p3') {
+    return sharp(rgba8ToRgb16(rgb, width * height, 3), { raw: { width, height, channels: 3 }, limitInputPixels: false });
+  }
+  return sharp(rgb, { raw: { width, height, channels: 3 }, limitInputPixels: false });
 }
 
 /** sharp's built-in ICC profile name for a given export color space. */

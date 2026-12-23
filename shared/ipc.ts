@@ -222,6 +222,7 @@ export interface FolderImageOutputMeta {
   maxDim?: number | null;
   metadata?: ExportMetadataPolicy;
   colorSpace?: ExportColorSpace;
+  sharpen?: ExportSharpen;
 }
 
 /**
@@ -706,6 +707,8 @@ export interface CliRenderJob {
   maxDim: number | null;
   metadata: ExportMetadataPolicy;
   colorSpace: ExportColorSpace;
+  /** `--sharpen` (docs/spec/features-next-2.md F); 'none' unless given. */
+  sharpen: ExportSharpen;
   /**
    * `--min-rating n` (ratings pack): skip any input whose sidecar rating is
    * absent or < n, reported via cliProgress as `{input,status:"skipped-
@@ -1057,11 +1060,32 @@ export type ExportMetadataPolicy = 'all' | 'minimal' | 'none';
 /** Export color space (Toolbar's "export-colorspace" select); both use the sRGB transfer curve. */
 export type ExportColorSpace = 'srgb' | 'p3';
 
+/**
+ * Output sharpening strength (docs/spec/features-next-2.md F), applied by
+ * main after the resize and before the encode. 'none' (and an absent value,
+ * everywhere it is stored) never calls sharp's `sharpen`, so such files are
+ * byte-identical to a build without this feature. The per-strength sharp
+ * parameters live in src/main/exportSharpen.ts.
+ */
+export type ExportSharpen = 'none' | 'low' | 'standard' | 'high';
+
+export const EXPORT_SHARPEN_VALUES: readonly ExportSharpen[] = ['none', 'low', 'standard', 'high'];
+
+export function isExportSharpen(v: unknown): v is ExportSharpen {
+  return typeof v === 'string' && (EXPORT_SHARPEN_VALUES as readonly string[]).includes(v);
+}
+
 export interface ExportSettingsShape {
   quality: number;
   maxDim: number | null;
   metadata: ExportMetadataPolicy;
   colorSpace: ExportColorSpace;
+  /**
+   * Optional in the type so older literals still compile; settings.ts's
+   * sanitizer always fills it ('none' when absent or invalid), so a value
+   * read back from settings.json is always present.
+   */
+  sharpen?: ExportSharpen;
 }
 
 /** A named, saved snapshot of the export controls (Toolbar's "export-preset" select). */
@@ -1226,7 +1250,7 @@ export const DEFAULT_SETTINGS: Settings = {
   autosaveSidecar: true,
   previewLongEdge: 2560,
   baselineExposureEV: 0.5,
-  export: { quality: 90, maxDim: null, metadata: 'all', colorSpace: 'srgb' },
+  export: { quality: 90, maxDim: null, metadata: 'all', colorSpace: 'srgb', sharpen: 'none' },
   exportPresets: [],
   quickProjectDir: '',
   libraryDir: '',
@@ -1276,6 +1300,8 @@ export interface ExportEncodeRequest {
   metadata?: ExportMetadataPolicy;
   /** ICC profile attached to the output; defaults to 'srgb' when omitted. */
   colorSpace?: ExportColorSpace;
+  /** Output sharpening after the resize; defaults to 'none' (no sharpen call at all) when omitted. */
+  sharpen?: ExportSharpen;
   meta?: ExportExifMeta;
   /**
    * Batch export only (docs/spec/features-next.md A5): never replace an

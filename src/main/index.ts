@@ -22,6 +22,7 @@ import {
   type DenoiseRunRequest,
   type DenoiseRunResult,
   type ExportColorSpace,
+  type ExportSharpen,
   type ExportMetadataPolicy,
   type FolderImageEntry,
   type FolderImageOutputMeta,
@@ -116,6 +117,7 @@ function extractWrapperMeta(raw: string): {
               ...('maxDim' in exp ? { maxDim: exp.maxDim as number | null } : {}),
               ...(typeof exp.metadata === 'string' ? { metadata: exp.metadata as ExportMetadataPolicy } : {}),
               ...(typeof exp.colorSpace === 'string' ? { colorSpace: exp.colorSpace as ExportColorSpace } : {}),
+              ...(typeof exp.sharpen === 'string' ? { sharpen: exp.sharpen as ExportSharpen } : {}),
             };
           })
         : undefined;

@@ -23,6 +23,8 @@ import {
   type CliRenderPresetRef,
   type ExportColorSpace,
   type ExportMetadataPolicy,
+  type ExportSharpen,
+  isExportSharpen,
 } from '../../shared/ipc';
 
 export const CLI_USAGE = `Usage: silverbox-render [options] <image.arw|jpg|look.json> [more…]
@@ -62,6 +64,9 @@ export const CLI_USAGE = `Usage: silverbox-render [options] <image.arw|jpg|look.
   --max-dim <px>        cap the long edge, preserving aspect (default: none)
   --metadata <policy>   all|minimal|none (default all)
   --colorspace <space>  srgb|p3 (default srgb)
+  --sharpen <strength>  none|low|standard|high output sharpening, applied
+                        after --max-dim's resize (default none: the file is
+                        byte-identical to one written without the flag)
   --min-rating <0-5>    skip inputs whose sidecar rating is absent or below
                         n, reported as {input,status:"skipped-rating"} — a
                         skip never counts as a failure (exit code unaffected)
@@ -100,7 +105,7 @@ fix — open the IMAGE instead, unchanged.
 
 Per-output export overrides: an output node's own sidecar 'export' field
 (set via the app's Inspector, "Export overrides") always wins over
---quality/--max-dim/--metadata/--colorspace, field by field — the flags
+--quality/--max-dim/--metadata/--colorspace/--sharpen, field by field — the flags
 above only fill in whatever a given output does NOT override.
 
 Exit codes: 0 every file succeeded, 1 one or more files failed (the rest
@@ -243,6 +248,8 @@ export interface CliParsedArgs {
   maxDim: number | null;
   metadata: ExportMetadataPolicy;
   colorSpace: ExportColorSpace;
+  /** --sharpen: only meaningful with mode 'render'. */
+  sharpen: ExportSharpen;
   /** --min-rating: only meaningful with mode 'render'; null = no filtering. */
   minRating: number | null;
   /** --skip-rejected: meaningful with mode 'render' AND 'check' (unlike --min-rating) — see CliRenderJob.skipRejected's doc comment. */
@@ -301,6 +308,7 @@ export function parseCliArgs(argv: string[]): CliParsedArgs | { error: string } 
     maxDim: null,
     metadata: 'all',
     colorSpace: 'srgb',
+    sharpen: 'none',
     minRating: null,
     skipRejected: false,
     json: false,
@@ -421,6 +429,12 @@ export function parseCliArgs(argv: string[]): CliParsedArgs | { error: string } 
         opts.colorSpace = v as ExportColorSpace;
         break;
       }
+      case '--sharpen': {
+        const v = argv[++i];
+        if (!isExportSharpen(v)) return { error: '--sharpen must be none|low|standard|high' };
+        opts.sharpen = v;
+        break;
+      }
       case '--min-rating': {
         const v = Number(argv[++i]);
         if (!Number.isInteger(v) || v < 0 || v > 5) return { error: '--min-rating expects an integer 0-5' };
@@ -440,6 +454,7 @@ export function parseCliArgs(argv: string[]): CliParsedArgs | { error: string } 
     if (opts.maxDim !== null) return { error: '--max-dim is not valid with --check (goldens are fixed at 512px long edge)' };
     if (opts.metadata !== 'all') return { error: '--metadata is not valid with --check' };
     if (opts.colorSpace !== 'srgb') return { error: '--colorspace is not valid with --check' };
+    if (opts.sharpen !== 'none') return { error: '--sharpen is not valid with --check' };
     if (opts.minRating !== null) return { error: '--min-rating is not valid with --check' };
     // --skip-rejected is deliberately NOT rejected here — unlike --min-rating
     // it's valid with --check too (CliCheckJob.skipRejected's doc comment).
@@ -461,6 +476,7 @@ export function parseCliArgs(argv: string[]): CliParsedArgs | { error: string } 
     if (opts.maxDim !== null) return { error: '--max-dim is not valid with --diff' };
     if (opts.metadata !== 'all') return { error: '--metadata is not valid with --diff' };
     if (opts.colorSpace !== 'srgb') return { error: '--colorspace is not valid with --diff' };
+    if (opts.sharpen !== 'none') return { error: '--sharpen is not valid with --diff' };
     if (opts.minRating !== null) return { error: '--min-rating is not valid with --diff' };
     if (opts.skipRejected) return { error: '--skip-rejected is not valid with --diff' };
     if (opts.allowExternal) return { error: '--allow-external is not valid with --diff' };
@@ -480,6 +496,7 @@ export function parseCliArgs(argv: string[]): CliParsedArgs | { error: string } 
     if (opts.maxDim !== null) return { error: '--max-dim is not valid with --extract-look' };
     if (opts.metadata !== 'all') return { error: '--metadata is not valid with --extract-look' };
     if (opts.colorSpace !== 'srgb') return { error: '--colorspace is not valid with --extract-look' };
+    if (opts.sharpen !== 'none') return { error: '--sharpen is not valid with --extract-look' };
     if (opts.minRating !== null) return { error: '--min-rating is not valid with --extract-look' };
     if (opts.skipRejected) return { error: '--skip-rejected is not valid with --extract-look' };
     if (opts.allowExternal) return { error: '--allow-external is not valid with --extract-look' };
@@ -497,6 +514,7 @@ export function parseCliArgs(argv: string[]): CliParsedArgs | { error: string } 
     if (opts.maxDim !== null) return { error: '--max-dim is not valid with --from-references' };
     if (opts.metadata !== 'all') return { error: '--metadata is not valid with --from-references' };
     if (opts.colorSpace !== 'srgb') return { error: '--colorspace is not valid with --from-references' };
+    if (opts.sharpen !== 'none') return { error: '--sharpen is not valid with --from-references' };
     if (opts.minRating !== null) return { error: '--min-rating is not valid with --from-references' };
     if (opts.skipRejected) return { error: '--skip-rejected is not valid with --from-references' };
     if (opts.allowExternal) return { error: '--allow-external is not valid with --from-references' };
@@ -611,6 +629,7 @@ export function buildCliJob(parsed: CliParsedArgs, cwd: string): CliJob {
     maxDim: parsed.maxDim,
     metadata: parsed.metadata,
     colorSpace: parsed.colorSpace,
+    sharpen: parsed.sharpen,
     minRating: parsed.minRating,
     skipRejected: parsed.skipRejected,
     allowExternal: parsed.allowExternal,
