@@ -51,6 +51,7 @@ export const IPC = {
   moveProjectFiles: 'project:moveFiles',
   exportImageDialog: 'dialog:exportImage',
   exportEncode: 'export:encode',
+  exportCheckWritable: 'export:checkWritable',
   exportLutDialog: 'dialog:exportLut',
   exportLut: 'export:lut',
   settingsGet: 'settings:get',
@@ -461,6 +462,13 @@ export interface SilverboxApi {
   exportImageDialog(defaultPath: string): Promise<OpenImageDialogResult>;
   /** Encode + write the developed pixels via sharp in the main process. */
   exportEncode(req: ExportEncodeRequest): Promise<ExportEncodeResult>;
+  /**
+   * Batch export's check before it renders anything: for each folder,
+   * create and remove a temp file there. `error` is null when the folder
+   * takes a new file, else the reason (ENOENT, EACCES, EROFS, …). One
+   * entry per given folder, in order.
+   */
+  exportCheckWritable(dirs: string[]): Promise<{ dir: string; error: string | null }[]>;
   /** Native save dialog for a LUT export base path (suggests a .cube name; the other 3 files land alongside it). */
   exportLutDialog(defaultPath: string): Promise<OpenImageDialogResult>;
   /** Write the .cube + Unity/UE strip PNGs + WebGL snippet computed in the renderer. */

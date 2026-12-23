@@ -40,6 +40,7 @@ import { externalToolSpawnCount, runExternalTool } from './externalTool';
 import { checkGoldenImage } from './goldenRender';
 import { BatchWriteGate } from './batchWriteGate';
 import { encodeExport, type EncodeHooks } from './imageExport';
+import { checkDirWritable, isExportTempName } from './noOverwrite';
 import { encodeLutExport } from './lutExport';
 import { deletePreset, listPresets, migrateLegacyPresetsIfNeeded, readPreset, writePreset } from './presets';
 import { deleteSharedLook, listSharedLooks, readSharedLook, writeSharedLook } from './sharedLooks';
@@ -524,6 +525,8 @@ function registerIpc(): void {
       if (!dirent.isFile()) continue;
       const ext = extname(dirent.name).slice(1).toLowerCase();
       if (!IMAGE_EXTENSIONS.includes(ext)) continue;
+      // An export's temp file a killed process left behind (noOverwrite.ts) is not a photo.
+      if (isExportTempName(dirent.name)) continue;
       const path = join(dir, dirent.name);
       const st = await stat(path);
       // outputCount: 1 — same "no look yet" implicit-single-output default
@@ -729,6 +732,7 @@ function registerIpc(): void {
         if (!dirent.isFile()) continue;
         const ext = extname(dirent.name).slice(1).toLowerCase();
         if (!IMAGE_EXTENSIONS.includes(ext)) continue;
+        if (isExportTempName(dirent.name)) continue; // same as listImages
         candidates.push(join(dir, dirent.name));
       }
       // Basename-matching candidates first, then the rest in filename order
@@ -896,6 +900,11 @@ function registerIpc(): void {
     } finally {
       batchWriteGate.end();
     }
+  });
+
+  ipcMain.handle(IPC.exportCheckWritable, async (_ev, dirs: unknown): Promise<{ dir: string; error: string | null }[]> => {
+    if (!Array.isArray(dirs) || !dirs.every((d) => typeof d === 'string')) throw new Error('exportCheckWritable: dirs must be strings');
+    return Promise.all((dirs as string[]).map(async (dir) => ({ dir, error: await checkDirWritable(dir) })));
   });
 
   ipcMain.handle(IPC.exportLutDialog, async (_ev, defaultPath: unknown): Promise<OpenImageDialogResult> => {

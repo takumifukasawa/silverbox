@@ -24,10 +24,11 @@ export const api: Record<string, unknown> = {};
   }),
 };
 
-export const st = () => useAppStore.getState();
+type Store = ReturnType<typeof useAppStore.getState>;
+export const st = (): Store => useAppStore.getState();
 export const tick = () => new Promise((r) => setTimeout(r, 0));
 
-export function resetStore(over: Partial<ReturnType<typeof st>> = {}): void {
+export function resetStore(over: Partial<Store> = {}): void {
   useAppStore.setState({
     imageStatus: 'ready',
     fileName: 'a.jpg',
@@ -42,7 +43,7 @@ export function resetStore(over: Partial<ReturnType<typeof st>> = {}): void {
     exportStatus: 'idle',
     batchExport: null,
     settings: { ...DEFAULT_SETTINGS, autosaveSidecar: false },
-    renderer: {} as ReturnType<typeof st>['renderer'],
+    renderer: {} as Store['renderer'],
     ...over,
   });
 }

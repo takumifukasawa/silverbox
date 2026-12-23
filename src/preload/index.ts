@@ -28,6 +28,7 @@ const api: SilverboxApi = {
   },
   exportImageDialog: (defaultPath) => ipcRenderer.invoke(IPC.exportImageDialog, defaultPath),
   exportEncode: (req) => ipcRenderer.invoke(IPC.exportEncode, req),
+  exportCheckWritable: (dirs) => ipcRenderer.invoke(IPC.exportCheckWritable, dirs),
   exportLutDialog: (defaultPath) => ipcRenderer.invoke(IPC.exportLutDialog, defaultPath),
   exportLut: (req) => ipcRenderer.invoke(IPC.exportLut, req),
   getPathForFile: (file) => webUtils.getPathForFile(file),

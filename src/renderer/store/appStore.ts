@@ -1,7 +1,9 @@
 import { create } from 'zustand';
 import { OpenSession, StaleOpenError } from './openSession';
 import {
+  batchDestinationDirs,
   batchExportPhotoPaths,
+  resolveDestinationCheck,
   isBlockedBatchUpdate,
   resolveBatchPrecondition,
   resolveBatchTargets,
@@ -8796,6 +8798,15 @@ export const useAppStore = create<AppState>((rawSet, get) => {
     const pre = get().batchExportPrecondition();
     if (pre.kind === 'blocked' || pre.kind === 'cannot-save') return { started: false, precondition: pre };
     if (pre.kind === 'needs-save-confirmation' && !opts.saveFirst) return { started: false, precondition: pre };
+    // A5: a destination that takes no file fails every photo after its
+    // render — check each folder once (main creates and removes a temp
+    // file) and do not start, before the save and before any render.
+    {
+      const s = get();
+      const dirs = batchDestinationDirs(batchExportPhotoPaths(s.imagePath, s.filmstripSelection), opts.outDir);
+      const unwritable = resolveDestinationCheck(await window.silverbox.exportCheckWritable(dirs), opts.outDir);
+      if (unwritable) return { started: false, precondition: unwritable };
+    }
     if (pre.kind !== 'ready') {
       // A3: autosave ON waits for the save, autosave OFF saves on the
       // user's "保存して書き出す" — the same awaited saveGraph either way,

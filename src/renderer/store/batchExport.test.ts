@@ -1,6 +1,8 @@
 import { describe, it, expect } from 'vitest';
 import {
+  batchDestinationDirs,
   batchExportPhotoPaths,
+  resolveDestinationCheck,
   isBlockedBatchUpdate,
   resolveBatchPrecondition,
   resolveBatchTargets,
@@ -127,5 +129,32 @@ describe('isBlockedBatchUpdate', () => {
     expect(isBlockedBatchUpdate(prev, { graph, undoStack })).toBe(false);
     expect(isBlockedBatchUpdate(prev, { selectedNodeId: 'x' } as object)).toBe(false);
     expect(isBlockedBatchUpdate(prev, { graphDirty: false })).toBe(false);
+  });
+});
+
+describe('batchDestinationDirs', () => {
+  it('is the chosen folder alone', () => {
+    expect(batchDestinationDirs(['/a/1.jpg', '/b/2.jpg'], '/out')).toEqual(['/out']);
+  });
+  it("is each photo's own folder once without one", () => {
+    expect(batchDestinationDirs(['/a/1.jpg', '/b/2.jpg', '/a/3.jpg', '/4.jpg'], null)).toEqual(['/a', '/b', '/']);
+  });
+});
+
+describe('resolveDestinationCheck', () => {
+  it('is null when every folder is writable', () => {
+    expect(resolveDestinationCheck([{ dir: '/out', error: null }], '/out')).toBe(null);
+  });
+  it('names the folder and the error', () => {
+    const r = resolveDestinationCheck([{ dir: '/out', error: 'EACCES: permission denied' }], '/out');
+    expect(r?.kind).toBe('destination-unwritable');
+    expect(r?.reason).toContain('/out');
+    expect(r?.reason).toContain('EACCES');
+    expect(r?.dirs).toEqual([{ dir: '/out', error: 'EACCES: permission denied' }]);
+  });
+  it('a missing chosen folder stops the run; a missing photo folder does not (that photo fails alone)', () => {
+    expect(resolveDestinationCheck([{ dir: '/out', error: 'ENOENT: no such file or directory' }], '/out')?.kind).toBe('destination-unwritable');
+    expect(resolveDestinationCheck([{ dir: '/gone', error: 'ENOENT: no such file or directory' }], null)).toBe(null);
+    expect(resolveDestinationCheck([{ dir: '/ro', error: 'EROFS: read-only file system' }], null)?.kind).toBe('destination-unwritable');
   });
 });
