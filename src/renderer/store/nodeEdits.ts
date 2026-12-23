@@ -31,6 +31,7 @@ import { defaultExternalParams, EXTERNAL_KIND } from '../engine/graph/externalNo
 import { defaultDenoiseParams, DENOISE_KIND } from '../engine/graph/denoiseNode';
 import { defaultLutParams, LUT_KIND } from '../engine/graph/lutNode';
 import { defaultLocalToneParams, LOCALTONE_KIND } from '../engine/graph/localToneNode';
+import { edgesThroughReroute, maskEdgesThroughReroute, REROUTE_KIND } from '../engine/graph/rerouteNode';
 
 export type InputHandle = 'a' | 'b' | 'mask';
 
@@ -143,6 +144,12 @@ export function isRemovableNode(g: GraphDoc, nodeId: string): boolean {
  * target it fed, preserving handles — except a target's 'mask' port, which
  * is dropped instead (rewiring raw color into a mask input would reinterpret
  * arbitrary color as a mask; the blend falls back to its uniform factor).
+ *
+ * Reroutes are transparent (rerouteNode.ts): deleting one rewires every edge
+ * it fed, mask ports included, since what flows on is unchanged. Deleting a
+ * node that feeds a reroute drops the mask-port edges the reroute chain
+ * passes its output on to, exactly as if those edges came straight from the
+ * deleted node.
  */
 export function removeNodeFromGraph(g: GraphDoc, nodeId: string): GraphDoc | null {
   if (!isRemovableNode(g, nodeId)) return null;
@@ -150,17 +157,25 @@ export function removeNodeFromGraph(g: GraphDoc, nodeId: string): GraphDoc | nul
   if (node.kind === 'output') {
     return { ...g, nodes: g.nodes.filter((n) => n.id !== nodeId), edges: g.edges.filter((e) => e.target !== nodeId) };
   }
+  const isReroute = node.kind === REROUTE_KIND;
   const incoming = g.edges.filter((e) => e.target === nodeId);
   const outgoing = g.edges.filter((e) => e.source === nodeId);
   const bypass = node.kind === BLEND_KIND ? incoming.find((e) => e.targetHandle === 'a')?.source : incoming[0]?.source;
+  const dropped = new Set<string>();
+  if (!isReroute) {
+    for (const e of outgoing) {
+      const target = g.nodes.find((n) => n.id === e.target);
+      if (target?.kind === REROUTE_KIND) for (const id of maskEdgesThroughReroute(g, target.id)) dropped.add(id);
+    }
+  }
   let scratch: GraphDoc = {
     ...g,
     nodes: g.nodes.filter((n) => n.id !== nodeId),
-    edges: g.edges.filter((e) => e.source !== nodeId && e.target !== nodeId),
+    edges: g.edges.filter((e) => e.source !== nodeId && e.target !== nodeId && !dropped.has(e.id)),
   };
   if (bypass) {
     for (const e of outgoing) {
-      if (e.targetHandle === 'mask') continue; // drop, don't rewire
+      if (e.targetHandle === 'mask' && !isReroute) continue; // drop, don't rewire
       scratch = withEdge(scratch, bypass, e.target, e.targetHandle);
     }
   }
@@ -287,8 +302,36 @@ export function addableKindsForPort(g: GraphDoc, port: PortRef): AddableKind[] {
   } else if (port.handle !== undefined || node.kind === 'input' || node.kind === IMAGE_KIND) {
     return [];
   }
-  if (port.handle === 'mask') return [...MASK_SOURCE_KINDS];
+  if (port.handle === 'mask' || (node.kind === REROUTE_KIND && rerouteCarriesMask(g, node.id))) return [...MASK_SOURCE_KINDS];
   return ADDABLE_KINDS.filter(kindHasOutput);
+}
+
+/** True when everything a reroute (chain) feeds is a 'mask' port — its input is then a mask input too. */
+function rerouteCarriesMask(g: GraphDoc, rerouteId: string): boolean {
+  const consumers = edgesThroughReroute(g, rerouteId);
+  return consumers.length > 0 && consumers.every((e) => e.targetHandle === 'mask');
+}
+
+// --- Reroute ---------------------------------------------------------------
+
+export type InsertRerouteResult = { graph: GraphDoc; nodeId: string } | { error: string };
+
+/**
+ * Split edge `edgeId` (source → target, any port, 'mask' included) with a
+ * new reroute node at `position` (spec D5): source → reroute → target, the
+ * second edge keeping the original port. Renders identically to `g` — the
+ * reroute is transparent (rerouteNode.ts). Fails, changing nothing, when the
+ * edge does not exist.
+ */
+export function insertRerouteOnEdge(g: GraphDoc, edgeId: string, position: { x: number; y: number }): InsertRerouteResult {
+  const edge = g.edges.find((e) => e.id === edgeId);
+  if (!edge) return { error: `edge ${edgeId} does not exist` };
+  const id = nextId(g, REROUTE_KIND);
+  const node: GraphNode = { id, kind: REROUTE_KIND, position: { x: position.x, y: position.y } };
+  let scratch: GraphDoc = { ...g, nodes: [...g.nodes, node], edges: g.edges.filter((e) => e.id !== edgeId) };
+  scratch = withEdge(scratch, edge.source, id);
+  scratch = withEdge(scratch, id, edge.target, edge.targetHandle);
+  return { graph: scratch, nodeId: id };
 }
 
 export type AddAtPortResult = { graph: GraphDoc; nodeId: string } | { error: string };

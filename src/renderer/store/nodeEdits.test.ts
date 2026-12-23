@@ -10,12 +10,15 @@ import { defaultGraphDoc, defaultParams, type GraphDoc, type GraphEdge, type Gra
 import { BLEND_KIND } from '../engine/graph/ops';
 import { defaultMaskParams, MASK_KIND } from '../engine/graph/maskNode';
 import { defaultImageParams, IMAGE_KIND } from '../engine/graph/imageNode';
+import { REROUTE_KIND } from '../engine/graph/rerouteNode';
 import {
   ADDABLE_KINDS,
   addableKindsForPort,
   addNodeAtPort,
   graphError,
+  insertRerouteOnEdge,
   isRemovableNode,
+  MASK_SOURCE_KINDS,
   moveNodesInGraph,
   removeNodeFromGraph,
   removeSelection,
@@ -322,5 +325,81 @@ describe('addNodeAtPort', () => {
     const r = addNodeAtPort(defaultGraphDoc(), 'whitebalance', { nodeId: 'dev', side: 'source' }, at, AS_SHOT);
     if ('error' in r) throw new Error(r.error);
     expect(r.graph.nodes.find((n) => n.id === r.nodeId)!.params).toEqual({ temp: 5000, tint: 0 });
+  });
+});
+
+describe('reroute (spec D5)', () => {
+  /** richGraph with m1 → bl(mask) routed through r1 → r2, and x3 → out through r3. */
+  function routed(): GraphDoc {
+    let g = richGraph();
+    for (const [edgeId] of [['e6'], ['e8']] as const) {
+      const r = insertRerouteOnEdge(g, edgeId, { x: 5, y: 5 });
+      if ('error' in r) throw new Error(r.error);
+      g = r.graph;
+    }
+    const r1 = g.edges.find((e) => e.target === 'bl' && e.targetHandle === 'mask')!.source;
+    const r = insertRerouteOnEdge(g, g.edges.find((e) => e.target === r1)!.id, { x: 6, y: 6 });
+    if ('error' in r) throw new Error(r.error);
+    return r.graph;
+  }
+
+  it('insertRerouteOnEdge splits an image edge and a mask edge, keeping the port', () => {
+    const g = richGraph();
+    const img = insertRerouteOnEdge(g, 'e8', { x: 10, y: 20 });
+    if ('error' in img) throw new Error(img.error);
+    expect(img.nodeId).toBe('reroute-1');
+    expect(img.graph.nodes.find((n) => n.id === 'reroute-1')).toEqual({ id: 'reroute-1', kind: REROUTE_KIND, position: { x: 10, y: 20 } });
+    expect(wiring(img.graph)).toEqual(wiring(g).filter((w) => w !== 'x3->out:').concat(['reroute-1->out:', 'x3->reroute-1:']).sort());
+    const mask = insertRerouteOnEdge(g, 'e6', { x: 0, y: 0 });
+    if ('error' in mask) throw new Error(mask.error);
+    expect(wiring(mask.graph)).toContain('reroute-1->bl:mask');
+    expect(wiring(mask.graph)).toContain('m1->reroute-1:');
+    expect(graphError(mask.graph)).toBeNull();
+  });
+
+  it('insertRerouteOnEdge fails on an unknown edge', () => {
+    expect(insertRerouteOnEdge(richGraph(), 'nope', { x: 0, y: 0 })).toEqual({ error: 'edge nope does not exist' });
+  });
+
+  it('deleting a reroute rewires every edge it fed, mask ports included', () => {
+    const g = routed();
+    let after: GraphDoc = g;
+    for (const r of g.nodes.filter((n) => n.kind === REROUTE_KIND)) after = removeNodeFromGraph(after, r.id)!;
+    expect(wiring(after)).toEqual(wiring(richGraph()));
+  });
+
+  it('deleting the mask behind a reroute chain drops the mask edge, like deleting it without reroutes', () => {
+    const plain = removeNodeFromGraph(richGraph(), 'm1')!;
+    const viaReroutes = removeNodeFromGraph(routed(), 'm1')!;
+    expect(wiring(viaReroutes).filter((w) => w.endsWith(':mask'))).toEqual([]);
+    expect(graphError(viaReroutes)).toBeNull();
+    // Same wiring once the (now dangling) reroutes are taken out.
+    let stripped = viaReroutes;
+    for (const r of viaReroutes.nodes.filter((n) => n.kind === REROUTE_KIND)) stripped = removeNodeFromGraph(stripped, r.id)!;
+    expect(wiring(stripped)).toEqual(wiring(plain));
+  });
+
+  it('removeSelection over a mask and its reroutes gives the same result in any order', () => {
+    const g = routed();
+    const reroutes = g.nodes.filter((n) => n.kind === REROUTE_KIND).map((n) => n.id);
+    const a = removeSelection(g, ['m1', ...reroutes], [], null).graph;
+    const b = removeSelection(g, [...reroutes].reverse().concat('m1'), [], null).graph;
+    expect(wiring(a)).toEqual(wiring(b));
+    expect(wiring(a)).toEqual(wiring(removeNodeFromGraph(richGraph(), 'm1')!));
+  });
+
+  it('bypass ignores reroutes', () => {
+    const g = routed();
+    const reroutes = g.nodes.filter((n) => n.kind === REROUTE_KIND).map((n) => n.id);
+    expect(toggleBypass(g, reroutes)).toBeNull();
+  });
+
+  it('the input port of a reroute that only feeds mask ports offers mask sources only', () => {
+    const g = routed();
+    const r1 = g.nodes.find((n) => n.kind === REROUTE_KIND && g.edges.some((e) => e.source === 'm1' && e.target === n.id))!.id;
+    expect(addableKindsForPort(g, { nodeId: r1, side: 'target' })).toEqual([...MASK_SOURCE_KINDS]);
+    const r3 = g.edges.find((e) => e.target === 'out')!.source;
+    expect(addableKindsForPort(g, { nodeId: r3, side: 'target' })).toEqual(ADDABLE_KINDS.filter((k) => k !== 'output'));
+    expect(addableKindsForPort(g, { nodeId: r3, side: 'source' })).toEqual(ADDABLE_KINDS.filter((k) => k !== IMAGE_KIND));
   });
 });

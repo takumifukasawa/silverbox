@@ -1,8 +1,9 @@
 /**
  * Batch-export freeze (docs/spec/features-next.md A11) for the node
  * editor's multi-node actions: while a batch runs, moveNodes /
- * removeNodesAndEdges / toggleNodesDisabled / addNodeFromPort change
- * nothing, record no undo entry and report failure (not success). Its own
+ * removeNodesAndEdges / toggleNodesDisabled / addNodeFromPort /
+ * insertReroute change nothing, record no undo entry and report failure
+ * (not success). Its own
  * file because the batch started here never finishes: every preload call is
  * stubbed to a promise that never settles, so the batch sits on its first
  * photo's open with the lock held for the rest of this module.
@@ -45,6 +46,7 @@ describe('node edits during a batch export', () => {
     expect(st().removeNodesAndEdges(['dev'], ['e0'])).toBeNull();
     expect(st().toggleNodesDisabled(['dev'])).toBe(false);
     expect(st().addNodeFromPort('exposure', { nodeId: 'dev', side: 'source' }, { x: 0, y: 0 })).toBeNull();
+    expect(st().insertReroute('e0', { x: 0, y: 0 })).toBeNull();
     expect(st().graph).toBe(graph);
     expect(st().undoStack).toBe(undoStack);
     expect(st().graphDirty).toBe(false);
