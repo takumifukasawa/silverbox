@@ -73,3 +73,5 @@
 - 2026-12-23: G1（合成モードの描画、`a14a081`）と F3a（ノードの複数操作、`16a62be`）を merge。画面用の store の入口は `moveNodes` / `removeNodesAndEdges` / `toggleNodesDisabled` / `addNodeFromPort`、メニューの一覧は `addableKindsForPort`。合成モードの選択欄は `nodeBlendMode` と `BLEND_MODES` を使う。
 - 2026-12-23: 遠近補正の設計に Fable のレビューを反映。K2（計算だけの新規モジュール）を先に始める。次は F3b と K2、F3b の後に K1。
 - 2026-12-23: K2（遠近補正の計算、`980a572`）を merge。`perspective.ts` だけが k を作る。次に 16-bit の読み戻し（Ga、`graphRenderer.ts` だけ）を始める。K1 は F3b の後、K3 は Ga の後。
+- 2026-12-23: F3b（中継ノード、`3228907`）を merge。look の差分では、中継ノードの追加・移動・削除を位置と同じ扱いで出さない。プリセットは `custom-nodes` を選んだときだけ中継ノードを運び、選ばないときは直結に戻す（画素は同じ）。
+- F6b で直すこと: 中継ノードを通った mask の線で、中継ノードの入力側から mask を足すと、新しい mask の入力が古い mask になる（`nodeEdits.ts` の `addNodeAtPort`。mask の port から足したときと同じく blend の `a` 側にする）。画面では `NodeEditorPanel.tsx` の削除できる種類の一覧と `nodeAutoLayout.ts` の大きさに `reroute` を足す。
