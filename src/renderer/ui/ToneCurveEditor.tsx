@@ -4,10 +4,12 @@ import {
   CURVE_MAX,
   identityCurvePoints,
   isIdentityCurve,
+  isIdentityParametricCurve,
+  PARAMETRIC_SPLITS,
   type CurvePoints,
   type DevelopParams,
 } from '../engine/graph/developNode';
-import { curveEvaluator } from '../engine/color/toneCurve';
+import { curveEvaluator, parametricCurveEvaluator } from '../engine/color/toneCurve';
 import { Button, Segmented } from './kit';
 
 const CHANNELS = ['rgb', 'r', 'g', 'b'] as const;
@@ -24,6 +26,13 @@ const CURVE_SAMPLES = 128;
 
 let dragSession = 0;
 
+/** SVG polyline points of a curve over the whole axis (y up). */
+const plotPoints = (f: (x: number) => number): string =>
+  Array.from({ length: CURVE_SAMPLES + 1 }, (_, i) => {
+    const x = (i / CURVE_SAMPLES) * CURVE_MAX;
+    return `${x},${CURVE_MAX - f(x)}`;
+  }).join(' ');
+
 /**
  * Point tone-curve editor (UI spec §8): channel tabs, an SVG plot in 0–255
  * display units with grid + identity diagonal, click-to-add / drag / double-
@@ -38,6 +47,11 @@ let dragSession = 0;
  * plot bounds instead — no delete, no jump. Deletion stays double-click only
  * (onDoubleClick below, unchanged), with a dim discoverability hint under the
  * editor now that drag-out no longer doubles as a delete gesture.
+ *
+ * The channel-coloured line is the channel's curve WITH the parametric stage
+ * that runs before it (the Region rows below the plot). The points belong to
+ * the point curve alone, so while the parametric stage is active that curve is
+ * drawn too, dim, under its points. The vertical grid lines are the splits.
  */
 export function ToneCurveEditor({ nodeId, params }: { nodeId: string; params: DevelopParams }) {
   const setToneCurvePoints = useAppStore((s) => s.setToneCurvePoints);
@@ -48,10 +62,9 @@ export function ToneCurveEditor({ nodeId, params }: { nodeId: string; params: De
 
   const points = params.toneCurve[channel];
   const evalCurve = curveEvaluator(points);
-  const path = Array.from({ length: CURVE_SAMPLES + 1 }, (_, i) => {
-    const x = (i / CURVE_SAMPLES) * CURVE_MAX;
-    return `${x},${CURVE_MAX - evalCurve(x)}`;
-  }).join(' ');
+  const { parametric } = params.toneCurve;
+  const parametricActive = !isIdentityParametricCurve(parametric);
+  const evalParametric = parametricCurveEvaluator(parametric);
 
   /** Pointer event → curve coordinates (y up). */
   const toCurve = (ev: React.PointerEvent): { x: number; y: number; pxPerUnitX: number; pxPerUnitY: number } => {
@@ -173,13 +186,30 @@ export function ToneCurveEditor({ nodeId, params }: { nodeId: string; params: De
         onDoubleClick={onDoubleClick}
       >
         {[0.25, 0.5, 0.75].map((f) => (
-          <g key={f}>
-            <line x1={f * CURVE_MAX} y1="0" x2={f * CURVE_MAX} y2={CURVE_MAX} stroke="var(--vn-control)" />
-            <line x1="0" y1={f * CURVE_MAX} x2={CURVE_MAX} y2={f * CURVE_MAX} stroke="var(--vn-control)" />
-          </g>
+          <line key={f} x1="0" y1={f * CURVE_MAX} x2={CURVE_MAX} y2={f * CURVE_MAX} stroke="var(--vn-control)" />
         ))}
+        {PARAMETRIC_SPLITS.map((split) => {
+          const x = (parametric[split] / 100) * CURVE_MAX;
+          return <line key={split} data-testid={`curve-split-${split}`} x1={x} y1="0" x2={x} y2={CURVE_MAX} stroke="var(--vn-control)" />;
+        })}
         <line x1="0" y1={CURVE_MAX} x2={CURVE_MAX} y2="0" stroke="var(--vn-border)" strokeDasharray="6 6" />
-        <polyline points={path} fill="none" stroke={CHANNEL_COLOR[channel]} strokeWidth="1.6" vectorEffect="non-scaling-stroke" />
+        {parametricActive && (
+          <polyline
+            data-testid="curve-points-line"
+            points={plotPoints(evalCurve)}
+            fill="none"
+            stroke="var(--vn-text-inert)"
+            vectorEffect="non-scaling-stroke"
+          />
+        )}
+        <polyline
+          data-testid="curve-line"
+          points={plotPoints((x) => evalCurve(evalParametric(x)))}
+          fill="none"
+          stroke={CHANNEL_COLOR[channel]}
+          strokeWidth="1.6"
+          vectorEffect="non-scaling-stroke"
+        />
         {points.map((p, i) => (
           <circle
             key={i}

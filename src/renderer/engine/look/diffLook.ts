@@ -57,6 +57,8 @@ import {
 import {
   GRADING_REGIONS,
   HSL_BANDS,
+  PARAMETRIC_REGIONS,
+  PARAMETRIC_SPLITS,
   type CurvePoints,
   type DevelopBasicParams,
   type DevelopParams,
@@ -179,6 +181,9 @@ function diffDevelop(out: string[], id: string, a: DevelopParams, b: DevelopPara
   diffCurve(out, id, 'r', a.toneCurve.r, b.toneCurve.r);
   diffCurve(out, id, 'g', a.toneCurve.g, b.toneCurve.g);
   diffCurve(out, id, 'b', a.toneCurve.b, b.toneCurve.b);
+  for (const k of [...PARAMETRIC_REGIONS, ...PARAMETRIC_SPLITS]) {
+    numPush(out, `${id}: toneCurve.parametric.${k}`, a.toneCurve.parametric[k], b.toneCurve.parametric[k]);
+  }
 
   for (const band of HSL_BANDS) {
     const av = a.hsl[band];

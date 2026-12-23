@@ -56,11 +56,32 @@ export interface DevelopBasicParams {
 
 export type CurvePoints = [number, number][];
 
+export const PARAMETRIC_REGIONS = ['highlights', 'lights', 'darks', 'shadows'] as const;
+export type ParametricRegion = (typeof PARAMETRIC_REGIONS)[number];
+export const PARAMETRIC_SPLITS = ['shadowSplit', 'midtoneSplit', 'highlightSplit'] as const;
+export type ParametricSplit = (typeof PARAMETRIC_SPLITS)[number];
+
+/**
+ * Parametric tone curve (docs/spec/features-next-3.md W6, Lightroom's Region
+ * sliders): each slider bends one of the four tonal regions the three splits
+ * cut the axis into. Runs before the point curves, baked into the same LUT
+ * (color/toneCurve.ts). Sliders −100..100, 0 = no change; splits in percent
+ * of the display-encoded axis, ordered.
+ */
+export type ParametricCurveParams = Record<ParametricRegion | ParametricSplit, number>;
+
 export interface ToneCurveParams {
   rgb: CurvePoints;
   r: CurvePoints;
   g: CurvePoints;
   b: CurvePoints;
+  /**
+   * REQUIRED in memory, so typecheck finds every place that rebuilds a tone
+   * curve by hand. On disk it is NOT part of `develop`: it is a sibling
+   * `parametricCurve` key on the Develop node (see graphDoc.ts's
+   * serializeDevelopKeys), like the input node's `perspective`.
+   */
+  parametric: ParametricCurveParams;
 }
 
 export const HSL_BANDS = ['red', 'orange', 'yellow', 'green', 'aqua', 'blue', 'purple', 'magenta'] as const;
@@ -260,6 +281,41 @@ export function identityCurvePoints(): CurvePoints {
   ];
 }
 
+export function defaultParametricCurve(): ParametricCurveParams {
+  return { highlights: 0, lights: 0, darks: 0, shadows: 0, shadowSplit: 25, midtoneSplit: 50, highlightSplit: 75 };
+}
+
+/** Each split's own range (Lightroom's), and the least distance between two splits. */
+export const PARAMETRIC_SPLIT_RANGE: Record<ParametricSplit, readonly [number, number]> = {
+  shadowSplit: [10, 70],
+  midtoneSplit: [20, 80],
+  highlightSplit: [30, 90],
+};
+const PARAMETRIC_SPLIT_GAP = 10;
+
+/** The range `split` may move in while its neighbours stay where they are. */
+export function parametricSplitRange(p: ParametricCurveParams, split: ParametricSplit): [number, number] {
+  const i = PARAMETRIC_SPLITS.indexOf(split);
+  const [min, max] = PARAMETRIC_SPLIT_RANGE[split];
+  const below = PARAMETRIC_SPLITS[i - 1];
+  const above = PARAMETRIC_SPLITS[i + 1];
+  return [below ? Math.max(min, p[below] + PARAMETRIC_SPLIT_GAP) : min, above ? Math.min(max, p[above] - PARAMETRIC_SPLIT_GAP) : max];
+}
+
+/** Sliders into −100..100, splits into their ranges and at least PARAMETRIC_SPLIT_GAP apart. Valid values come back unchanged. */
+export function clampParametricCurve(p: ParametricCurveParams): ParametricCurveParams {
+  const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
+  const out = { ...p };
+  for (const region of PARAMETRIC_REGIONS) out[region] = clamp(p[region], -100, 100);
+  let floor = 0;
+  for (const split of PARAMETRIC_SPLITS) {
+    const [min, max] = PARAMETRIC_SPLIT_RANGE[split];
+    out[split] = clamp(p[split], Math.max(min, floor), max);
+    floor = out[split] + PARAMETRIC_SPLIT_GAP;
+  }
+  return out;
+}
+
 export function defaultDevelopParams(): DevelopParams {
   return {
     // identity (no pass); fresh RAW opens seed amount 100 under the
@@ -277,7 +333,13 @@ export function defaultDevelopParams(): DevelopParams {
       saturation: 0,
       vibrance: 0,
     },
-    toneCurve: { rgb: identityCurvePoints(), r: identityCurvePoints(), g: identityCurvePoints(), b: identityCurvePoints() },
+    toneCurve: {
+      rgb: identityCurvePoints(),
+      r: identityCurvePoints(),
+      g: identityCurvePoints(),
+      b: identityCurvePoints(),
+      parametric: defaultParametricCurve(),
+    },
     hsl: Object.fromEntries(HSL_BANDS.map((b) => [b, { h: 0, s: 0, l: 0 }])) as Record<HslBand, HslBandParams>,
     bw: { enabled: false, mix: HSL_BANDS.map(() => 0) },
     grading: {
@@ -317,8 +379,13 @@ export function isIdentityProfile(p: ProfileParams): boolean {
   return p.amount <= 0;
 }
 
+/** The splits only shape active sliders, so they never matter at 0. */
+export function isIdentityParametricCurve(p: ParametricCurveParams): boolean {
+  return PARAMETRIC_REGIONS.every((region) => p[region] === 0);
+}
+
 export function isIdentityToneCurve(tc: ToneCurveParams): boolean {
-  return isIdentityCurve(tc.rgb) && isIdentityCurve(tc.r) && isIdentityCurve(tc.g) && isIdentityCurve(tc.b);
+  return isIdentityParametricCurve(tc.parametric) && isIdentityCurve(tc.rgb) && isIdentityCurve(tc.r) && isIdentityCurve(tc.g) && isIdentityCurve(tc.b);
 }
 
 export function isIdentityHsl(hsl: Record<HslBand, HslBandParams>): boolean {

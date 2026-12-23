@@ -154,6 +154,13 @@ describe('diffLook', () => {
       expect(lines).toHaveLength(1);
       expect(lines[0]).toMatch(/^dev: toneCurve\.r /);
     });
+
+    it('parametric sliders and splits are reported by value', () => {
+      const base = defaultDevelopParams().toneCurve;
+      const toneCurve = { ...base, parametric: { ...base.parametric, highlights: -20, shadowSplit: 35 } };
+      const lines = diffLook(doc(chain(devNode('dev')), chainEdges), doc(chain(devNode('dev', { toneCurve })), chainEdges));
+      expect(lines).toEqual(['dev: toneCurve.parametric.highlights 0 → -20', 'dev: toneCurve.parametric.shadowSplit +25 → +35']);
+    });
   });
 
   it('hsl band change', () => {
