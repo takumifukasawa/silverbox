@@ -304,6 +304,19 @@ the key if it saves.
 50) has the same limit: an older build drops it when it saves, so the
 document comes back at 50.
 
+**Develop's `parametricCurve`** (docs/spec/features-next-3.md W6):
+`{ highlights, lights, darks, shadows, shadowSplit, midtoneSplit,
+highlightSplit }` on the Develop node itself, a sibling of `develop`, **not**
+inside it (an older build would drop it from inside `develop`; as an unknown
+node key it survives an older build's save). Sliders -100–100 (default 0),
+splits in percent (defaults 25 / 50 / 75), kept in order at least 10 apart.
+Written only when a value differs from its default. A missing key means the
+default, out-of-range values are clamped, a non-number or a non-object
+rejects the document. Inside `develop.toneCurve` it is ignored. It runs
+before the point curves. Additive, no schema version bump; an older build
+keeps the key but renders without it, and its Reset Develop, presets and
+shared looks do not touch it.
+
 **Blend's `blendMode`** (docs/spec/features-next-2.md §E): a string on a
 `blend` node — one of `'normal'` (default, never written), `'multiply'`,
 `'screen'`, `'overlay'`, `'soft-light'`, `'hard-light'`, `'darken'`,
