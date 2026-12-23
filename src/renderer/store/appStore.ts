@@ -14,6 +14,7 @@ import {
 } from './batchExport';
 import {
   addNodeAtPort,
+  insertRerouteOnEdge,
   createNode,
   graphError,
   moveNodesInGraph,
@@ -108,6 +109,7 @@ import { defaultDenoiseParams, DENOISE_KIND } from '../engine/graph/denoiseNode'
 import { retryPendingDenoise } from '../engine/graph/denoiseNodeRunner';
 import { defaultLutParams, LUT_KIND } from '../engine/graph/lutNode';
 import { defaultLocalToneParams, LOCALTONE_KIND, type LocalToneParams } from '../engine/graph/localToneNode';
+import { REROUTE_KIND } from '../engine/graph/rerouteNode';
 import { clearLutSourceCache } from '../engine/graph/lutSource';
 import { DENOISE_MODEL_SHA256 } from '../../../shared/denoiseModel';
 import { sha256Hex, type HistogramData, type ScopeSamples } from '../engine/gpu/graphRenderer';
@@ -615,7 +617,8 @@ interface AppState {
    * isn't a canvas POINTER tool (no gesture of its own), so it does NOT go
    * through deactivateOtherTools. Cleared on image switch (openImageByPath)
    * and whenever the inspected node itself disappears (see this file's
-   * inspectNodeId-prune subscribe, near the bottom).
+   * inspectNodeId-prune subscribe, near the bottom). A reroute node is never
+   * inspected (features-next.md D5): asking for one is a no-op.
    */
   inspectNodeId: string | null;
   setInspectNode(id: string | null): void;
@@ -1407,6 +1410,14 @@ interface AppState {
    * export runs. The menu's list comes from addableKindsForPort.
    */
   addNodeFromPort(kind: AddableKind, port: PortRef, position: { x: number; y: number }): string | null;
+  /**
+   * Reroute (spec D5): splits edge `edgeId` — an image or a mask edge — with
+   * a new reroute node at `position`, ONE 'Add reroute' undo entry
+   * (nodeEdits.ts's insertRerouteOnEdge). The render does not change. The
+   * selection is left alone. Returns the new node's id; null when the edge
+   * does not exist or while a batch export runs (nothing changed).
+   */
+  insertReroute(edgeId: string, position: { x: number; y: number }): string | null;
   /** Selected output node id when the doc has more than one (named outputs); null = the doc's first. */
   activeOutputId: string | null;
   setActiveOutputId(id: string | null): void;
@@ -5348,7 +5359,11 @@ export const useAppStore = create<AppState>((rawSet, get) => {
   },
 
   setInspectNode(id) {
-    set((s) => (s.inspectNodeId === id ? {} : { inspectNodeId: id, ...(id !== null ? { compareMode: false } : {}) }));
+    set((s) => {
+      if (s.inspectNodeId === id) return {};
+      if (id !== null && s.graph.nodes.find((n) => n.id === id)?.kind === REROUTE_KIND) return {};
+      return { inspectNodeId: id, ...(id !== null ? { compareMode: false } : {}) };
+    });
   },
 
   // `key` is a flat param key for op nodes, or a dot path into the Develop
@@ -5735,6 +5750,18 @@ export const useAppStore = create<AppState>((rawSet, get) => {
       };
     });
     if (rejected) showConnectNotice(rejected);
+    return added;
+  },
+
+  insertReroute(edgeId, position) {
+    if (batchExportBlocks()) return null;
+    let added: string | null = null;
+    set((s) => {
+      const result = insertRerouteOnEdge(s.graph, edgeId, position);
+      if ('error' in result) return {};
+      added = result.nodeId;
+      return { ...pushHistory(s, null, { label: 'Add reroute' }), graph: result.graph, graphDirty: true };
+    });
     return added;
   },
 

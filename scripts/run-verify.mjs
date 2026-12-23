@@ -150,6 +150,7 @@ const ALL_SCRIPTS = [
   { name: 'denoise', file: 'verify-denoise.mjs' },
   { name: 'lutimport', file: 'verify-lut-import.mjs' },
   { name: 'bypass', file: 'verify-bypass.mjs' },
+  { name: 'reroute', file: 'verify-reroute.mjs' },
   { name: 'project', file: 'verify-project.mjs' },
   { name: 'project2', file: 'verify-project2.mjs' },
   { name: 'project3', file: 'verify-project3.mjs' },

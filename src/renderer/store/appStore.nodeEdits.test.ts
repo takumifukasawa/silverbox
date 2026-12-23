@@ -192,3 +192,35 @@ describe('single-node actions keep their behaviour', () => {
     expect(undoLabels()).toEqual(['Add vibrance node']);
   });
 });
+
+describe('insertReroute', () => {
+  it('splits an edge in one undo entry and leaves the selection alone', () => {
+    useAppStore.setState({ selectedNodeId: 'x2' });
+    const before = st().graph;
+    const id = st().insertReroute('e3', { x: 250, y: 10 });
+    expect(id).toBe('reroute-1');
+    expect(wiring(st().graph)).toEqual(wiring(before).filter((w) => w !== 'x2->x3:').concat(['reroute-1->x3:', 'x2->reroute-1:']).sort());
+    expect(undoLabels()).toEqual(['Add reroute']);
+    expect((st().undoStack.undo[0] as GraphUndoEntry).before).toBe(before);
+    expect(st().graphDirty).toBe(true);
+    expect(st().selectedNodeId).toBe('x2');
+  });
+
+  it('does nothing for an unknown edge', () => {
+    const before = st().graph;
+    expect(st().insertReroute('nope', { x: 0, y: 0 })).toBeNull();
+    expect(st().graph).toBe(before);
+    expect(undoLabels()).toEqual([]);
+  });
+
+  it('a reroute cannot be inspected or bypassed', () => {
+    const id = st().insertReroute('e3', { x: 0, y: 0 })!;
+    useAppStore.setState({ inspectNodeId: null });
+    st().setInspectNode(id);
+    expect(st().inspectNodeId).toBeNull();
+    const graph = st().graph;
+    expect(st().toggleNodesDisabled([id])).toBe(false);
+    st().toggleNodeDisabled(id);
+    expect(st().graph).toBe(graph);
+  });
+});

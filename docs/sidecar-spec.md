@@ -220,6 +220,7 @@ every reader needs to orient themselves.
 | `spots` | Non-destructive clone-circle list (spot removal), also anchor-space. | `spotsNode.ts` |
 | `image` | Reference to another image file on disk (composite/mask-by-file). | `imageNode.ts` |
 | `external` | External-tool hook: a `{in}`/`{out}` command template run as a subprocess round trip (e.g. an external denoiser). | `externalNode.ts` |
+| `reroute` | A wiring point with no payload and no effect: renders exactly as if its input edge went straight to every node it feeds (image or `mask` port). Never bypassed, never previewed. | `rerouteNode.ts` |
 
 **Develop's `profile` field** (docs/brief-bank/dcp-profile.md — DCP camera-
 profile loading, stage 1): `{ amount, source?, dcpPath? }`. `source` is
@@ -272,6 +273,14 @@ renders as `normal` and is written back unchanged on save; only `'normal'`
 and `''` are dropped. Additive, no schema version
 bump: an older build round-trips the key verbatim (unknown-field
 passthrough) but renders the blend as `normal`.
+
+**`reroute`** (docs/spec/features-next.md D5/D6): `{ id, type: "reroute",
+position }` and nothing else. It takes one input and may feed any number of
+inputs, including a blend's `mask` port; a chain of reroutes is as
+transparent as one. A `disabled` key on it is ignored. Additive kind, no
+schema version bump: only a document that contains a reroute fails to open
+in a build that predates it ("unknown node kind"), the same as `lut`,
+`denoise` and `localtone` documents.
 
 ### 4.2 Edges and ports
 

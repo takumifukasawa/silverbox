@@ -26,6 +26,7 @@ import { defaultDevelopParams, type DevelopParams } from './developNode';
 import { MASK_KIND } from './maskNode';
 import { SPOTS_KIND } from './spotsNode';
 import { BLEND_KIND } from './ops';
+import { dissolveReroutes, edgesThroughReroute, maskEdgesThroughReroute, REROUTE_KIND, rerouteOrigin } from './rerouteNode';
 
 /**
  * Every family this build knows about. Ordered for display (FamilyScopeDialog
@@ -187,9 +188,10 @@ function structuralFamilyOf(kind: GraphNodeKind): Extract<PresetFamilyId, 'masks
   if (kind === 'input' || kind === 'output' || kind === DEVELOP_KIND) return null;
   if (kind === MASK_KIND) return 'masks';
   if (kind === SPOTS_KIND) return 'spots';
-  // Everything else — custom shader, external, denoise, image, blend, and
-  // any standalone op-kind node (exposure/whitebalance/contrast/…) dropped
-  // into the node editor by hand — is "structure beyond the default chain".
+  // Everything else — custom shader, external, denoise, image, blend,
+  // reroute, and any standalone op-kind node (exposure/whitebalance/
+  // contrast/…) dropped into the node editor by hand — is "structure beyond
+  // the default chain".
   return 'custom-nodes';
 }
 
@@ -223,7 +225,11 @@ function structuralFamilyOf(kind: GraphNodeKind): Extract<PresetFamilyId, 'masks
  * default chain, optionally decorated with masks/spots/a handful of chain
  * ops — always splices to a valid result.
  */
-export function stripStructuralFamilies(graph: GraphDoc, families: ReadonlySet<PresetFamilyId>): GraphDoc {
+export function stripStructuralFamilies(input: GraphDoc, families: ReadonlySet<PresetFamilyId>): GraphDoc {
+  // Reroutes (rerouteNode.ts) belong to custom-nodes. Without that family
+  // they are dissolved up front — render-neutral, and every rule below then
+  // sees the same graph as if they had never been inserted.
+  const graph = families.has('custom-nodes') ? input : dissolveReroutes(input);
   const shouldDrop = (kind: GraphNodeKind): boolean => {
     const fam = structuralFamilyOf(kind);
     return fam !== null && !families.has(fam);
@@ -236,6 +242,16 @@ export function stripStructuralFamilies(graph: GraphDoc, families: ReadonlySet<P
   for (const id of dropIds) {
     const node = byId.get(id)!;
     const incoming = edges.filter((e) => e.target === id);
+    // A reroute fed by this node passes its output on to the reroute chain's
+    // consumers; the 'mask'-port ones among them are dropped like a direct
+    // 'mask' edge below (never bridged).
+    const maskThrough = new Set<string>();
+    for (const e of edges) {
+      if (e.source === id && byId.get(e.target)?.kind === REROUTE_KIND) {
+        for (const m of maskEdgesThroughReroute({ nodes: graph.nodes, edges }, e.target)) maskThrough.add(m);
+      }
+    }
+    if (maskThrough.size > 0) edges = edges.filter((e) => !maskThrough.has(e.id));
     let survivor: string | undefined;
     if (node.kind === BLEND_KIND) {
       survivor = incoming.find((e) => e.targetHandle === 'a')?.source;
@@ -370,13 +386,19 @@ function graftStructuralFamily(
   // DIRECTLY from one of its (look-side) incoming sources to one of its
   // (look-side) outgoing targets, on the matching port, is the pre-splice
   // edge this node now sits inline on — drop it.
+  // Reroutes (rerouteNode.ts) are transparent, so the pre-splice edge is
+  // looked up from the origin of any reroute chain feeding the node to the
+  // real consumers of any reroute chain it feeds.
   let currentEdges = graph.edges;
   for (const nodeId of newNodeIds) {
     const incoming = relevantLookEdges.filter((e) => e.target === nodeId);
-    const outgoing = relevantLookEdges.filter((e) => e.source === nodeId);
+    const outgoing = relevantLookEdges
+      .filter((e) => e.source === nodeId)
+      .flatMap((e) => (lookById.get(e.target)?.kind === REROUTE_KIND ? edgesThroughReroute(look, e.target) : [e]));
     for (const inE of incoming) {
+      const origin = rerouteOrigin(look, inE.source) ?? inE.source;
       for (const outE of outgoing) {
-        const supersededKey = edgeKey({ source: inE.source, target: outE.target, targetHandle: outE.targetHandle });
+        const supersededKey = edgeKey({ source: origin, target: outE.target, targetHandle: outE.targetHandle });
         currentEdges = currentEdges.filter((e) => edgeKey(e) !== supersededKey);
       }
     }
@@ -450,6 +472,9 @@ export function mergeScopedLook(
   scope?: ReadonlySet<string> | null
 ): GraphDoc {
   const inScope = (id: string) => !scope || scope.has(id);
+  // Reroutes ride with custom-nodes; when that family is not applied, graft
+  // the look's wiring as if its reroutes were never there (render-neutral).
+  if (!families.has('custom-nodes')) look = dissolveReroutes(look);
   // Unambiguous-single-Develop fallback (virtual-copy follow-up): a clone
   // chain's Develop has a fresh id, so a preset captured from any ordinary
   // doc (id 'dev') id-matches nothing there and the apply used to no-op —
