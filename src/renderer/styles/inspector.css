@@ -104,6 +104,8 @@
 
 .inspector-section-header {
   display: flex;
+  /* the badge goes under a title it does not fit beside (a narrow panel) */
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--vn-gap-related);
   min-height: calc(var(--vn-control-height) + var(--vn-gap-control));

@@ -1,6 +1,7 @@
 import { useRef } from 'react';
 import { useAppStore } from '../store/appStore';
 import type { GradingRegion, GradingWheel } from '../engine/graph/developNode';
+import { useText } from '../i18n';
 import { ParamField } from './kit';
 
 const WHEEL_SIZE = 84;
@@ -22,6 +23,7 @@ export function ColorWheel({
   region: GradingRegion;
   wheel: GradingWheel;
 }) {
+  const t = useText('inspector');
   const updateNodeParamsBatch = useAppStore((s) => s.updateNodeParamsBatch);
   const dragRef = useRef<number | null>(null);
 
@@ -49,7 +51,7 @@ export function ColorWheel({
 
   return (
     <div className="grading-wheel-block">
-      <div className="grading-wheel-label">{region}</div>
+      <div className="grading-wheel-label">{t.regions[region]}</div>
       <div
         className="grading-wheel"
         data-testid={`grading-wheel-${region}`}
@@ -71,7 +73,7 @@ export function ColorWheel({
         onDoubleClick={() =>
           updateNodeParamsBatch(nodeId, [[`grading.${region}.sat`, 0]], `wheel:${nodeId}:${region}:${++wheelSession}`)
         }
-        title="Drag to tint · double-click to reset"
+        title={t.wheelTip}
       >
         <div
           className="grading-wheel-knob"
@@ -82,7 +84,7 @@ export function ColorWheel({
       <ParamField
         className="grading-lum"
         data-testid={`grading-lum-${region}`}
-        def={{ label: `${region} luminance`, min: -100, max: 100, step: 1, default: 0 }}
+        def={{ label: t.regionLuminance(t.regions[region]), min: -100, max: 100, step: 1, default: 0 }}
         value={wheel.lum}
         onChange={(v, how) => {
           // drags and steps share one key; a reset is an entry of its own

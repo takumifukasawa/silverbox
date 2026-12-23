@@ -8,6 +8,7 @@ import {
   type DevelopParams,
 } from '../engine/graph/developNode';
 import { curveEvaluator } from '../engine/color/toneCurve';
+import { useText } from '../i18n';
 import { Button, Segmented } from './kit';
 
 const CHANNELS = ['rgb', 'r', 'g', 'b'] as const;
@@ -40,11 +41,12 @@ let dragSession = 0;
  * editor now that drag-out no longer doubles as a delete gesture.
  */
 export function ToneCurveEditor({ nodeId, params }: { nodeId: string; params: DevelopParams }) {
+  const t = useText('inspector');
   const setToneCurvePoints = useAppStore((s) => s.setToneCurvePoints);
   const [channel, setChannel] = useState<Channel>('rgb');
   const svgRef = useRef<SVGSVGElement>(null);
   const dragRef = useRef<{ index: number; session: number } | null>(null);
-  const [readout, setReadout] = useState<string | null>(null);
+  const [readout, setReadout] = useState<[number, number] | null>(null);
 
   const points = params.toneCurve[channel];
   const evalCurve = curveEvaluator(points);
@@ -113,7 +115,7 @@ export function ToneCurveEditor({ nodeId, params }: { nodeId: string; params: De
     const hi = drag.index === next.length - 1 ? CURVE_MAX : next[drag.index + 1]![0] - MIN_GAP;
     p[0] = Math.round(Math.min(hi, Math.max(lo, x)));
     p[1] = Math.round(Math.min(CURVE_MAX, Math.max(0, y)));
-    setReadout(`in ${p[0]} / out ${p[1]}`);
+    setReadout([p[0], p[1]]);
     commit(next, drag.session);
   };
 
@@ -145,7 +147,7 @@ export function ToneCurveEditor({ nodeId, params }: { nodeId: string; params: De
       <div className="tonecurve-toolbar">
         {/* `data-channel` colours the tab, `data-edited` puts a dot on a channel that is not the identity */}
         <Segmented
-          aria-label="Curve channel"
+          aria-label={t.curveChannel}
           items={CHANNELS.map((ch) => ({
             id: ch,
             label: ch.toUpperCase(),
@@ -157,7 +159,7 @@ export function ToneCurveEditor({ nodeId, params }: { nodeId: string; params: De
           onChange={(id) => setChannel(id as Channel)}
         />
         <Button data-testid="curve-reset" onClick={() => commit(identityCurvePoints(), ++dragSession)}>
-          Reset
+          {t.curveReset}
         </Button>
       </div>
       <svg
@@ -191,13 +193,13 @@ export function ToneCurveEditor({ nodeId, params }: { nodeId: string; params: De
           />
         ))}
       </svg>
-      <div className="tonecurve-readout">{readout ?? 'click: add point · drag to edit'}</div>
+      <div className="tonecurve-readout">{readout ? t.curveReadout(...readout) : t.curveHint}</div>
       {/* Discoverability hint (round-8 fix pack item 3): drag-out no longer
           deletes a point (it clamps — see onPointerMove), so double-click is
           now the ONLY way to remove one and needs its own callout, same dim
           treatment as the crop strip's ⌥ hint (CropOverlay.tsx). */}
       <div className="tonecurve-hint" data-testid="curve-delete-hint">
-        double-click a point to remove it
+        {t.curveDeleteHint}
       </div>
     </div>
   );
