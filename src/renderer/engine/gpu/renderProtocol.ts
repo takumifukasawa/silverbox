@@ -190,6 +190,23 @@ export type RenderWorkerRequestMethod =
     }
   | {
       /**
+       * 16-bit export readback (docs/spec/features-next-2.md §G): same plan
+       * inputs as 'renderToPixels', result is tightly packed RGB u16 — see
+       * graphRenderer.ts's renderToPixels16. `maxBandBytes` / `faultAtBand`
+       * are verify-only knobs (forced small bands, injected failure).
+       */
+      method: 'renderToPixels16';
+      image: PreparedImage;
+      doc: GraphDoc;
+      renderScale: number;
+      colorSpace: ExportColorSpace;
+      outputId?: string;
+      allowExternal?: boolean;
+      maxBandBytes?: number;
+      faultAtBand?: number;
+    }
+  | {
+      /**
        * External-tool hook node export cut point (task #41): renders `doc`
        * up to `inspectNodeId` (the node FEEDING the external node — see
        * appStore.ts's export-time doc-rewrite) at full resolution and reads

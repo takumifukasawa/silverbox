@@ -34,6 +34,7 @@ import { WGSL_SRGB_DECODE, WGSL_SRGB_ENCODE } from '../graph/wgslCommon';
 import { WGSL_BLEND_MODES } from '../graph/blendModes';
 import type { DenoiseRunResult, ExportColorSpace, ExternalToolResult } from '../../../../shared/ipc';
 import { DENOISE_MODEL_SHA256 } from '../../../../shared/denoiseModel';
+import { convertHalfRowsToRgb16, planBands } from './readback16';
 import {
   LOCALTONE_AMP_FLOOR,
   LOCALTONE_AMP_HI_A,
@@ -1311,6 +1312,8 @@ export class GraphRenderer {
   private resampleSamplerCache: GPUSampler | null = null;
   /** Export-only encode pipelines, keyed by shader id ('encode/srgb' | 'encode/p3'); the preview's own pipelines are separate fixed fields above. */
   private exportEncodePipelines = new Map<string, GPURenderPipeline>();
+  /** 16-bit export twin of exportEncodePipelines: SAME shader strings, rgba16float target ('encode16/srgb' | 'encode16/p3'). */
+  private exportEncode16Pipelines = new Map<string, GPURenderPipeline>();
   /** Compiled once, shared by stats() and statsCrop() (verify-only). */
   private histogramPipelineCache: GPUComputePipeline | null = null;
   /** Compiled once, shared by scopeSamples(). */
@@ -2193,6 +2196,30 @@ export class GraphRenderer {
     return pipeline;
   }
 
+  /**
+   * 16-bit export encode pipeline (renderToPixels16): the very same
+   * ENCODE_SHADER / ENCODE_SHADER_P3 strings as exportEncodePipeline — same
+   * matrix, same clamp (the gamut clip), same exact sRGB curve — compiled for
+   * an rgba16float target instead of rgba8unorm, so the 16-bit exit never
+   * passes through 8 bits. Separate cache so exportEncodePipelineCacheSize and
+   * the 8-bit pipelines stay exactly as they were.
+   */
+  private exportEncode16Pipeline(colorSpace: ExportColorSpace): GPURenderPipeline {
+    const shaderId = colorSpace === 'p3' ? 'encode16/p3' : 'encode16/srgb';
+    let pipeline = this.exportEncode16Pipelines.get(shaderId);
+    if (!pipeline) {
+      const module = this.device.createShaderModule({ code: colorSpace === 'p3' ? ENCODE_SHADER_P3 : ENCODE_SHADER });
+      void assertShaderCompiles(module, shaderId);
+      pipeline = this.device.createRenderPipeline({
+        layout: 'auto',
+        vertex: { module, entryPoint: 'vs' },
+        fragment: { module, entryPoint: 'fs', targets: [{ format: 'rgba16float' }] },
+      });
+      this.exportEncode16Pipelines.set(shaderId, pipeline);
+    }
+    return pipeline;
+  }
+
   /** Clamp-to-edge bilinear sampler — the resample pass's only non-integer-coordinate read. */
   private resampleSampler(): GPUSampler {
     this.resampleSamplerCache ??= this.device.createSampler({
@@ -3009,6 +3036,129 @@ export class GraphRenderer {
         out.set(padded.subarray(y * bytesPerRow, y * bytesPerRow + width * 4), y * width * 4);
       }
       buffer.unmap();
+      return { data: out, width, height };
+    } finally {
+      for (const t of temps) this.destroyTexture(t);
+      for (const b of tempBuffers) this.destroyBuffer(b);
+      this.destroySteps(steps);
+    }
+  }
+
+  /**
+   * 16-bit export readback (docs/spec/features-next-2.md §G 2–5): the same
+   * plan at the same size with the same output encode as renderToPixels
+   * (same upload, recordExportChain, and the same encode shader strings for
+   * `colorSpace`), but the encode pass writes rgba16float and the result is
+   * read back as half floats and quantized to round(clamp(x, 0, 1) × 65535)
+   * — never through 8 bits. renderToPixels adds no dithering at its exit
+   * (rgba8unorm's own round-to-nearest is the only quantization), so this
+   * path adds none either: the half-float encode already carries ~11 bits
+   * near white, and dithering would break the "round to 8-bit equals the
+   * 8-bit export" property.
+   *
+   * Returns tightly packed RGB (3 channels, no alpha). The readback runs in
+   * bands of whole rows through ONE reused MAP_READ buffer of at most
+   * `maxBandBytes` (default READBACK16_MAX_BAND_BYTES; 256-aligned rows), each
+   * band converted straight into the result, so peak CPU memory is about one
+   * band plus the result. The chain's own textures are freed right after the
+   * encode is submitted (destroy() waits for submitted work), leaving only
+   * the encoded target alive during the readback. Every stage — allocation
+   * (out-of-memory / validation error scopes), mapping, conversion — rejects
+   * on failure, and the finally frees every temporary texture and buffer.
+   *
+   * `faultAtBand` is verify-only fault injection: throw after mapping that
+   * band, to prove the cleanup path (scripts/verify-readback16.mjs).
+   */
+  async renderToPixels16(
+    image: PreparedImage,
+    plan: RenderPlan,
+    colorSpace: ExportColorSpace = 'srgb',
+    opts: { maxBandBytes?: number; faultAtBand?: number } = {}
+  ): Promise<{ data: Uint16Array<ArrayBuffer>; width: number; height: number }> {
+    const { device } = this;
+    const { width, height } = GraphRenderer.baseDims(plan, image.width, image.height);
+    // validates the size and the band cap BEFORE anything is allocated
+    const bands = planBands(width, height, opts.maxBandBytes);
+    let temps: GPUTexture[] = [];
+    const tempBuffers: GPUBuffer[] = [];
+    let steps: ExecStep[] = [];
+    const makeTarget = (format: GPUTextureFormat, usage: number) => {
+      const t = this.createTexture({ size: [width, height], format, usage });
+      temps.push(t);
+      return t;
+    };
+    // Synchronous GPU work inside one pair of error scopes, popped right
+    // away: no await happens between push and pop, so no other request's
+    // calls can land in these scopes.
+    const guarded = async (stage: string, work: () => void) => {
+      device.pushErrorScope('out-of-memory');
+      device.pushErrorScope('validation');
+      let failure: { error: unknown } | null = null;
+      try {
+        work();
+      } catch (error) {
+        failure = { error };
+      }
+      // always pop both scopes, even when `work` threw
+      const [validation, oom] = await Promise.all([device.popErrorScope(), device.popErrorScope()]);
+      if (failure) throw failure.error;
+      const err = oom ?? validation;
+      if (err) throw new Error(`renderToPixels16 (${stage}): ${err.message}`);
+    };
+    try {
+      let target!: GPUTexture;
+      await guarded('render', () => {
+        const source = this.uploadExportSource(image);
+        temps.push(source);
+        steps = this.resolveSteps(plan, width, height);
+        const encoder = device.createCommandEncoder();
+        const linear = this.recordExportChain(encoder, image, plan, source, steps, makeTarget, tempBuffers);
+        target = makeTarget('rgba16float', GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC);
+        this.addPass(encoder, target.createView(), this.exportEncode16Pipeline(colorSpace), [
+          { binding: 0, resource: linear },
+        ]);
+        device.queue.submit([encoder.finish()]);
+      });
+      // Only the encoded target is needed from here on.
+      for (const t of temps) if (t !== target) this.destroyTexture(t);
+      temps = [target];
+      for (const b of tempBuffers.splice(0)) this.destroyBuffer(b);
+      this.destroySteps(steps);
+      steps = [];
+
+      let buffer!: GPUBuffer;
+      await guarded('readback buffer', () => {
+        buffer = this.createBuffer({ size: bands.bufferSize, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+        tempBuffers.push(buffer);
+      });
+      const out = new Uint16Array(width * height * 3);
+      const rowHalves = bands.bytesPerRow / 2;
+      for (const [index, band] of bands.bands.entries()) {
+        const size = bands.bytesPerRow * band.rows;
+        await guarded('band copy', () => {
+          const encoder = device.createCommandEncoder();
+          encoder.copyTextureToBuffer(
+            { texture: target, origin: [0, band.y, 0] },
+            { buffer, bytesPerRow: bands.bytesPerRow, rowsPerImage: band.rows },
+            [width, band.rows]
+          );
+          device.queue.submit([encoder.finish()]);
+        });
+        await buffer.mapAsync(GPUMapMode.READ, 0, size);
+        try {
+          if (index === opts.faultAtBand) throw new Error(`renderToPixels16: injected fault at band ${index}`);
+          convertHalfRowsToRgb16(
+            new Uint16Array(buffer.getMappedRange(0, size)),
+            rowHalves,
+            width,
+            band.rows,
+            out,
+            band.y * width * 3
+          );
+        } finally {
+          buffer.unmap();
+        }
+      }
       return { data: out, width, height };
     } finally {
       for (const t of temps) this.destroyTexture(t);
