@@ -109,3 +109,10 @@ it('export.format survives an updateSettings round trip and a partial export upd
   const persisted = JSON.parse(await readFile(join(dir, 'settings.json'), 'utf8'));
   expect(persisted.export).toMatchObject({ quality: 70, format: 'tiff' });
 });
+
+it("keeps the 'adobergb' color space in the export defaults and in presets, and falls back to sRGB on an unknown one", async () => {
+  const { sanitizeSettings } = await import('./settings');
+  const s = sanitizeSettings({ export: { colorSpace: 'adobergb' }, exportPresets: [{ name: 'print', colorSpace: 'adobergb' }] });
+  expect([s.export.colorSpace, s.exportPresets[0]!.colorSpace]).toEqual(['adobergb', 'adobergb']);
+  expect(sanitizeSettings({ export: { colorSpace: 'prophoto' } }).export.colorSpace).toBe('srgb');
+});

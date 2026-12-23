@@ -2,7 +2,7 @@
  * Export encoder (REBUILD-SPEC §15) — main-process side.
  *
  * The renderer runs the graph at full resolution and reads back display-
- * encoded pixels (sRGB or Display P3 primaries, per `req.colorSpace`); this
+ * encoded pixels (in the primaries and curve of `req.colorSpace`); this
  * module packages them with sharp: optional long-edge resize, optional
  * output sharpening (exportSharpen.ts), then by the output path's extension
  * (shared/exportFormat.ts):
@@ -18,15 +18,23 @@
  * matches the preview/export GPU pass exactly. sharp's `withIccProfile`
  * TRANSFORMS from an assumed source profile as well as attaching, so the
  * source image is built by exportIcc.ts such that the transform is the
- * identity for both sRGB and P3 (S0; docs/decisions/0007). A 16-bit sRGB
- * TIFF has no such identity in sharp and gets its profile appended to the
- * finished file instead (tiffIccTag.ts).
+ * identity for both sRGB and P3 (S0; docs/decisions/0007). There is no such
+ * identity for AdobeRGB, whose JPEG/PNG passes its profile through a tagged
+ * intermediate image (exportIcc.ts), nor for a 16-bit sRGB or AdobeRGB TIFF,
+ * which gets its profile appended to the finished file (tiffIccTag.ts).
  * Orientation is baked into the pixels (applied once at decode), so no
  * Orientation tag is written.
  */
 import { rename, rm, stat } from 'node:fs/promises';
 import sharp, { type OutputInfo, type Sharp } from 'sharp';
-import { exportSourceImage, exportSourceImageRgb8, iccProfileName, srgbIccProfileBytes } from './exportIcc';
+import {
+  adobeRgbIccProfileBytes,
+  exportSourceImage,
+  exportSourceImageRgb8,
+  iccProfileName,
+  srgbIccProfileBytes,
+  taggedAdobeRgbImage,
+} from './exportIcc';
 import { sharpenParams } from './exportSharpen';
 import { buildReproductionInfo, buildXmpPacket, cameraXmpProperties, exposureTime, rational, reproductionXmpProperties } from './exportXmp';
 import { claimWithoutOverwrite, tempPathFor } from './noOverwrite';
@@ -124,6 +132,8 @@ function buildExif(meta: ExportExifMeta, policy: ExportMetadataPolicy): Record<s
  * the sharpen always runs on 8-bit pixels (see exportSharpen.ts for why);
  * sRGB stays one pipeline, while Display P3 is resized and sharpened in
  * 8-bit, read back, and only then widened to 16-bit for its attach-only ICC.
+ * AdobeRGB always takes that read-back, so its stored pixels are what an sRGB
+ * export would store, and comes back with its profile already attached.
  */
 async function preparedSource(req: ExportEncodeRequest): Promise<Sharp> {
   const { width, height, maxDim } = req;
@@ -133,12 +143,15 @@ async function preparedSource(req: ExportEncodeRequest): Promise<Sharp> {
     maxDim && maxDim > 0 && maxDim < Math.max(width, height)
       ? img.resize({ width: maxDim, height: maxDim, fit: 'inside', withoutEnlargement: true })
       : img;
-  if (!sharpen) return resize(exportSourceImage(req.data, width, height, colorSpace));
+  if (!sharpen && colorSpace !== 'adobergb') return resize(exportSourceImage(req.data, width, height, colorSpace));
   // sharp always applies `sharpen` after `resize`, whatever the call order.
-  const sharpened = resize(exportSourceImage(req.data, width, height, 'srgb')).sharpen(sharpen);
-  if (colorSpace === 'srgb') return sharpened;
-  const { data, info } = await sharpened.raw().toBuffer({ resolveWithObject: true });
-  return exportSourceImageRgb8(new Uint8Array(data.buffer, data.byteOffset, data.length), info.width, info.height, colorSpace);
+  const resized = resize(exportSourceImage(req.data, width, height, 'srgb'));
+  const finished = sharpen ? resized.sharpen(sharpen) : resized;
+  if (colorSpace === 'srgb') return finished;
+  const { data, info } = await finished.raw().toBuffer({ resolveWithObject: true });
+  const rgb = new Uint8Array(data.buffer, data.byteOffset, data.length);
+  if (colorSpace === 'adobergb') return taggedAdobeRgbImage(rgb, info.width, info.height);
+  return exportSourceImageRgb8(rgb, info.width, info.height, colorSpace);
 }
 
 async function buildPipeline(req: ExportEncodeRequest, parts: MetadataParts): Promise<Sharp> {
@@ -155,8 +168,8 @@ async function buildPipeline(req: ExportEncodeRequest, parts: MetadataParts): Pr
   // policy — it's correctness (which primaries the pixel bytes mean), not
   // descriptive metadata, so 'none' does not affect it. It is attached
   // without changing the pixels only because exportSourceImage set the
-  // source up that way.
-  img = img.withIccProfile(iccProfileName(colorSpace));
+  // source up that way (an AdobeRGB source already carries its profile).
+  if (colorSpace !== 'adobergb') img = img.withIccProfile(iccProfileName(colorSpace));
   if (parts.camera && policy !== 'none' && req.meta) img = img.withExif(buildExif(req.meta, policy));
   // Reproduction info (spec H): its own XMP packet; the EXIF block and the
   // ICC profile above are the same with or without it.
@@ -174,9 +187,9 @@ async function buildPipeline(req: ExportEncodeRequest, parts: MetadataParts): Pr
  * sharpen's LabS round trip, see exportSharpen.ts), always written as
  * `rgb16` with deflate + horizontal predictor (sharp's TIFF default is JPEG,
  * which is 8-bit). sharp treats 16-bit input as Display P3, so
- * `withIccProfile('p3')` only attaches; sRGB gets no profile here and the
- * caller appends one to the finished file (tiffIccTag.ts). `quality` is not
- * used.
+ * `withIccProfile('p3')` only attaches; sRGB and AdobeRGB get no profile here
+ * and the caller appends one to the finished file (tiffIccTag.ts). `quality`
+ * is not used.
  */
 function buildTiffPipeline(req: ExportEncodeRequest, parts: MetadataParts): Sharp {
   const { width, height, maxDim } = req;
@@ -362,8 +375,8 @@ function withReproduction(
 
 /**
  * A TIFF is ALWAYS written to a hidden temp file next to the destination
- * (unlike JPEG/PNG, also for a single export or the CLI): the sRGB profile
- * is appended to the finished file (spec G6), and a failure at any stage —
+ * (unlike JPEG/PNG, also for a single export or the CLI): the sRGB or
+ * AdobeRGB profile is appended to the finished file (spec G6), and a failure at any stage —
  * encode, profile append, claim — must leave neither a partial file nor the
  * temp file (G5). The final name is then claimed without overwrite for a
  * batch, or by a rename over the target (replacing it, as JPEG/PNG do) for
@@ -375,7 +388,9 @@ async function encodeTiff(req: ExportEncodeRequest, hooks: EncodeHooks | undefin
     const { want, info, warnings } = wantedMetadata(req, appVersion);
     const encoded = await encodeWithFallback(want, hooks, (parts) => buildTiffPipeline(req, parts).toFile(tmp));
     await hooks?.onStage?.('encoded');
-    if ((req.colorSpace ?? 'srgb') === 'srgb') await appendIccProfileTag(tmp, await srgbIccProfileBytes());
+    const colorSpace = req.colorSpace ?? 'srgb';
+    if (colorSpace === 'adobergb') await appendIccProfileTag(tmp, adobeRgbIccProfileBytes());
+    else if (colorSpace === 'srgb') await appendIccProfileTag(tmp, await srgbIccProfileBytes());
     await hooks?.onStage?.('icc-attached');
     const { size } = await stat(tmp);
     if (req.noOverwrite && hooks?.beforeClaim) await hooks.beforeClaim();

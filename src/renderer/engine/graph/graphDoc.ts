@@ -78,7 +78,7 @@ import {
 } from './localToneNode';
 import { REROUTE_KIND } from './rerouteNode';
 import { anchorPerspectiveMap, maskShapeAnchorToOutput, maskShapeOutputToAnchor, spotAnchorToOutput, spotOutputToAnchor } from './anchorSpace';
-import { isExportSharpen, type ExportColorSpace, type ExportMetadataPolicy, type ExportSharpen, type PhotoFlag } from '../../../../shared/ipc';
+import { isExportColorSpace, isExportSharpen, type ExportColorSpace, type ExportMetadataPolicy, type ExportSharpen, type PhotoFlag } from '../../../../shared/ipc';
 // Type-only — presetFamilies.ts imports runtime symbols (DEVELOP_KIND etc.)
 // FROM this module, so a value-level import back here would be circular;
 // `import type` is erased at compile time and carries no runtime edge.
@@ -345,6 +345,7 @@ export interface ExportOverrides {
   quality?: number;
   maxDim?: number | null;
   metadata?: ExportMetadataPolicy;
+  /** 'adobergb' is stored under another key on disk (serializeExportOverrides). */
   colorSpace?: ExportColorSpace;
   /** Output sharpening (docs/spec/features-next-2.md F). */
   sharpen?: ExportSharpen;
@@ -454,16 +455,32 @@ export function sanitizeExportOverrides(raw: unknown, nodeId: string): ExportOve
     out.metadata = src.metadata;
   }
   if (src.colorSpace !== undefined) {
-    if (src.colorSpace !== 'srgb' && src.colorSpace !== 'p3') {
-      throw new Error(`${nodeId}.export.colorSpace must be srgb|p3`);
-    }
+    if (!isExportColorSpace(src.colorSpace)) throw new Error(`${nodeId}.export.colorSpace must be srgb|p3|adobergb`);
     out.colorSpace = src.colorSpace;
+  }
+  // The on-disk form of 'adobergb' (serializeExportOverrides). A colorSpace
+  // next to it was set later by a build that does not know the key, so it wins.
+  if (out.colorSpaceExt === 'adobergb') {
+    out.colorSpace ??= 'adobergb';
+    delete out.colorSpaceExt;
   }
   if (src.sharpen !== undefined) {
     if (!isExportSharpen(src.sharpen)) throw new Error(`${nodeId}.export.sharpen must be none|low|standard|high`);
     out.sharpen = src.sharpen;
   }
   return out;
+}
+
+/**
+ * An output's on-disk `export`: 'adobergb' goes under `colorSpaceExt`. Builds
+ * before it reject a look whose `colorSpace` is not srgb|p3, but keep and
+ * ignore a key they do not know, so there the output just inherits its color
+ * space. Any other overrides ⇒ the same bytes as before 'adobergb' existed.
+ */
+function serializeExportOverrides(overrides: ExportOverrides): Record<string, unknown> {
+  if (overrides.colorSpace !== 'adobergb') return { ...overrides };
+  const { colorSpace, ...rest } = overrides;
+  return { ...rest, colorSpaceExt: colorSpace };
 }
 
 export function defaultParams(
@@ -1016,7 +1033,7 @@ export function serializeGraphDoc(
           ...(n.disabled ? { disabled: true } : {}),
           ...(n.blendMode !== undefined && n.blendMode !== 'normal' && n.blendMode !== '' ? { blendMode: n.blendMode } : {}),
           ...(n.name !== undefined ? { name: n.name } : {}),
-          ...(n.export ? { export: n.export } : {}),
+          ...(n.export ? { export: serializeExportOverrides(n.export) } : {}),
           ...(n.link ? { link: n.link } : {}),
         };
       }),

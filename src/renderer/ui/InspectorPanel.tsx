@@ -39,7 +39,7 @@ import { IMAGE_KIND, imageBaseName } from '../engine/graph/imageNode';
 import { defaultExternalParams, EXTERNAL_KIND } from '../engine/graph/externalNode';
 import { defaultDenoiseParams, DENOISE_KIND } from '../engine/graph/denoiseNode';
 import { denoiseModelSizeLabel } from '../../../shared/denoiseModel';
-import { EXPORT_SHARPEN_VALUES } from '../../../shared/ipc';
+import { EXPORT_COLOR_SPACES, EXPORT_SHARPEN_VALUES } from '../../../shared/ipc';
 import { defaultLutParams, LUT_KIND } from '../engine/graph/lutNode';
 import { defaultLocalToneParams, LOCALTONE_KIND, LOCALTONE_SIGMA_R_DEFAULT } from '../engine/graph/localToneNode';
 import { REROUTE_KIND } from '../engine/graph/rerouteNode';
@@ -1148,10 +1148,6 @@ function RepairSheetSection({ spotCount }: { spotCount: number }) {
 }
 
 const EXPORT_METADATA = ['all', 'minimal', 'none'].map((id) => ({ id, label: capitalized(id) }));
-const EXPORT_COLOR_SPACES = [
-  { id: 'srgb', label: 'sRGB' },
-  { id: 'p3', label: 'Display P3' },
-];
 
 /** One export override: the checkbox that pins it, and its control while it is pinned. */
 function OverrideRow({
@@ -1281,13 +1277,19 @@ function ExportOverridesSection({ node }: { node: GraphNode }) {
         onToggle={(on) => toggle('colorSpace', on, dialogDefaults.colorSpace)}
       >
         {overrides.colorSpace !== undefined && (
-          <Segmented
+          // a Select, like Sharpen: the names do not fit side by side in the value column
+          <Select
             aria-label="Color Space"
             data-testid="export-override-colorspace"
-            items={EXPORT_COLOR_SPACES}
             value={overrides.colorSpace}
-            onChange={(id) => pick('colorSpace', id as ExportOverrides['colorSpace'])}
-          />
+            onChange={(ev) => pick('colorSpace', ev.target.value as ExportOverrides['colorSpace'])}
+          >
+            {EXPORT_COLOR_SPACES.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.label}
+              </option>
+            ))}
+          </Select>
         )}
       </OverrideRow>
       <OverrideRow

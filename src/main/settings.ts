@@ -24,6 +24,7 @@ import {
   type ExportSettingsShape,
   type ExportSharpen,
   type Settings,
+  isExportColorSpace,
   isExportSharpen,
 } from '../../shared/ipc';
 import { isExportFormat } from '../../shared/exportFormat';
@@ -64,7 +65,7 @@ function sanitizeExportSettings(raw: unknown): ExportSettingsShape {
   const metadata: ExportMetadataPolicy =
     src.metadata === 'all' || src.metadata === 'minimal' || src.metadata === 'none' ? src.metadata : defaults.metadata;
   const colorSpace: ExportColorSpace =
-    src.colorSpace === 'srgb' || src.colorSpace === 'p3' ? src.colorSpace : defaults.colorSpace;
+    isExportColorSpace(src.colorSpace) ? src.colorSpace : defaults.colorSpace;
   // Absent (a settings.json or preset from before output sharpening) or
   // invalid → 'none', which exports byte-identically to before.
   const sharpen: ExportSharpen = isExportSharpen(src.sharpen) ? src.sharpen : 'none';
