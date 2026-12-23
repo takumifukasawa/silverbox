@@ -31,6 +31,7 @@ import {
 import { WGSL_SRGB_TO_WORK, WGSL_WORK_TO_P3, WGSL_WORK_TO_SRGB, WGSL_WORKING_LUMA, WORKING_LUMA } from '../color/workingSpace';
 import { buildLutStripPixels, type CubeLut3D } from '../color/lutCube';
 import { WGSL_SRGB_DECODE, WGSL_SRGB_ENCODE } from '../graph/wgslCommon';
+import { WGSL_BLEND_MODES } from '../graph/blendModes';
 import type { DenoiseRunResult, ExportColorSpace, ExternalToolResult } from '../../../../shared/ipc';
 import { DENOISE_MODEL_SHA256 } from '../../../../shared/denoiseModel';
 import {
@@ -676,23 +677,36 @@ fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {
 }
 `;
 
+/**
+ * Blend pass: out = mix(a, r, t) with r = b for normal (params.y == 0 — the
+ * exact same mix(a.rgb, b.rgb, params.x) the pass always computed, so a
+ * normal blend stays bit-exact) or r = blendModeRgb(a, b, mode) for any
+ * other mode (blendModes.ts, shared with the masked variant below and
+ * mirrored by cpuEvalPlan).
+ */
 const BLEND_SHADER = /* wgsl */ `
 @group(0) @binding(0) var srcA: texture_2d<f32>;
 @group(0) @binding(1) var srcB: texture_2d<f32>;
 @group(0) @binding(2) var<uniform> params: vec4f;
 ${FULLSCREEN_VS}
+${WGSL_BLEND_MODES}
 @fragment
 fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {
   let a = textureLoad(srcA, vec2i(pos.xy), 0);
   let b = textureLoad(srcB, vec2i(pos.xy), 0);
-  return vec4f(mix(a.rgb, b.rgb, params.x), 1.0);
+  var r = b.rgb;
+  if (params.y > 0.5) {
+    r = blendModeRgb(a.rgb, b.rgb, u32(params.y + 0.5));
+  }
+  return vec4f(mix(a.rgb, r, params.x), 1.0);
 }
 `;
 
 /**
- * Blend with an optional mask input (masks milestone): out = mix(a, b,
+ * Blend with an optional mask input (masks milestone): out = mix(a, r,
  * maskValue.r * factor), where `factor` is the blend's own uniform (params.x
- * — now acting as an adjustment strength when a mask is connected). A
+ * — now acting as an adjustment strength when a mask is connected) and `r`
+ * is b or the blend-mode result, exactly as in BLEND_SHADER. A
  * separate pipeline (rather than an always-3-texture BLEND_SHADER) keeps the
  * unmasked path's bind group layout — and every existing masked-blend-free
  * render — completely unchanged.
@@ -703,13 +717,18 @@ const BLEND_MASK_SHADER = /* wgsl */ `
 @group(0) @binding(2) var srcMask: texture_2d<f32>;
 @group(0) @binding(3) var<uniform> params: vec4f;
 ${FULLSCREEN_VS}
+${WGSL_BLEND_MODES}
 @fragment
 fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {
   let a = textureLoad(srcA, vec2i(pos.xy), 0);
   let b = textureLoad(srcB, vec2i(pos.xy), 0);
   let m = textureLoad(srcMask, vec2i(pos.xy), 0);
   let t = clamp(m.r * params.x, 0.0, 1.0);
-  return vec4f(mix(a.rgb, b.rgb, t), 1.0);
+  var r = b.rgb;
+  if (params.y > 0.5) {
+    r = blendModeRgb(a.rgb, b.rgb, u32(params.y + 0.5));
+  }
+  return vec4f(mix(a.rgb, r, t), 1.0);
 }
 `;
 

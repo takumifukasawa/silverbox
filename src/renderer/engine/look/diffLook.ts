@@ -441,6 +441,7 @@ function diffNodeParams(out: string[], id: string, a: GraphNode, b: GraphNode): 
       return;
     case BLEND_KIND:
       diffParamDefs(out, id, BLEND_PARAM_DEFS, a.params ?? {}, b.params ?? {});
+      strPush(out, `${id}: blendMode`, a.blendMode ?? 'normal', b.blendMode ?? 'normal');
       return;
     default:
       if (isOpKind(a.kind)) diffParamDefs(out, id, OPS[a.kind].params, a.params ?? {}, b.params ?? {});
