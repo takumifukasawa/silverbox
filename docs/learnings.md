@@ -54,3 +54,8 @@
 - 症状: 部品が消えるときに React の木がまるごと外れ、画面が空になる。verify では `window.__debug` が undefined になる。型検査は通る。
 - 原因: 同梱の Chromium の `scrollIntoView` は Promise を返す。波括弧の無い矢印関数だと、それが effect の後始末の関数として React に渡り、呼び出しで例外になる。
 - 対処 / 再発したら: effect の中の DOM の呼び出しは波括弧で囲み、何も返さない。
+
+## 2026-12-24 写真の切り替え中は `imagePath` と編集中の内容が別の写真を指す
+- 症状: 前の写真の編集が次の写真に入る、前の写真の look に次の写真の `photo` / `fingerprint` が書かれる。PC の負荷が高いときだけ画面検査が落ちる（verify-reroute の「the look file feeds the output exactly once」など）。
+- 原因: `openImageByPath` は `imagePath` を先に新しい写真へ変え、`graph` / `currentLookPath` / `sidecar*` は読み込みが終わるまで前の写真のまま残す。読み込みに失敗すると、その状態が続く。プロジェクトの切り替えでは、`project` が変わってから最初の写真の読み込みが始まるまで、前のプロジェクトの写真が `ready` のまま残る。
+- 対処 / 再発したら: `src/renderer/store/appStore.ts` で編集中の内容の持ち主を知るときは `imagePath` でなく `documentPhoto(state)` を使う。`await` をまたぐ処理は、前に `documentToken(get())` を取り、後で `isOpenDocument(token)` を確かめる。順序を固定した再現は `src/renderer/store/appStore.photoSwitch.test.ts`。画面検査でプロジェクトを切り替えた後は、`projectState().dir` と `ready` だけでなく `folderState().currentPath` が新しい写真になるまで待つ。

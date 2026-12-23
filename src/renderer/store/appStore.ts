@@ -309,6 +309,14 @@ interface AppState {
    */
   currentLookPath: string | null;
   /**
+   * The photo the open document (`graph`, `currentLookPath`, `sidecar*`,
+   * `lastSidecarText`) belongs to while `imagePath` does not say so: an open
+   * moves `imagePath` to the new photo first, and the document follows only
+   * when the load succeeds. Null while `imageStatus` is 'ready' (then it is
+   * `imagePath`'s own) or nothing was open. Read it through documentPhoto().
+   */
+  departingPhoto: DocumentPhoto | null;
+  /**
    * Legacy-adjacent-sidecar import offer (project-storage migration,
    * coupling point 7): set when the just-opened photo has no look yet in
    * the active project but an old `<image>.silverbox.json` sits next to it
@@ -2180,8 +2188,78 @@ async function loadAcrLookAssetCached(): Promise<AcrLookAsset | null> {
 // capture-then-write; only what happens with the *result* differs (see each
 // one's own guard).
 
+/** The photo an open document belongs to, with the `source` its look file records. */
+interface DocumentPhoto {
+  imagePath: string;
+  source: SidecarSource;
+}
+
+/** Which photo the open document belongs to — not always `imagePath`, see AppState.departingPhoto. */
+function documentPhoto(state: AppState): DocumentPhoto | null {
+  const { imageStatus, imagePath, fileName, image } = state;
+  if (imageStatus !== 'ready') return state.departingPhoto;
+  if (!imagePath || !fileName) return null;
+  return {
+    imagePath,
+    source: {
+      fileName,
+      ...(image?.capture?.cameraModel ? { cameraModel: image.capture.cameraModel } : {}),
+      kind: isRawFileName(fileName) ? 'raw' : 'jpg',
+    },
+  };
+}
+
+/** Counts document replacements (openImageByPath's success commit), so that A → B → A is not mistaken for "still the same A". */
+let documentGeneration = 0;
+
+/** Identity of the open document: take one before an await, ask isOpenDocument after it. */
+interface DocumentToken {
+  generation: number;
+  imagePath: string | null;
+  lookPath: string | null;
+}
+
+function documentToken(state: AppState): DocumentToken {
+  return { generation: documentGeneration, imagePath: documentPhoto(state)?.imagePath ?? null, lookPath: state.currentLookPath };
+}
+
+/** True while the store still holds the document `token` was taken from. */
+function isOpenDocument(token: DocumentToken): boolean {
+  const now = documentToken(useAppStore.getState());
+  return now.generation === token.generation && now.imagePath === token.imagePath && now.lookPath === token.lookPath;
+}
+
+/** The project directory a look path lies in (`<dir>/looks/<name>.json`), or null for an adjacent sidecar. */
+function lookProjectDir(lookPath: string): string | null {
+  return /^(.*)\/looks\/[^/]+$/.exec(lookPath)?.[1] ?? null;
+}
+
+/**
+ * Saves of one look file run one after another, in the order they were
+ * asked for, and an open waits for them before it reads the file: A → B → A
+ * must show the edit A's own flush is still writing.
+ */
+const lookSaves = new Map<string, Promise<unknown>>();
+function queueLookSave<T>(lookPath: string, save: () => Promise<T>): Promise<T> {
+  const previous = lookSaves.get(lookPath);
+  const run = previous ? previous.then(save, save) : save();
+  lookSaves.set(lookPath, run);
+  const done = (): void => {
+    if (lookSaves.get(lookPath) === run) lookSaves.delete(lookPath);
+  };
+  run.then(done, done);
+  return run;
+}
+async function lookSavesSettled(lookPath: string): Promise<void> {
+  while (lookSaves.has(lookPath)) await lookSaves.get(lookPath)!.catch(() => undefined);
+}
+
+/** Look file a change notice named while its own photo was being read again; that open re-checks it once it is done. */
+let lookChangedDuringReopen: string | null = null;
+
 /** Pure snapshot of everything saveGraph needs to serialize ONE photo's look. */
 interface GraphSaveSnapshot {
+  document: DocumentToken;
   imagePath: string;
   currentLookPath: string;
   source: SidecarSource;
@@ -2192,12 +2270,12 @@ interface GraphSaveSnapshot {
   sidecarUnknownFields: Record<string, unknown> | null;
   sidecarFingerprint: string | null;
   sidecarPhotoAtOpen: string | null;
-  project: ActiveProject | null;
+  projectDir: string | null;
 }
 
 /**
  * Capture step — mirrors saveGraph's own early-return guard exactly
- * (`imagePath`/`fileName`/`sidecarUnreadable`/`currentLookPath`), so a caller
+ * (`documentPhoto`/`sidecarUnreadable`/`currentLookPath`), so a caller
  * gets `null` in precisely the cases saveGraph itself would silently no-op
  * for. Callers that stand in for the debounced autosave timer (rather than
  * an explicit save) additionally check `graphDirty && settings.autosaveSidecar`
@@ -2205,9 +2283,6 @@ interface GraphSaveSnapshot {
  */
 function captureGraphSaveSnapshot(state: AppState): GraphSaveSnapshot | null {
   const {
-    imagePath,
-    fileName,
-    image,
     graph,
     sidecarCreatedAt,
     sidecarRating,
@@ -2219,15 +2294,13 @@ function captureGraphSaveSnapshot(state: AppState): GraphSaveSnapshot | null {
     project,
     currentLookPath,
   } = state;
-  if (!imagePath || !fileName || sidecarUnreadable || !currentLookPath) return null;
+  const photo = documentPhoto(state);
+  if (!photo || sidecarUnreadable || !currentLookPath) return null;
   return {
-    imagePath,
+    document: documentToken(state),
+    imagePath: photo.imagePath,
     currentLookPath,
-    source: {
-      fileName,
-      ...(image?.capture?.cameraModel ? { cameraModel: image.capture.cameraModel } : {}),
-      kind: isRawFileName(fileName) ? 'raw' : 'jpg',
-    },
+    source: photo.source,
     graph,
     sidecarCreatedAt,
     sidecarRating,
@@ -2235,7 +2308,9 @@ function captureGraphSaveSnapshot(state: AppState): GraphSaveSnapshot | null {
     sidecarUnknownFields,
     sidecarFingerprint,
     sidecarPhotoAtOpen,
-    project,
+    // The look's own project: a project switch replaces `project` before the
+    // old project's document is gone.
+    projectDir: project ? (lookProjectDir(currentLookPath) ?? project.dir) : null,
   };
 }
 
@@ -2270,16 +2345,25 @@ const BATCH_EXTERNAL_WARNING = 'external node(s) skipped — external commands n
  * it captured is still the store's current photo before applying it (see
  * saveGraph and flushPendingAutosave).
  */
-async function writeGraphSaveSnapshot(
-  snapshot: GraphSaveSnapshot
-): Promise<{ createdAt: string; fingerprint: string | null; photo: string | null; content: string }> {
+function writeGraphSaveSnapshot(snapshot: GraphSaveSnapshot): Promise<GraphSaveResult> {
+  return queueLookSave(snapshot.currentLookPath, () => writeGraphSaveSnapshotNow(snapshot));
+}
+
+interface GraphSaveResult {
+  createdAt: string;
+  fingerprint: string | null;
+  photo: string | null;
+  content: string;
+}
+
+async function writeGraphSaveSnapshotNow(snapshot: GraphSaveSnapshot): Promise<GraphSaveResult> {
   const createdAt = snapshot.sidecarCreatedAt ?? new Date().toISOString();
   // `photo` (project-storage migration): only meaningful inside a project —
   // see saveGraph's own doc comment on this and the fingerprint fallback
   // below, which this mirrors exactly.
-  const photo = snapshot.project ? relativizeProjectPath(snapshot.project.dir, snapshot.imagePath) : undefined;
+  const photo = snapshot.projectDir !== null ? relativizeProjectPath(snapshot.projectDir, snapshot.imagePath) : undefined;
   let fingerprint = snapshot.sidecarFingerprint ?? undefined;
-  if (snapshot.project && photo !== undefined && (fingerprint === undefined || snapshot.sidecarPhotoAtOpen !== photo)) {
+  if (photo !== undefined && (fingerprint === undefined || snapshot.sidecarPhotoAtOpen !== photo)) {
     fingerprint = (await computeFingerprintCached(snapshot.imagePath)) ?? undefined;
   }
   const content = serializeGraphDoc(
@@ -2358,7 +2442,7 @@ function graphHasUnsavedDevelopLinkChange(state: AppState): boolean {
  * was silently lost, because nothing else ever gets another chance to save
  * it once the new open replaces `graph`/`imagePath` in memory.
  *
- * CALLER CONTRACT — do not call this for a same-path reopen. A first version
+ * CALLER CONTRACT — do not call this for a same-path reopen (isReopen). A first version
  * of this fix called it unconditionally from openImageByPath, including when
  * the path being opened is the SAME one already open; that write races the
  * reopen's OWN upcoming read of the identical look file and can hand it back
@@ -2400,29 +2484,14 @@ function flushPendingAutosave(state: AppState): Promise<void> {
   if (!state.settings.autosaveSidecar && !graphHasUnsavedDevelopLinkChange(state)) return Promise.resolve();
   const snapshot = captureGraphSaveSnapshot(state);
   if (!snapshot) return Promise.resolve();
-  // Epoch token (conductor review finding #2): `imagePath` equality alone
-  // can't tell "the session this flush belongs to" apart from "a LATER
-  // reopen of that same path" — e.g. A (dirty) → switch to B (this flush
-  // fires, fire-and-forget) → switch back to A before the write resolves.
-  // By the time it resolves, `imagePath` reads A again — coincidentally
-  // matching — even though a brand-new session now owns A. Snapshotting the
-  // current OpenSession epoch here and comparing it after the write closes
-  // that gap: any open (same path or not) constructed after this moment
-  // bumps the epoch, so a real "still current" check needs both this AND
-  // the imagePath check below (imagePath alone would wrongly apply a stale
-  // flush's bookkeeping onto a *different* photo that hasn't superseded the
-  // epoch yet — see openImageByPath, which constructs its OpenSession
-  // before calling this).
-  const epochAtCapture = OpenSession.currentEpoch();
   return writeGraphSaveSnapshot(snapshot).then((result) => {
     // The disk write already happened — that's the point, the edit is safe.
-    // Only the in-memory bookkeeping is stale if a newer session has since
-    // claimed the epoch, OR a different photo now owns `imagePath` (same
-    // idea as saveGraph's own post-write guard); skipping lastSidecarText
-    // here is correct too — the hot-reload watcher has re-armed onto the
-    // new photo's look by the time this resolves.
-    if (OpenSession.currentEpoch() !== epochAtCapture) return;
-    if (useAppStore.getState().imagePath !== snapshot.imagePath) return;
+    // The in-memory bookkeeping applies only while the document it was
+    // captured from is still the open one: another photo's document, or a
+    // later reopen of this same photo (A → B → A), must not get it. While B
+    // is still loading the document IS still A's, so A is marked clean here
+    // and nothing writes it a second time.
+    if (!isOpenDocument(snapshot.document)) return;
     useAppStore.setState({
       // An edit made while the write was in flight is not in the file: the
       // doc stays dirty for it (same rule as saveGraph).
@@ -2434,6 +2503,18 @@ function flushPendingAutosave(state: AppState): Promise<void> {
       sidecarHotReloadNotice: null,
     });
   });
+}
+
+/**
+ * True when opening `path` reads the open document's own look again rather
+ * than switching away from it. Not one: the previous open of `path` failed
+ * (the document is still another photo's), or the project changed under it
+ * (the same photo has another look file there).
+ */
+function isReopen(state: AppState, path: string): boolean {
+  if (state.imagePath !== path || documentPhoto(state)?.imagePath !== path) return false;
+  const dir = state.currentLookPath && lookProjectDir(state.currentLookPath);
+  return !dir || !state.project || dir === state.project.dir;
 }
 
 /**
@@ -2569,6 +2650,7 @@ function emptyPhotoFields(): Partial<AppState> {
     imageError: null,
     settingsReloading: false,
     currentLookPath: null,
+    departingPhoto: null,
     currentPhotoMissingNotice: null,
     graph: defaultGraphDoc(),
     graphDirty: false,
@@ -2613,7 +2695,7 @@ function emptyPhotoFields(): Partial<AppState> {
  * global-undo.md) — the direct successor of the old per-photo `pushHistory`
  * (whole-`GraphDoc` `past`/`future` arrays): `key` still coalesces a slider-
  * drag run into ONE entry, exactly as before, but the entry itself now lands
- * on the GLOBAL stack, tagged with the currently open photo (`target`) and a
+ * on the GLOBAL stack, tagged with the photo the document belongs to (`target`) and a
  * `kind`/`label` pair the undo/redo dispatcher and the tooltip surface use.
  * No-op (leaves the stack untouched) if no image is open — every call site
  * below only ever runs while one is, so this is defensive, not load-bearing.
@@ -2623,7 +2705,7 @@ function pushHistory(
   key: string | null,
   opts?: { kind?: GraphEntryKind; label?: string }
 ): { undoStack: UndoStackState } {
-  const target = s.imagePath;
+  const target = documentPhoto(s)?.imagePath;
   if (!target) return { undoStack: s.undoStack };
   const kind = opts?.kind ?? 'photo-edit';
   const label = opts?.label ?? 'Edit';
@@ -4553,8 +4635,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
     // EXTERNAL change, clobbering the just-pushed redo entry with a spurious
     // "Reload from disk" entry (caught by this feature's own verify script,
     // where the primary being a target is the COMMON case, not an edge one).
-    const openPath = get().imagePath;
-    const openWrite = writes.find((w) => w.photoPath === openPath);
+    const openWrite = writes.find((w) => w.lookPath === get().currentLookPath);
     if (openWrite) set({ lastSidecarText: openWrite.content });
     return { ok: true };
   };
@@ -4577,6 +4658,34 @@ export const useAppStore = create<AppState>((rawSet, get) => {
     const source = profileSource(profile);
     if (source === 'dcp' && profile.dcpPath && profile.dcpPath !== bakedDcpPath) void get().refreshDcpProfile();
     if (source === 'acrlook' && !acrLookBaked) void get().refreshAcrLook();
+  };
+
+  /**
+   * True when the open document is `photoPath`'s, in this look file. The
+   * photo path alone is not enough: right after a project switch the old
+   * project's document is still open, and both can list the same photo.
+   */
+  const holdsLook = (photoPath: string, lookPath: string): boolean =>
+    documentPhoto(get())?.imagePath === photoPath && get().currentLookPath === lookPath;
+
+  /**
+   * readAndParseSidecar for the open document's own look file. Null when
+   * there is none, or when another document is open by the time the read
+   * ends (another photo, or this one read again) — the text is not about
+   * that one. Read again when a save of ours finished meanwhile: the text may
+   * be from before it, and would look like an outside change.
+   */
+  const readOpenLook = async (): Promise<Awaited<ReturnType<typeof readAndParseSidecar>> | null> => {
+    const { image, currentLookPath } = get();
+    const openDoc = documentToken(get());
+    if (openDoc.imagePath === null || !image || !currentLookPath) return null;
+    for (;;) {
+      await lookSavesSettled(currentLookPath);
+      const known = get().lastSidecarText;
+      const result = await readAndParseSidecar(currentLookPath, image);
+      if (!isOpenDocument(openDoc)) return null;
+      if (get().lastSidecarText === known && !lookSaves.has(currentLookPath)) return result;
+    }
   };
 
   /** Why no snapshot action can run right now, or null. */
@@ -4663,7 +4772,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
 
     for (const row of project.photos) {
       const photoPath = resolveProjectPath(project.dir, row.path);
-      const isOpen = photoPath === get().imagePath && get().imageStatus === 'ready';
+      const isOpen = holdsLook(photoPath, `${project.dir}/looks/${row.look}`);
 
       if (isOpen) {
         const liveGraph = get().graph;
@@ -4873,7 +4982,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
       let anyMismatch = false;
       for (const row of project.photos) {
         const photoPath = resolveProjectPath(project.dir, row.path);
-        const isOpen = photoPath === get().imagePath && get().imageStatus === 'ready';
+        const isOpen = holdsLook(photoPath, `${project.dir}/looks/${row.look}`);
         let link: DevelopLink | undefined;
         if (isOpen) {
           link = get().graph.nodes.find((n) => n.kind === DEVELOP_KIND && n.link?.look === slug)?.link;
@@ -5002,6 +5111,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
   quickSessionDir: null,
   projectNotice: null,
   currentLookPath: null,
+  departingPhoto: null,
   legacySidecarImportNotice: null,
   relinkMismatchNotice: null,
   folderDir: null,
@@ -5099,15 +5209,20 @@ export const useAppStore = create<AppState>((rawSet, get) => {
     // Flushing here would write straight into the file this reopen's own
     // upcoming readSidecar is about to read, racing it.
     const priorState = get();
-    if (priorState.imagePath !== path) {
+    if (!isReopen(priorState, path)) {
       void flushPendingAutosave(priorState);
     }
     cancelAutosaveTimer();
+    // `imagePath` (or `imageStatus`) moves on below; the document stays the
+    // prior photo's until this open succeeds.
+    const departingPhoto = documentPhoto(priorState);
+    lookChangedDuringReopen = null;
     const fileName = path.split('/').pop() ?? path;
     const kind = isRawFileName(fileName) ? 'raw' : isJpegFileName(fileName) ? 'jpg' : null;
     if (!kind) {
       set({
         imageStatus: 'error',
+        departingPhoto,
         imageError: `unsupported file type: ${fileName}`,
         // Folder filmstrip (ROADMAP "nice to have"): exit folder-browsing by
         // default, same end-state the old top-of-function clear used to
@@ -5134,6 +5249,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
     // `finally` hasn't run yet.
     set({
       imageStatus: 'loading',
+      departingPhoto,
       fileName,
       imagePath: path,
       imageError: null,
@@ -5229,6 +5345,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
           const { project, look } = await session.guard(ensureProjectAndAddPhoto(path));
           projectPatch = project;
           watchPath = `${project.dir}/looks/${look}`;
+          await session.guard(lookSavesSettled(watchPath));
           sidecar = await session.guard(window.silverbox.readSidecar(watchPath));
           if (sidecar === null) {
             // No look for this photo yet in the active project — offer the
@@ -5300,6 +5417,15 @@ export const useAppStore = create<AppState>((rawSet, get) => {
         graph = validated.graph;
         sharedLookMissingNotice = validated.missingNotice;
       }
+      // An edit made to the previous photo while this one was loading: save it
+      // under its own name before its document is replaced (same rules as at
+      // the start of the switch), and drop a timer that would save THIS photo.
+      const replaced = get();
+      if (documentPhoto(replaced)?.imagePath !== path || replaced.currentLookPath !== watchPath) {
+        void flushPendingAutosave(replaced);
+      }
+      cancelAutosaveTimer();
+      documentGeneration++;
       // node ids of the previous doc must never alias into stale shaders
       clearCustomShaderArtifacts();
       mirrorShaderArtifactClear();
@@ -5340,6 +5466,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
         // unchanged for callers that don't care which path did it.
         openingPreview: null,
         imageStatus: 'ready',
+        departingPhoto: null,
         image,
         graph,
         graphDirty: false,
@@ -5436,6 +5563,10 @@ export const useAppStore = create<AppState>((rawSet, get) => {
       // comment. Fire-and-forget: a failure here just means no hot-reload
       // push for this image, not a broken open.
       void window.silverbox.watchSidecar(watchPath);
+      // A change notice that came while this same look was being read again:
+      // the read above may have got the text from before it.
+      if (lookChangedDuringReopen === watchPath) void get().handleExternalSidecarChange();
+      lookChangedDuringReopen = null;
       // Item B (cont.): a photo that's brand new to the playlist (just added
       // by ensureProjectAndAddPhoto above) needs its OWN cell to actually
       // show up — folderEntries is otherwise only rebuilt by folder/project-
@@ -5633,7 +5764,9 @@ export const useAppStore = create<AppState>((rawSet, get) => {
     // the project's first playlist entry below), so the currently open
     // photo's pending edit belongs here just as much. `get()` here still
     // reads whatever was open before this project switch — nothing above
-    // this line touches imagePath/graph/currentLookPath.
+    // this line touches imagePath/graph/currentLookPath. An edit made after
+    // it, before the new project's first photo opens, still belongs to the
+    // old project's look: the snapshot takes the project from the look path.
     //
     // AWAITED — unlike openImageByPath's own fire-and-forget flush.
     // captureGraphSaveSnapshot reads `project` to relativize the photo's
@@ -5650,6 +5783,11 @@ export const useAppStore = create<AppState>((rawSet, get) => {
     // openImageByPath): `currentLookPath` is project-scoped, so switching
     // projects always changes the look file even when the underlying photo
     // path happens to repeat across projects.
+    //
+    // An open still loading belongs to the old project: supersede it first,
+    // or its success commit would put the old project back (and its photo on
+    // the new playlist).
+    const session = new OpenSession(dir);
     await flushPendingAutosave(get());
     cancelAutosaveTimer();
     const project: ActiveProject = { dir, name: manifest.name, photos: manifest.photos, unknown: manifest.unknown ?? null };
@@ -5682,6 +5820,12 @@ export const useAppStore = create<AppState>((rawSet, get) => {
     set({ folderEntries: entries });
     const first = entries.find((e) => !e.missing);
     if (first) await get().openImageByPath(first.path, { keepFolderContext: true });
+    else if (!session.stale() && get().imageStatus === 'loading') {
+      // The superseded open will never finish and nothing replaces it.
+      await flushPendingAutosave(get());
+      cancelAutosaveTimer();
+      set(emptyPhotoFields());
+    }
     // Restore the drift notice UNLESS the just-opened photo raised its own
     // (a missing-look notice for THIS specific photo is more actionable than
     // an already-completed drift fan-out's transient confirmation).
@@ -5694,7 +5838,9 @@ export const useAppStore = create<AppState>((rawSet, get) => {
     // Same flush-before-close as openProjectByPath's own AWAITED flush
     // (data-loss precedent) — closing the current project is itself a photo
     // switch a moment later (down to the empty state), so whatever's
-    // pending belongs here just as much.
+    // pending belongs here just as much. An open still loading is superseded:
+    // it must not reopen a photo in the closed project.
+    new OpenSession('');
     await flushPendingAutosave(get());
     cancelAutosaveTimer();
     // Reset the per-session quick-project cache (ensureActiveProject's own
@@ -5857,7 +6003,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
   arrangeNodes(positions) {
     let moved = false;
     set((s) => {
-      const target = s.imagePath;
+      const target = documentPhoto(s)?.imagePath;
       if (!target) return {};
       // 1px tolerance (brief): dagre's float output re-run on the SAME
       // structure is deterministic (nodeAutoLayout.test.ts), so a second
@@ -6587,6 +6733,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
   async refreshDcpProfile() {
     bakedDcpPath = null;
     const { graph, wbModel } = get();
+    const openDoc = documentToken(get());
     const devNode = graph.nodes.find((n) => n.kind === DEVELOP_KIND && n.develop);
     const profile = devNode?.develop?.profile;
     if (!profile || profileSource(profile) !== 'dcp' || !profile.dcpPath) {
@@ -6598,6 +6745,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
     set({ dcpProfileStatus: 'loading', dcpHasToneCurve: false, dcpProfileError: null });
     try {
       const buf = await window.silverbox.readFile(profile.dcpPath);
+      if (!isOpenDocument(openDoc)) return; // the next photo's open runs its own refresh
       const parsed = parseDcp(buf, profile.dcpPath);
       // camXyz/rgbCam are the SAME matrices whiteBalance.ts carries for its own
       // WB math (see WbModel.camXyz / WbModel.rgbCam's doc comments) — cast
@@ -6663,6 +6811,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
         }
       }
     } catch (err) {
+      if (!isOpenDocument(openDoc)) return;
       const message = err instanceof Error ? err.message : String(err);
       mirrorDcpLattice(null);
       set((s) => ({ dcpProfileStatus: 'error', dcpHasToneCurve: false, dcpProfileError: message, dcpProfileRev: s.dcpProfileRev + 1 }));
@@ -6747,6 +6896,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
   async refreshAcrLook() {
     acrLookBaked = false;
     const { graph, image, wbModel } = get();
+    const openDoc = documentToken(get());
     const devNode = graph.nodes.find((n) => n.kind === DEVELOP_KIND && n.develop);
     const profile = devNode?.develop?.profile;
     const cameraMake = image?.capture?.cameraMake ?? null;
@@ -6778,6 +6928,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
     set({ acrLookStatus: active ? 'loading' : 'idle', acrLookError: null });
     try {
       const [dcp, look] = await Promise.all([loadAdobeStandardDcpCached(cameraMake, cameraModel), loadAcrLookAssetCached()]);
+      if (!isOpenDocument(openDoc)) return; // the next photo's open runs its own refresh
       const available = dcp != null && look != null;
       if (!active || !nodeId) {
         mirrorAcrLookLattice(null);
@@ -6848,6 +6999,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
         }
       }
     } catch (err) {
+      if (!isOpenDocument(openDoc)) return;
       const message = err instanceof Error ? err.message : String(err);
       mirrorAcrLookLattice(null);
       set((s) => ({ acrLookAvailable: false, acrLookStatus: 'error', acrLookError: message, acrLookRev: s.acrLookRev + 1 }));
@@ -6934,8 +7086,9 @@ export const useAppStore = create<AppState>((rawSet, get) => {
   },
 
   async addLutNodeFromDialog() {
+    const openDoc = documentToken(get());
     const result = await window.silverbox.openLutDialog();
-    if (result.canceled) return;
+    if (result.canceled || !isOpenDocument(openDoc)) return;
     set((s) => {
       const g = s.graph;
       const outputs = g.nodes.filter((n) => n.kind === 'output');
@@ -7840,6 +7993,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
   async applyRepairSheet(slug) {
     if (batchExportBlocks()) return;
     const s = get();
+    const openDoc = documentToken(s);
     const primaryPath = s.imagePath;
     if (!primaryPath || s.imageStatus !== 'ready') return;
     const project = s.project;
@@ -8071,7 +8225,12 @@ export const useAppStore = create<AppState>((rawSet, get) => {
 
     // Persist the open photo's live graph now (flush discipline — same as
     // applyPresetToSelection: the sheet applies TO the primary too).
-    if (primaryAfter) {
+    if (primaryAfter && !isOpenDocument(openDoc)) {
+      // another photo opened meanwhile: this result is not for its graph
+      delete before[primaryPath];
+      delete after[primaryPath];
+      errorCount++;
+    } else if (primaryAfter) {
       set({ graph: primaryAfter, graphDirty: true });
       revalidateShaders(primaryAfter);
       await get().saveGraph();
@@ -8186,8 +8345,9 @@ export const useAppStore = create<AppState>((rawSet, get) => {
   async applyPreset(slug) {
     if (batchExportBlocks()) return;
     if (get().imageStatus !== 'ready') return;
+    const openDoc = documentToken(get());
     const text = await window.silverbox.presetRead(slug);
-    if (!text) return;
+    if (!text || !isOpenDocument(openDoc)) return;
     let parsed: ParsedPreset;
     try {
       parsed = parsePresetFile(text);
@@ -8220,6 +8380,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
     const trimmed = name.trim();
     if (!trimmed) return;
     const s = get();
+    const openDoc = documentToken(s);
     const primaryPath = s.imagePath;
     if (!primaryPath || s.imageStatus !== 'ready') return;
     const project = s.project;
@@ -8281,6 +8442,8 @@ export const useAppStore = create<AppState>((rawSet, get) => {
     }
     const materializedFrom = await sha256Hex(new TextEncoder().encode(content).buffer);
     const newLink: DevelopLink = { look: slug, follows: [...developFamilies], materializedFrom };
+    // another photo opened meanwhile: the look exists, its creator stays unlinked
+    if (!isOpenDocument(openDoc)) return;
     const before = structuredClone(s.graph);
     const after: GraphDoc = {
       ...s.graph,
@@ -8306,6 +8469,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
   async linkPhotosToLook(targets, slug) {
     if (batchExportBlocks()) return;
     const s = get();
+    const openDoc = documentToken(s);
     const project = s.project;
     if (!project || targets.length === 0) return;
 
@@ -8494,7 +8658,12 @@ export const useAppStore = create<AppState>((rawSet, get) => {
     // the live graph + persist right away, rather than the ordinary 1000ms
     // autosave debounce.
     const primaryAfter = s.imagePath ? after[s.imagePath] : undefined;
-    if (primaryAfter) {
+    if (primaryAfter && !isOpenDocument(openDoc)) {
+      // another photo opened meanwhile: this result is not for its graph
+      delete before[s.imagePath!];
+      delete after[s.imagePath!];
+      errorCount++;
+    } else if (primaryAfter) {
       set({ graph: primaryAfter, graphDirty: true });
       revalidateShaders(primaryAfter);
       await get().saveGraph();
@@ -8528,6 +8697,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
   async revertFamilyToLook(nodeId, family) {
     if (batchExportBlocks()) return;
     const s = get();
+    const openDoc = documentToken(s);
     const primaryPath = s.imagePath;
     if (!primaryPath || s.imageStatus !== 'ready') return;
     const project = s.project;
@@ -8570,6 +8740,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
       raiseNotice('projectNotice', { kind: 'error', message: 'not reverted: the result would not open again' });
       return;
     }
+    if (!isOpenDocument(openDoc)) return; // another photo opened meanwhile
     set({ graph: after, graphDirty: true });
     revalidateShaders(after);
     await get().saveGraph();
@@ -8589,6 +8760,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
   async resetAllFamiliesToLook(nodeId) {
     if (batchExportBlocks()) return;
     const s = get();
+    const openDoc = documentToken(s);
     const primaryPath = s.imagePath;
     if (!primaryPath || s.imageStatus !== 'ready') return;
     const project = s.project;
@@ -8628,6 +8800,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
       raiseNotice('projectNotice', { kind: 'error', message: 'not reverted: the result would not open again' });
       return;
     }
+    if (!isOpenDocument(openDoc)) return; // another photo opened meanwhile
     set({ graph: after, graphDirty: true });
     revalidateShaders(after);
     await get().saveGraph();
@@ -8672,6 +8845,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
   async deleteSharedLook(slug) {
     if (batchExportBlocks()) return;
     const s = get();
+    const openDoc = documentToken(s);
     const project = s.project;
     if (!project) return;
 
@@ -8694,7 +8868,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
 
     for (const row of project.photos) {
       const photoPath = resolveProjectPath(project.dir, row.path);
-      const isOpen = photoPath === openPath && s.imageStatus === 'ready';
+      const isOpen = photoPath === openPath && s.imageStatus === 'ready' && isOpenDocument(openDoc);
 
       if (isOpen) {
         const node = s.graph.nodes.find((n) => n.kind === DEVELOP_KIND && n.link?.look === slug);
@@ -8802,6 +8976,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
   async publishToSharedLook(families) {
     if (batchExportBlocks()) return;
     const s = get();
+    const openDoc = documentToken(s);
     const primaryPath = s.imagePath;
     if (!primaryPath || s.imageStatus !== 'ready') return; // UI gates the button on this — silent, same posture as every sibling shared-look action
     const project = s.project;
@@ -8844,7 +9019,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
     // Semantic 3: flush the open photo's own pending autosave state FIRST —
     // writeGraphSaveSnapshot/flushPendingAutosave's own discipline, run
     // inline here since publish never navigates the primary away.
-    if (s.graphDirty) await get().saveGraph();
+    if (s.graphDirty && isOpenDocument(openDoc)) await get().saveGraph();
 
     // Build the new look body: `developFamilies` picked FROM the photo's
     // current develop values, onto the EXISTING look body as base — mirrors
@@ -8885,7 +9060,8 @@ export const useAppStore = create<AppState>((rawSet, get) => {
 
     for (const row of project.photos) {
       const photoPath = resolveProjectPath(project.dir, row.path);
-      const isOpen = photoPath === primaryPath;
+      // (another photo opened meanwhile: the publisher is a file like any other)
+      const isOpen = photoPath === primaryPath && isOpenDocument(openDoc);
 
       if (isOpen) {
         // Semantic 5: the publisher re-follows every published family — its
@@ -9890,7 +10066,8 @@ export const useAppStore = create<AppState>((rawSet, get) => {
     if (lookPath === undefined || lookPath === s.currentLookPath) {
       // The CANVAS photo: update the live in-memory state and let the
       // ordinary autosave/⌘S pipeline persist it.
-      if (!s.imagePath) return; // no image open: nothing to rate, and no sidecar to eventually write it to
+      const photo = documentPhoto(s);
+      if (!photo) return; // no image open: nothing to rate, and no sidecar to eventually write it to
       if (next === s.sidecarRating) return; // e.g. pressing the same star twice — nothing changed, nothing to save
       // Global-undo (docs/brief-bank/global-undo.md, decision 2): rating IS
       // in the undoable scope now — pushes a 'rating' entry onto the SAME
@@ -9905,7 +10082,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
         at: Date.now(),
         kind: 'rating',
         label: `Set rating to ${next}`,
-        target: s.imagePath,
+        target: photo.imagePath,
         before: s.sidecarRating,
       };
       set((st) => ({ sidecarRating: next, graphDirty: true, undoStack: pushUndoEntry(st.undoStack, entry) }));
@@ -9980,7 +10157,8 @@ export const useAppStore = create<AppState>((rawSet, get) => {
     if (lookPath === get().currentLookPath) {
       const s = get();
       if (next === s.sidecarFlag) return; // no-op, nothing to save
-      if (!s.imagePath) {
+      const photo = documentPhoto(s);
+      if (!photo) {
         // Defensive only: currentLookPath implies an open photo in every real
         // caller, but without one there's no `target` to tag the entry with.
         set({ sidecarFlag: next, graphDirty: true });
@@ -9991,7 +10169,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
         at: Date.now(),
         kind: 'flag',
         label: next === 'pick' ? 'Pick' : next === 'reject' ? 'Reject' : 'Unflag',
-        target: s.imagePath,
+        target: photo.imagePath,
         before: s.sidecarFlag,
       };
       set((st) => ({ sidecarFlag: next, graphDirty: true, undoStack: pushUndoEntry(st.undoStack, entry) }));
@@ -10107,6 +10285,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
   async applyPresetToSelection(slug) {
     if (batchExportBlocks()) return;
     const s = get();
+    const openDoc = documentToken(s);
     const primaryPath = s.imagePath;
     if (!primaryPath || s.imageStatus !== 'ready') return;
     const project = s.project;
@@ -10290,7 +10469,12 @@ export const useAppStore = create<AppState>((rawSet, get) => {
     // (flush discipline — see this action's own doc comment): the preset
     // applies TO the primary too, so its look file must land on disk now,
     // not 1000ms later on the ordinary autosave debounce.
-    if (!primaryRejected) {
+    if (!primaryRejected && !isOpenDocument(openDoc)) {
+      // another photo opened meanwhile: this result is not for its graph
+      delete before[primaryPath];
+      delete after[primaryPath];
+      errorCount++;
+    } else if (!primaryRejected) {
       set({ graph: primaryAfter, graphDirty: true });
       revalidateShaders(primaryAfter);
       await get().saveGraph();
@@ -10395,19 +10579,12 @@ export const useAppStore = create<AppState>((rawSet, get) => {
     // as long as it needs without reading `get()` again.
     const snapshot = captureGraphSaveSnapshot(get());
     if (!snapshot) return;
-    // Epoch token, same reasoning as flushPendingAutosave's own: `imagePath`
-    // equality alone can't tell "still this save" apart from "a LATER
-    // reopen of the same path" (e.g. ⌘S, then immediately reopening the
-    // SAME photo before this write resolves — imagePath reads the same
-    // either way).
-    const epochAtCapture = OpenSession.currentEpoch();
     const result = await writeGraphSaveSnapshot(snapshot);
     // A photo switch racing this exact await (⌘S, then immediately clicking
     // another filmstrip photo before the write resolves) must not stomp the
     // NEW photo's state with THIS photo's bookkeeping — same guard
     // flushPendingAutosave uses. The disk write already happened either way.
-    if (OpenSession.currentEpoch() !== epochAtCapture) return;
-    if (get().imagePath !== snapshot.imagePath) return;
+    if (!isOpenDocument(snapshot.document)) return;
     // Record exactly what we just wrote (hot-reload's self-write-suppression
     // baseline) and clear any hot-reload notice: our edits just overwrote
     // disk, resolving whatever pending/malformed conflict was showing (see
@@ -10430,6 +10607,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
     const { legacySidecarImportNotice, imagePath, image, project } = get();
     if (!legacySidecarImportNotice || !imagePath || !image || !project) return;
     if (legacySidecarImportNotice.imagePath !== imagePath) return; // stale offer — a different image is open now
+    const openDoc = documentToken(get());
     let text: string | null;
     try {
       text = await window.silverbox.readSidecar(legacySidecarImportNotice.sidecarPath);
@@ -10437,6 +10615,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
       set({ sidecarNotice: `could not import legacy sidecar: ${err instanceof Error ? err.message : String(err)}` });
       return;
     }
+    if (!isOpenDocument(openDoc)) return; // another photo opened meanwhile
     if (text === null) {
       // vanished since the offer was made — nothing to import anymore
       set({ legacySidecarImportNotice: null });
@@ -10445,6 +10624,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
     try {
       const content = await buildImportedLookContent(project, imagePath, text, { width: image.width, height: image.height });
       await window.silverbox.writeSidecar(legacySidecarImportNotice.lookPath, content);
+      if (!isOpenDocument(openDoc)) return; // the look is in place for that photo's next open
       set({ legacySidecarImportNotice: null });
       // Re-open exactly like any other open: the just-written look is now
       // there to be found, so this reuses the normal read path (and its
@@ -10719,11 +10899,13 @@ export const useAppStore = create<AppState>((rawSet, get) => {
 
   async handleExternalSidecarChange() {
     if (batchExportBlocks()) return;
-    const { imagePath, image, currentLookPath } = get();
-    if (!imagePath || !image || !currentLookPath) return;
-    const result = await readAndParseSidecar(currentLookPath, image);
-    // a slow read can resolve after a DIFFERENT image was opened meanwhile
-    if (get().imagePath !== imagePath) return;
+    if (get().imageStatus === 'loading' && isReopen(get(), get().imagePath ?? '')) {
+      // This look is being read again; the open checks it once more when done.
+      lookChangedDuringReopen = get().currentLookPath;
+      return;
+    }
+    const result = await readOpenLook();
+    if (!result) return;
     if (!result.ok) {
       set({ sidecarHotReloadNotice: { kind: 'malformed', message: result.notice } });
       return;
@@ -10757,10 +10939,8 @@ export const useAppStore = create<AppState>((rawSet, get) => {
 
   async reloadSidecarNow() {
     if (batchExportBlocks()) return;
-    const { imagePath, image, currentLookPath } = get();
-    if (!imagePath || !image || !currentLookPath) return;
-    const result = await readAndParseSidecar(currentLookPath, image);
-    if (get().imagePath !== imagePath) return;
+    const result = await readOpenLook();
+    if (!result) return;
     if (!result.ok) {
       set({ sidecarHotReloadNotice: { kind: 'malformed', message: result.notice } });
       return;
@@ -10775,13 +10955,9 @@ export const useAppStore = create<AppState>((rawSet, get) => {
   },
 
   async showSidecarDiff() {
-    const { imagePath, image, graph, sidecarRating, sidecarFlag, currentLookPath } = get();
-    if (!imagePath || !image || !currentLookPath) return;
-    const result = await readAndParseSidecar(currentLookPath, image);
-    // a slow read can resolve after a DIFFERENT image was opened meanwhile,
-    // or after the user already moved on (undo, another edit) — either way
-    // `imagePath` no longer names what this read was about.
-    if (get().imagePath !== imagePath) return;
+    const { graph, sidecarRating, sidecarFlag } = get();
+    const result = await readOpenLook();
+    if (!result) return;
     if (!result.ok) return; // readAndParseSidecar's own callers already keep sidecarHotReloadNotice honest about this
     // The CURRENT side of the comparison is built fresh from live state, not
     // from `lastSidecarText` — a dirty session's unsaved edits are exactly
@@ -10992,7 +11168,7 @@ useAppStore.subscribe((state) => {
   lastAutosaveFlag = state.sidecarFlag;
   lastAutosaveUnknownFields = state.sidecarUnknownFields;
   if (!state.graphDirty || !state.settings.autosaveSidecar) return;
-  if (!state.imagePath || !state.fileName || state.sidecarUnreadable) return;
+  if (!documentPhoto(state) || state.sidecarUnreadable) return;
   cancelAutosaveTimer();
   autosaveTimer = setTimeout(() => {
     autosaveTimer = null;
