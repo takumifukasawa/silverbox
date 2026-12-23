@@ -125,6 +125,7 @@ const ALL_SCRIPTS = [
   { name: 'polish', file: 'verify-polish.mjs' },
   { name: 'exportsettings', file: 'verify-exportsettings.mjs' },
   { name: 'masks', file: 'verify-masks.mjs' },
+  { name: 'blendmodes', file: 'verify-blendmodes.mjs' },
   { name: 'colorkey', file: 'verify-colorkey.mjs' },
   { name: 'spots', file: 'verify-spots.mjs' },
   { name: 'lut', file: 'verify-lut.mjs' },
