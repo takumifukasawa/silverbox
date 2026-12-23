@@ -404,6 +404,25 @@ export function refitPerspectiveCrop(g: PerspectiveGeometry, crop: CropRect): Pe
   return fitFromCentre(f, (crop.x + crop.w / 2) * f.W, (crop.y + crop.h / 2) * f.H, crop.w, crop.h);
 }
 
+/**
+ * RATIO pick: the largest rect of output aspect `ar` (w·W : h·H) inside `crop`
+ * about its centre — the shrink CropOverlay does without perspective — then
+ * raised as a whole to the minimum side when a thin start made it smaller
+ * (raising one side alone would lose the ratio), and re-fitted if that left
+ * the valid region.
+ */
+export function fitPerspectiveRatio(g: PerspectiveGeometry, crop: CropRect, ar: number): PerspectiveFitResult {
+  let { w, h } = crop;
+  if ((w * g.W) / (h * g.H) > ar) w = (h * g.H * ar) / g.W;
+  else h = (w * g.W) / (ar * g.H);
+  // a hair above the minimum: a product rounding just below it would send the
+  // re-fit into its shape-changing fallback
+  const up = Math.max(1, (PERSPECTIVE_MIN_CROP_SIZE * (1 + 1e-9)) / Math.min(w, h));
+  w *= up;
+  h *= up;
+  return refitPerspectiveCrop(g, { x: crop.x + (crop.w - w) / 2, y: crop.y + (crop.h - h) / 2, w, h });
+}
+
 // --- crop: move ------------------------------------------------------------
 
 /** Clip a convex polygon by n·p ≤ b (Sutherland–Hodgman, one plane). */
