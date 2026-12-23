@@ -17,7 +17,8 @@ import { keepInWindow } from './keepInWindow';
 import { addKindLabel } from './labels';
 import { isRemovableNode } from '../store/nodeEdits';
 import { useNodeSelection } from './nodeSelectionStore';
-import { Button, IconButton, Select } from './kit';
+import { Button, IconButton, Segmented, Select } from './kit';
+import { useCompareViewStore } from '../store/compareViewStore';
 import { CaretIcon, CrossIcon, FlagIcon, RedoIcon, StarClearIcon, StarIcon, UndoIcon } from './toolbarIcons';
 
 /**
@@ -224,11 +225,12 @@ function OpenMenu() {
 }
 
 /**
- * Compare strip (compare pack): the second-output dropdown for Mode B, next
- * to the "Compare" toggle. Only rendered while compare is active AND the doc
- * has 2+ outputs — mirrors OutputSelector's own "appears only with 2+
- * outputs" rule below. Picking "Before" (value "") returns to Mode A;
- * picking any other output switches to Mode B against THAT output.
+ * Compare strip (compare pack), next to the "Compare" toggle and only while
+ * compare is active: the layout switch (two panes / wipe), then the
+ * second-output dropdown for Mode B. The dropdown needs 2+ outputs — mirrors
+ * OutputSelector's own "appears only with 2+ outputs" rule below. Picking
+ * "Before" (value "") returns to Mode A; picking any other output switches to
+ * Mode B against THAT output.
  */
 function CompareStrip() {
   const compareMode = useAppStore((s) => s.compareMode);
@@ -236,28 +238,45 @@ function CompareStrip() {
   const activeOutputId = useAppStore((s) => s.activeOutputId);
   const compareOutputId = useAppStore((s) => s.compareOutputId);
   const setCompareOutputId = useAppStore((s) => s.setCompareOutputId);
+  const layout = useCompareViewStore((s) => s.layout);
+  const setLayout = useCompareViewStore((s) => s.setLayout);
   if (!compareMode) return null;
+  const layoutSwitch = (
+    <Segmented
+      aria-label="Compare layout"
+      data-testid="compare-layout"
+      items={[
+        { id: 'split', label: 'Split' },
+        { id: 'wipe', label: 'Wipe' },
+      ]}
+      value={layout}
+      onChange={(id) => setLayout(id === 'wipe' ? 'wipe' : 'split')}
+    />
+  );
   const outputs = graph.nodes.filter((n) => n.kind === 'output');
-  if (outputs.length <= 1) return null;
+  if (outputs.length <= 1) return layoutSwitch;
   const activeId = activeOutputId && outputs.some((n) => n.id === activeOutputId) ? activeOutputId : outputs[0]!.id;
   const candidates = outputs.filter((n) => n.id !== activeId);
   const current = compareOutputId && candidates.some((n) => n.id === compareOutputId) ? compareOutputId : '';
   return (
-    <label className="toolbar-output-select" title="Compare the active output against Before or a second output">
-      Compare vs
-      <Select
-        data-testid="compare-output-selector"
-        value={current}
-        onChange={(ev) => setCompareOutputId(ev.target.value || null)}
-      >
-        <option value="">Before</option>
-        {candidates.map((n) => (
-          <option key={n.id} value={n.id}>
-            {outputName(n)}
-          </option>
-        ))}
-      </Select>
-    </label>
+    <>
+      {layoutSwitch}
+      <label className="toolbar-output-select" title="Compare the active output against Before or a second output">
+        Compare vs
+        <Select
+          data-testid="compare-output-selector"
+          value={current}
+          onChange={(ev) => setCompareOutputId(ev.target.value || null)}
+        >
+          <option value="">Before</option>
+          {candidates.map((n) => (
+            <option key={n.id} value={n.id}>
+              {outputName(n)}
+            </option>
+          ))}
+        </Select>
+      </label>
+    </>
   );
 }
 
