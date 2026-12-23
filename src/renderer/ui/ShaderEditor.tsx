@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react';
+import { useText } from '../i18n';
 import { monaco } from './monacoSetup';
 import { useAppStore } from '../store/appStore';
 
@@ -8,6 +9,7 @@ import { useAppStore } from '../store/appStore';
  * while the last valid shader keeps rendering.
  */
 export function ShaderEditor({ nodeId, src }: { nodeId: string; src: string }) {
+  const t = useText('inspector');
   const hostRef = useRef<HTMLDivElement>(null);
   const editorRef = useRef<monaco.editor.IStandaloneCodeEditor | null>(null);
   const debounceRef = useRef<number | undefined>(undefined);
@@ -26,6 +28,7 @@ export function ShaderEditor({ nodeId, src }: { nodeId: string; src: string }) {
       scrollBeyondLastLine: false,
       automaticLayout: true,
       wordWrap: 'on',
+      ariaLabel: t.shaderCodeName,
     });
     editorRef.current = editor;
 
@@ -48,6 +51,11 @@ export function ShaderEditor({ nodeId, src }: { nodeId: string; src: string }) {
     // recreate per node; external src changes (undo/load) are synced below
   }, [nodeId]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // the editor is not made again when the language changes
+  useEffect(() => {
+    editorRef.current?.updateOptions({ ariaLabel: t.shaderCodeName });
+  }, [t]);
+
   // Sync external source changes (undo/redo/sidecar load) into the editor
   // without clobbering an in-progress edit session.
   useEffect(() => {
@@ -60,7 +68,7 @@ export function ShaderEditor({ nodeId, src }: { nodeId: string; src: string }) {
   return (
     <div className="shader-editor-block">
       <div className="shader-editor-note">
-        fn shade(color, uv) → vec3f — color is linear Rec.2020 (working space). Applies 400ms after typing stops (⌘⏎ to apply now).
+        {t.shaderCodeHint}
       </div>
       <div ref={hostRef} className="shader-editor" data-testid="shader-editor" />
       {error ? (
@@ -69,7 +77,7 @@ export function ShaderEditor({ nodeId, src }: { nodeId: string; src: string }) {
         </pre>
       ) : (
         <div className="shader-status-ok" data-testid="shader-status-ok">
-          Compiled ✓
+          {t.shaderCompiled}
         </div>
       )}
     </div>
