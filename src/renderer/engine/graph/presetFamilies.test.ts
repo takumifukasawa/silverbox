@@ -297,7 +297,7 @@ describe('mergeScopedLook (apply-time)', () => {
   });
 
   it("curves stay exactly as they were on the CURRENT doc when 'curves' isn't checked", () => {
-    const currentCurve = { rgb: [[0, 0], [10, 250]] as [number, number][], r: [[0, 0], [255, 255]] as [number, number][], g: [[0, 0], [255, 255]] as [number, number][], b: [[0, 0], [255, 255]] as [number, number][] };
+    const currentCurve = { ...defaultDevelopParams().toneCurve, rgb: [[0, 0], [10, 250]] as [number, number][] };
     const currentGraph: GraphDoc = {
       version: 1,
       nodes: [inputNode(), devNode('dev', { toneCurve: currentCurve }), outputNode()],

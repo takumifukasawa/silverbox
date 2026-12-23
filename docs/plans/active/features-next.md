@@ -53,6 +53,24 @@
 - ソニー以外のレンズ補正: 試験用の写真が要る。
 - AI マスク: 画像のマスクを文書に入れない決まりと衝突する。外部ツールの出力を image node で読む形で足りるかを先に調べる。
 
+## 第 3 波: LR との日常操作の差と画質系（2026-12-24 ユーザー GO）
+
+spec は [../../spec/features-next-3.md](../../spec/features-next-3.md)。衝突の管理: `CanvasView.tsx` は W1 → W4 → W5 の順、`appStore.ts` は同時 1 つ（W2a → W3）、`developNode.ts` は W6 → Q4 の順。
+
+| # | 内容 | 依存 |
+|---|---|---|
+| W1 | ワイプ比較 | なし |
+| W2a / W2b | スナップショット（形式と store / 画面） | なし / W2a |
+| W3 | 履歴パネル v1 | W2a（appStore 枠） |
+| W4 | TAT（写真上のドラッグで HSL・カーブ） | W1（CanvasView 枠） |
+| W5 | ソフトプルーフ + 色域警告（sRGB / P3 限定） | W4（CanvasView 枠） |
+| W6 | 範囲別トーンカーブ | なし |
+| Q4 | シーン適応 dehaze | W6（developNode 枠） |
+| R1〜R3 | 調査: AI マスク + 修復 / HDR / ICC | なし |
+| D1, H1, M1, C1, A1 | denoise 配布、HDR、AI マスク、修復、AdobeRGB（調査とユーザー判断の後に切る） | R1〜R3 |
+
+第 2 段階の候補との対応: #5=R3→A1、#7=W1、#8=W4、#9=W3、#11=R2→H1。スナップショットは「外す候補」だったが、2026-12-24 にユーザーが欲しいと明言したので入れる。ソフトプルーフは sRGB / P3 に絞る。ブラシマスク（#10）とソニー以外のレンズ補正は第 4 波へ。
+
 ## 決定ログ
 
 - 2026-12-23: 対象 4 件と候補を進めることをユーザーが決定。
@@ -101,4 +119,8 @@
 - 2026-12-23: F6b 完了。`verify:nodeeditor-ux` 119 項目。線を空いた場所で離すと追加メニューが出る。中継ノードは線のダブルクリックか、選んだ線のボタンで足す。Toolbar の「Delete node」は選択した全部（線も）を消す。`removeOpNode` は画面から呼ばれなくなった（検査だけが使う）。
 - 2026-12-23: F4b 完了。`verify:batchexport-ui` 50 項目。選択が 2 枚以上なら書き出し画面が一括書き出しになる。ダイアログを開いている間は写真とグラフのショートカットが効かない（`kit/modal.ts`。1 枚の書き出しの ⌘Z・⌘S を除く）。取り込み時に、エラー表示中に欄を動かすとエラーの位置へスクロールし続ける点を直した。
 - 2026-12-23: K7 完了。`verify:perspective-outline` 148 項目。遠近があるとき、マスクとスポットの輪郭・ハンドル・ブラシのカーソルを、実際に効く範囲に合わせて描く（遠近 0 は変更なし）。スポットの半径の数値は「画像の中心で測ったときの大きさ」。地平線で切れる形は unit test だけで確かめた。
+- 2026-12-24: 第 3 波の spec（features-next-3.md）とタスク分解を作成。R1〜R3（調査）を並列で開始し、spec の Fable レビューの後に W1・W2a・W6 を worktree で開始。
+- 2026-12-24: R1〜R3 完了（報告は `.harness/state/reports/R{1,2,3}.md`）。AI マスク = Apple Vision の Swift CLI + image node の mask 役割拡張、修復 = gmic inpaint_matchpatch 候補（DESIGN.md 原則 1 の例外判断待ち）。HDR = gain map JPEG を自前 TS で結合（追加依存なし、元データの作り方 A/B 判断待ち）。ICC = CC0 の AdobeCompat-v2.icc 同梱可、P3 は sharp 内蔵で足りる。
+- 2026-12-24: W6（範囲別トーンカーブ、`e40862b`）と W2a（スナップショットの形式と store、`6c48046`）を merge。`verify:paracurve` 45、`verify:snapshots` 33。W6 の引き継ぎ: ファイルのキーは Develop 直下の `parametricCurve`（`develop` の中だと旧バージョンが消す。sidecar-spec.md に追記済み）。効き 0.3 と分割点の範囲は LR 未較正（手触り確認の対象）。W4 への注意: TAT の点の位置は `parametricCurveEvaluator` を通した値で決める。W2b 向け store 入口: `saveSnapshot` / `applySnapshot` / `renameSnapshot` / `deleteSnapshot`（`{ok}` を返す）、一覧は `snapshots.ts` の `listSnapshots`。undo/redo が未ロードの DCP を読み直すようになった（snapshot 適用のための一般修正）。
+- 2026-12-24: spec の Fable レビュー（判定: 修正すれば着手。高 3・中 5・低 6。報告は `.harness/state/reports/review-spec3.md`）。全件 spec に反映: Q4 は写真ごとのスカラー適応（LUT 焼き込みは現状維持、dehaze≠0 の見た目は意図的に変わる）、W6 の単調性はパラメトリック段単体に限定 + shared look を受け入れに追加、W5 は対象色空間の専用読み戻しで検証（canvas の P3 化は範囲外）、W3 はグローバル時系列 1 本のまま、W2 は link ごと復元で既存ドリフト機構に乗せる、ファイル枠に graphRenderer/renderWorker と Toolbar を追加（W4 は W1+W2b の後、W5 は W4+Q4 の後）、比較のショートカットは Y。
 - 2026-12-23: FX3 完了。最終レビュー（high 0 件、medium 2 件、low 15 件）の指摘を直した。数値の欄は ↑ ↓ と ◂ ▸ で行の刻みだけ動く（以前は範囲の 1% で、Sharpen Radius と Grain Size は動かなかった）。スポットの半径とクロップの角度は、入力 1 回ごとに undo 1 段になる。一括書き出しの開始と一覧の更新が重なると、追加した写真のセルが消えうる点も直した。`verify-diff` と `verify-hotreload` は自動保存を切って走る（負荷が高いと、検査の前に自動保存が走って失敗していた）。

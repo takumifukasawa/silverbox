@@ -15,14 +15,12 @@ const clear = ({ setState }) => setState({ projectNotice: null, connectNotice: n
 
 const projectNotice = (name, action, ja) => ({ name, root: '[data-testid="project-notice"]', open: act(action), close: clear, ja: [ja] });
 
+/** The Undo button's tip after `action`. */
+const undoLabel = (name, action, ja) => ({ name, root: '[data-testid="undo-button"]', open: act(action), ja: [ja], same: NAMES });
+
 export const screens = [
-  {
-    name: 'undo label',
-    root: '[data-testid="undo-button"]',
-    open: act((s) => s.addOpNode('vibrance')),
-    ja: ['取り消し: 自然な彩度のノードを追加（⌘Z）'],
-    same: NAMES,
-  },
+  undoLabel('undo label', (s) => s.addOpNode('vibrance'), '取り消し: 自然な彩度のノードを追加（⌘Z）'),
+  undoLabel('undo label: a Region slider', (s, dev) => s.updateNodeParam(dev, 'toneCurve.parametric.darks', 5), '取り消し: トーンカーブのダークを調整（⌘Z）'),
   {
     name: 'refused connection',
     root: '[data-testid="reject-banner"]',
@@ -32,4 +30,13 @@ export const screens = [
   },
   projectNotice('notice: done', (s) => s.publishSharedLookToLibrary('Coast'), '「Coast」をライブラリに反映しました'),
   projectNotice('notice: refused', (s) => s.saveRepairSheet('Sensor'), 'ゴミ取りセットは、読み出し枠を持つ RAW 写真からのみ保存できます'),
+  // last: it puts back the graph the snapshot was saved from
+  undoLabel(
+    'undo label: a snapshot applied',
+    (s) => {
+      s.saveSnapshot('42');
+      s.applySnapshot(0);
+    },
+    '取り消し: スナップショット「42」を適用（⌘Z）'
+  ),
 ];

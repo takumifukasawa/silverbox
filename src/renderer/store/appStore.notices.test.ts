@@ -3,7 +3,8 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { defaultGraphDoc, DEVELOP_KIND, serializeGraphDoc } from '../engine/graph/graphDoc';
-import { HSL_BANDS } from '../engine/graph/developNode';
+import { HSL_BANDS, PARAMETRIC_REGIONS, PARAMETRIC_SPLITS } from '../engine/graph/developNode';
+import { MAX_SNAPSHOTS } from '../engine/graph/snapshots';
 import { setLanguageSetting, text } from '../i18n';
 import { notices } from '../i18n/notices';
 import { lookWasIgnored, useAppStore } from './appStore';
@@ -42,6 +43,9 @@ describe('undo labels', () => {
       HSL_BANDS.map((band) => t.adjustParam(`hsl.${band}.h`, 'develop').replace(/^(.*)の色相/, '白黒ミックスの$1'))
     );
     expect(t.removeNode('reroute')).toBe('中継点のノードを削除');
+    expect(t.adjustParam('toneCurve.parametric.lights', 'develop')).toBe('トーンカーブのライトを調整');
+    // a parameter without a name would show its key
+    for (const key of [...PARAMETRIC_REGIONS, ...PARAMETRIC_SPLITS]) expect(t.adjustParam(`toneCurve.parametric.${key}`, 'develop')).not.toMatch(/[A-Za-z]/);
   });
 
   it('do not reach the saved document', () => {
@@ -78,6 +82,48 @@ describe('notices', () => {
   });
 });
 
+describe('snapshots', () => {
+  const reason = (r: { ok: true } | { ok: false; reason: string }) => (r.ok ? null : r.reason);
+
+  it('name the applied snapshot in the undo label', () => {
+    useAppStore.setState({ sidecarUnknownFields: null, sidecarUnreadable: false, currentLookPath: '/p/looks/a.JPG.json', fileName: 'a.JPG' });
+    st().saveSnapshot('Warm');
+    st().applySnapshot(0);
+    setLanguageSetting('ja');
+    st().applySnapshot(0);
+    expect(labels()).toEqual(['Apply snapshot "Warm"', 'スナップショット「Warm」を適用']);
+  });
+
+  it('say why an action was refused in the language shown now', () => {
+    const broken = { name: 'F', createdAt: '', graph: { nodes: [{ id: 'a', type: 'nope', position: { x: 0, y: 0 } }], edges: [] } };
+    useAppStore.setState({ sidecarUnknownFields: { snapshots: [broken] }, sidecarUnreadable: false, currentLookPath: '/p/looks/a.JPG.json', fileName: 'a.JPG' });
+    const refusals = () => {
+      const list = [st().saveSnapshot(' '), st().renameSnapshot(0, ''), st().deleteSnapshot(7), st().applySnapshot(7), st().applySnapshot(0)].map(reason);
+      useAppStore.setState({ imageStatus: 'idle' });
+      list.push(reason(st().saveSnapshot('A')));
+      useAppStore.setState({ imageStatus: 'ready' });
+      return list;
+    };
+    expect(refusals()).toEqual([
+      'a snapshot needs a name',
+      'a snapshot needs a name',
+      'that snapshot does not exist',
+      'that snapshot does not exist',
+      'the snapshot could not be read: unknown node kind nope',
+      'no photo is open',
+    ]);
+    setLanguageSetting('ja');
+    expect(refusals()).toEqual([
+      'スナップショットの名前を入力してください',
+      'スナップショットの名前を入力してください',
+      'そのスナップショットは見つかりません',
+      'そのスナップショットは見つかりません',
+      'スナップショットを読み込めません: このバージョンのアプリにない種類のノードがあります（nope）',
+      '写真を開いていません',
+    ]);
+  });
+});
+
 describe('reasons the engine and main write in English', () => {
   /** [file that writes it, a fixed part of its source, the sentence, its Japanese] */
   const SAMPLES: [string, string, string, string][] = [
@@ -98,6 +144,11 @@ describe('reasons the engine and main write in English', () => {
     ['renderer/engine/color/dcp/tiffReader.ts', 'is too small to be a DCP (${', 'file "a.dcp" is too small to be a DCP (3 bytes)', '3 バイト'],
     ['renderer/engine/graph/graphDoc.ts', 'unsupported sidecar schemaVersion ${', 'unsupported sidecar schemaVersion 99', 'schemaVersion 99'],
     ['renderer/engine/graph/projectDoc.ts', 'unsupported project schemaVersion ${', 'unsupported project schemaVersion 99', 'schemaVersion 99'],
+    ['renderer/engine/graph/snapshots.ts', "'a snapshot needs a name'", 'a snapshot needs a name', '名前を入力してください'],
+    ['renderer/engine/graph/snapshots.ts', "'that snapshot does not exist'", 'that snapshot does not exist', '見つかりません'],
+    ['renderer/engine/graph/snapshots.ts', '\'the look file holds a "snapshots" value this version cannot read\'', 'the look file holds a "snapshots" value this version cannot read', '読めないスナップショット'],
+    ['renderer/engine/graph/snapshots.ts', 'a photo can hold ${MAX_SNAPSHOTS} snapshots — delete one first', `a photo can hold ${MAX_SNAPSHOTS} snapshots — delete one first`, `${MAX_SNAPSHOTS} 個まで`],
+    ['renderer/engine/graph/snapshots.ts', 'the snapshot could not be read: ${', 'the snapshot could not be read: unexpected token', '読み込めません: unexpected token'],
     ['renderer/engine/graph/graphDoc.ts', 'unknown node kind ${', 'unknown node kind glow', '（glow）'],
   ];
 

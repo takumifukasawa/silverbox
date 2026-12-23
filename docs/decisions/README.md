@@ -11,6 +11,7 @@
 | [0005](0005-store-split-context.md) | store-split shares closure helpers through one context object | 採用 | 2026-11-26 |
 | [0006](0006-vernia-ui.md) | vernia-ui を UI 部品に使い、ガイドラインを render-riff と共通にする | 採用 | 2026-12-23 |
 | [0007](0007-export-icc-attach-only.md) | 書き出しの ICC は添付だけにし、画素を変えない | 採用（P3 の色の変化はユーザーの確認待ち） | 2026-12-23 |
+| [0008](0008-ai-access-mcp-first.md) | AI からの操作は MCP サーバーから始め、アプリ内のチャットは使ってから決める | 採用（未着手。言語の切り替えの後） | 2026-12-24 |
 
 ## テンプレート
 

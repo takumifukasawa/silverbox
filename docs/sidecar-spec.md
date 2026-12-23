@@ -164,6 +164,7 @@ A look file is one JSON document per photo: a wrapper of metadata around a
 | `photo` | string | optional | The photo's path, **relative to the project directory** (absolute if out-of-tree) — added by the project-storage migration so a look file knows which photo it belongs to (it no longer lives next to it). Absent on legacy adjacent sidecars and on preset/`captureLook` output (a preset is a look, not a per-photo document). |
 | `fingerprint` | 64-char lowercase hex string | optional | Cheap content hash of the photo file — see §7 for the exact recipe. Used by Relink to verify a candidate replacement is (probably) the same photo. Absent on every look saved before this field existed, and on presets. |
 | `graph` | `{ nodes: [...], edges: [...] }` | required | The node graph — see §4. |
+| `snapshots` | array of `{ name, createdAt, graph }` | optional, **omitted entirely when empty** | Named copies of the photo's whole graph — see §3.4. Never affects rendering. |
 | *(anything else)* | any | — | **Unknown-field passthrough**: any wrapper key not in the table above is preserved verbatim across a load→save round trip (surfaced on the parsed `SidecarDoc.unknown`, re-spread on serialize with known keys winning on conflict). |
 
 Node- and edge-level objects follow the identical convention: any key not in
@@ -195,6 +196,46 @@ emitted at render time — an untouched node is a bit-exact pass-through, and
 its absence in the JSON is not merely cosmetic, it's load-bearing for diffs:
 touching one slider should produce a small, readable git diff, not a
 rewrite of every node's block.
+
+### 3.4 Snapshots
+
+Source of truth: `src/renderer/engine/graph/snapshots.ts`.
+
+```jsonc
+"snapshots": [
+  {
+    "name": "Warm crop",
+    "createdAt": "2026-12-24T09:14:02.000Z",
+    "graph": { "nodes": [ /* … see §4 … */ ], "edges": [ /* … */ ] }
+  }
+]
+```
+
+- `graph` has the exact form of the wrapper's own `graph` at
+  `schemaVersion` 4, whatever version the wrapper itself says (saving a
+  v2/v3 look rewrites the wrapper, not a snapshot). It holds everything the
+  graph holds: geometry, lens, every node and `link`. A future version that
+  changes how a graph is read must convert the snapshots along with it.
+- Order is the order of saving. Names are not unique; the app addresses a
+  snapshot by its position.
+- **At most 32.** The app refuses to save another one; it never drops an old
+  one. A hand-written longer list loads and stays as it is.
+- An entry without a string `name` or an object `graph` is not listed, but it
+  stays in the file (and counts toward the 32). A `graph` this build cannot
+  read is refused when it is applied, not when the look is loaded, so a bad
+  snapshot never makes the look unreadable.
+- **Only the photo's own look file carries them.** Rendering, the CLI, the
+  look hash (§11.1), the look diff, presets and shared looks ignore them.
+- Additive, with no schema version bump: a build that predates snapshots
+  keeps the list through the unknown-field passthrough above. The current
+  build uses that same passthrough, so batch writes to closed photos (rating,
+  preset, shared-look publish) keep it too.
+- **Linked looks (§4.5):** applying a snapshot restores `link` as it was
+  saved, `follows` and `materializedFrom` included, and is then treated like
+  an external edit of the file: if the shared look has changed since, the
+  drift check at the next open re-materializes the families the restored
+  `link` follows. Publishing or re-materializing a shared look never touches
+  a snapshot.
 
 ---
 
@@ -262,6 +303,19 @@ the key if it saves.
 **Develop's `effects.grainRoughness`** (0–100, default 50; absent reads as
 50) has the same limit: an older build drops it when it saves, so the
 document comes back at 50.
+
+**Develop's `parametricCurve`** (docs/spec/features-next-3.md W6):
+`{ highlights, lights, darks, shadows, shadowSplit, midtoneSplit,
+highlightSplit }` on the Develop node itself, a sibling of `develop`, **not**
+inside it (an older build would drop it from inside `develop`; as an unknown
+node key it survives an older build's save). Sliders -100–100 (default 0),
+splits in percent (defaults 25 / 50 / 75), kept in order at least 10 apart.
+Written only when a value differs from its default. A missing key means the
+default, out-of-range values are clamped, a non-number or a non-object
+rejects the document. Inside `develop.toneCurve` it is ignored. It runs
+before the point curves. Additive, no schema version bump; an older build
+keeps the key but renders without it, and its Reset Develop, presets and
+shared looks do not touch it.
 
 **Blend's `blendMode`** (docs/spec/features-next-2.md §E): a string on a
 `blend` node — one of `'normal'` (default, never written), `'multiply'`,

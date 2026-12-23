@@ -6,7 +6,19 @@
  */
 import { BLEND_KIND, BLEND_PARAM_DEFS, CUSTOM_KIND, OPS, isOpKind, packBlendUniform, type OpKind } from './ops';
 import { blendModeRgb } from './blendModes';
-import { compileDevelop, defaultDevelopParams, profileDomain, profileSource, type DevelopParams, type PassSpec } from './developNode';
+import {
+  clampParametricCurve,
+  compileDevelop,
+  defaultDevelopParams,
+  defaultParametricCurve,
+  PARAMETRIC_REGIONS,
+  PARAMETRIC_SPLITS,
+  profileDomain,
+  profileSource,
+  type DevelopParams,
+  type ParametricCurveParams,
+  type PassSpec,
+} from './developNode';
 import { profileForModel, PROFILE_LATTICE_N } from '../color/profileFit';
 import { sanitizeBaseTone } from '../color/baseTone';
 import { bakeWbCorrectedLattice } from '../color/wbCorrectedProfile';
@@ -885,7 +897,11 @@ export function sanitizeLens(raw: unknown, nodeId: string): LensParams {
   });
 }
 
-/** Wrapper-level keys `serializeGraphDoc`/`parseGraphDoc` know about; anything else round-trips verbatim (DESIGN §9). */
+/**
+ * Wrapper-level keys `serializeGraphDoc`/`parseGraphDoc` know about; anything
+ * else round-trips verbatim (DESIGN §9). `snapshots` is left out on purpose —
+ * it relies on that round trip (see snapshots.ts).
+ */
 const KNOWN_WRAPPER_KEYS = new Set(['schemaVersion', 'source', 'createdAt', 'updatedAt', 'rating', 'flag', 'photo', 'fingerprint', 'graph']);
 /** Node-level keys the schema knows about; anything else round-trips verbatim per node. */
 const KNOWN_NODE_KEYS = new Set([
@@ -986,7 +1002,7 @@ export function serializeGraphDoc(
           type: n.kind,
           position: n.position,
           ...(n.params ? { params: n.params } : {}),
-          ...(n.develop ? { develop: n.develop } : {}),
+          ...(n.develop ? serializeDevelopKeys(n.develop) : {}),
           ...(n.shader ? { shader: n.shader } : {}),
           ...(n.geometry ? serializeGeometryKeys(n.geometry) : {}),
           ...(n.lens ? { lens: n.lens } : {}),
@@ -1033,6 +1049,20 @@ function serializeGeometryKeys(g: GeometryParams): { geometry: Omit<GeometryPara
   return isIdentityPerspective(perspective)
     ? { geometry }
     : { geometry, perspective: { vertical: perspective.vertical, horizontal: perspective.horizontal } };
+}
+
+/**
+ * A Develop node's on-disk keys: `develop` without the parametric tone curve,
+ * then a sibling `parametricCurve` only when it differs from the defaults. An
+ * older build's mergeDevelopParams would drop it from inside `develop`; an
+ * unknown node key survives its save. Defaults ⇒ the same bytes as before the
+ * parametric curve existed.
+ */
+function serializeDevelopKeys(develop: DevelopParams): Record<string, unknown> {
+  const { parametric, ...points } = develop.toneCurve;
+  const base = defaultParametricCurve();
+  const changed = PARAMETRIC_KEYS.some((key) => parametric[key] !== base[key]);
+  return { develop: { ...develop, toneCurve: points }, ...(changed ? { parametricCurve: parametric } : {}) };
 }
 
 /**
@@ -1144,6 +1174,12 @@ export function parseGraphDoc(text: string, srcDims?: { width: number; height: n
     if (n.kind === DEVELOP_KIND) {
       // fill missing sections/keys with identity defaults; reject bad numbers
       n.develop = mergeDevelopParams(n.develop);
+      // The parametric tone curve is a sibling key on disk (see
+      // serializeDevelopKeys): fold it in, then drop the raw key so it is not
+      // also kept as an unknown field.
+      const rec = n as unknown as Record<string, unknown>;
+      n.develop.toneCurve.parametric = sanitizeParametricCurve(rec.parametricCurve, n.id);
+      delete rec.parametricCurve;
       // Linked-look state (stage B) — additive, absent on every prior
       // version and on any node this stage doesn't touch; never throws
       // (see sanitizeDevelopLink's doc comment).
@@ -1358,6 +1394,26 @@ export function mergeDevelopParams(raw: unknown): DevelopParams {
   // profile.baseTone is likewise a closed enum (engine/color/baseTone.ts)
   base.profile.baseTone = sanitizeBaseTone(base.profile.baseTone);
   return base;
+}
+
+const PARAMETRIC_KEYS = [...PARAMETRIC_REGIONS, ...PARAMETRIC_SPLITS] as const;
+
+/**
+ * Normalize a Develop node's untrusted sibling `parametricCurve`: absent (or a
+ * missing key) ⇒ the default, a non-object or a non-finite value throws
+ * (sanitizePerspective's convention), out of range is clamped.
+ */
+function sanitizeParametricCurve(raw: unknown, nodeId: string): ParametricCurveParams {
+  const out = defaultParametricCurve();
+  if (raw === undefined) return out;
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) throw new Error(`${nodeId}.parametricCurve must be an object`);
+  for (const key of PARAMETRIC_KEYS) {
+    const v = (raw as Record<string, unknown>)[key];
+    if (v === undefined) continue;
+    if (typeof v !== 'number' || !Number.isFinite(v)) throw new Error(`${nodeId}.parametricCurve.${key} must be a finite number`);
+    out[key] = v;
+  }
+  return clampParametricCurve(out);
 }
 
 /** Smallest `${prefix}-N` (N ≥ 1) not taken by any node or edge id. */

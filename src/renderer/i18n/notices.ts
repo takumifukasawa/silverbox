@@ -67,6 +67,7 @@ const undoEn = {
   editLens: 'Edit lens correction',
   resetAll: 'Reset all edits',
   resetDevelop: 'Reset develop',
+  applySnapshot: (name: string) => `Apply snapshot "${name}"`,
   setRating: (n: number) => `Set rating to ${n}`,
   pick: 'Pick',
   reject: 'Reject',
@@ -270,6 +271,13 @@ const PARAMS_JA: Record<string, string> = {
   'basic.blacks': '黒レベル',
   'basic.saturation': '彩度',
   'basic.vibrance': '自然な彩度',
+  'toneCurve.parametric.highlights': 'トーンカーブのハイライト',
+  'toneCurve.parametric.lights': 'トーンカーブのライト',
+  'toneCurve.parametric.darks': 'トーンカーブのダーク',
+  'toneCurve.parametric.shadows': 'トーンカーブのシャドウ',
+  'toneCurve.parametric.shadowSplit': 'シャドウの分割点',
+  'toneCurve.parametric.midtoneSplit': '中間調の分割点',
+  'toneCurve.parametric.highlightSplit': 'ハイライトの分割点',
   'grading.blending': 'カラーグレーディングのブレンド',
   'grading.balance': 'カラーグレーディングのバランス',
   'detail.sharpen.amount': 'シャープの適用量',
@@ -368,6 +376,7 @@ const undoJa: typeof undoEn = {
   editLens: 'レンズ補正を編集',
   resetAll: 'すべての編集をリセット',
   resetDevelop: '現像の設定をリセット',
+  applySnapshot: (name) => `スナップショット「${name}」を適用`,
   setRating: (n) => `レーティングを ${n} に変更`,
   pick: '採用',
   reject: '除外',
@@ -387,6 +396,15 @@ const undoJa: typeof undoEn = {
   sharedLookEditedOutside: (look) => `共通ルック「${look}」の変更を反映（アプリの外での編集）`,
 };
 
+/** A sentence of the table inside another one; anything else stays as it came. */
+function reasonJa(sentence: string): string {
+  for (const [pattern, translated] of reasonsJa) {
+    const match = pattern.exec(sentence);
+    if (match) return translated(...match.slice(1));
+  }
+  return sentence;
+}
+
 const reasonsJa: ReasonTexts = [
   [/^unknown error$/, () => '原因不明のエラー'],
   // a graph that cannot be rendered (buildPlan, parseGraphDoc)
@@ -399,6 +417,18 @@ const reasonsJa: ReasonTexts = [
   [/^unsupported sidecar schemaVersion (.+)$/, (v) => `このバージョンのアプリでは読めないサイドカーです（schemaVersion ${v}）`],
   [/^unsupported project schemaVersion (.+)$/, (v) => `このバージョンのアプリでは読めないプロジェクトです（schemaVersion ${v}）`],
   [/^unknown node kind (.+)$/, (kind) => `このバージョンのアプリにない種類のノードがあります（${kind}）`],
+  // snapshots
+  [/^a snapshot needs a name$/, () => 'スナップショットの名前を入力してください'],
+  [/^that snapshot does not exist$/, () => 'そのスナップショットは見つかりません'],
+  [
+    /^the look file holds a "snapshots" value this version cannot read$/,
+    () => 'この写真の編集のファイルに、このバージョンのアプリでは読めないスナップショットがあります',
+  ],
+  [
+    /^a photo can hold (\d+) snapshots — delete one first$/,
+    (n) => `スナップショットは 1 枚の写真に ${n} 個までです。先に 1 つ削除してください`,
+  ],
+  [/^the snapshot could not be read: (.*)$/s, (detail) => `スナップショットを読み込めません: ${reasonJa(detail)}`],
   // the GPU
   [/^(?:no WebGPU adapter found|WebGPU: no adapter available)$/, () => 'WebGPU で使える GPU が見つかりません'],
   [/^WebGPU is not available(?: in this environment)?$/, () => 'この環境では WebGPU を使えません'],

@@ -46,11 +46,16 @@ import { REROUTE_KIND } from '../engine/graph/rerouteNode';
 import { anchorRadiusToOutput, outputRadiusToAnchor } from '../engine/graph/anchorSpace';
 import {
   defaultDevelopParams,
+  defaultParametricCurve,
   GRADING_REGIONS,
   HSL_BAND_CENTER_DEG,
   HSL_BANDS,
+  PARAMETRIC_SPLIT_RANGE,
+  PARAMETRIC_SPLITS,
+  parametricSplitRange,
   type DevelopParams,
   type HslBand,
+  type ParametricCurveParams,
   type ProfileParams,
 } from '../engine/graph/developNode';
 import { ColorWheel } from './ColorWheel';
@@ -188,6 +193,38 @@ const BASIC_DEFS = [
   develop('basic.saturation', -100, 100, 1, 0),
   develop('basic.vibrance', -100, 100, 1, 0),
 ];
+
+const REGION_DEFS = [
+  develop('toneCurve.parametric.highlights', -100, 100, 1, 0, 'curve-region-highlights'),
+  develop('toneCurve.parametric.lights', -100, 100, 1, 0, 'curve-region-lights'),
+  develop('toneCurve.parametric.darks', -100, 100, 1, 0, 'curve-region-darks'),
+  develop('toneCurve.parametric.shadows', -100, 100, 1, 0, 'curve-region-shadows'),
+];
+
+/**
+ * Where the regions meet. A row keeps its whole range, so its bar does not move when a neighbour
+ * does; a value past a neighbour is committed as the nearest one allowed.
+ */
+function SplitRows({ nodeId, parametric }: { nodeId: string; parametric: ParametricCurveParams }) {
+  const updateNodeParam = useAppStore((s) => s.updateNodeParam);
+  const names = useText('inspector').developRows;
+  const defaults = defaultParametricCurve();
+  return PARAMETRIC_SPLITS.map((split) => {
+    const [min, max] = PARAMETRIC_SPLIT_RANGE[split];
+    return (
+      <ParamRow
+        key={split}
+        def={{ label: names[`toneCurve.parametric.${split}`], min, max, step: 1, default: defaults[split] }}
+        value={parametric[split]}
+        data-testid={`curve-split-row-${split}`}
+        onChange={(v) => {
+          const [lo, hi] = parametricSplitRange(parametric, split);
+          updateNodeParam(nodeId, `toneCurve.parametric.${split}`, Math.min(hi, Math.max(lo, v)));
+        }}
+      />
+    );
+  });
+}
 
 const PROFILE_DEFS = [develop('profile.amount', 0, 100, 1, 0)];
 
@@ -669,6 +706,9 @@ function DevelopInspector({ node }: { node: GraphNode }) {
       </Section>
       <Section title={t.toneCurve} badge={familyBadge('curves')}>
         <ToneCurveEditor nodeId={node.id} params={params} />
+        <div className="detail-group-label">{t.curveRegion}</div>
+        <DevelopRows nodeId={node.id} params={params} defs={REGION_DEFS} />
+        <SplitRows nodeId={node.id} parametric={params.toneCurve.parametric} />
       </Section>
       <Section title={t.hsl} badge={familyBadge('hsl')}>
         <HslSection node={node} params={params} />

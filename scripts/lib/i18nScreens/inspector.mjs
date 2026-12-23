@@ -74,6 +74,11 @@ const screen = (name, setup, ja, { same = [], after, before } = {}) => ({
 const op = (kind, ja, same) => screen(kind, { node: { kind, params: {} } }, ja, { same });
 const mask = (shape) => ({ node: { kind: 'mask', mask: { shapes: [shape] } } });
 const wheel = { hue: 0, sat: 0, lum: 0 };
+const line = [[0, 0], [255, 255]];
+const REGION_CURVE = {
+  rgb: line, r: line, g: line, b: line,
+  parametric: { highlights: -100, lights: 40, darks: -40, shadows: 100, shadowSplit: 15, midtoneSplit: 50, highlightSplit: 85 },
+};
 
 /** Names every language writes in Latin letters. */
 const DEVELOP_SAME = [/^HSL$/, /^RGB$/];
@@ -89,7 +94,7 @@ export const screens = [
       '現像', '現像をリセット', '共通ルック: Coast', '共通ルックにリセット', '共通ルックから外す',
       'プロファイル', '種類', '内蔵', '適用量', 'ベーストーン', 'なし', '基本補正', 'スポイト', '色温度', '色かぶり補正',
       '露光量', 'コントラスト', 'ハイライト', 'シャドウ', '白レベル', '黒レベル', '彩度', '自然な彩度', 'トーンカーブ',
-      '点をダブルクリックで削除', '色相', '輝度', 'レッド', '白黒に変換', 'カラーグレーディング', '中間調', 'ブレンド',
+      '点をダブルクリックで削除', '範囲', 'ライト', 'ダーク', 'シャドウの分割点', '中間調の分割点', 'ハイライトの分割点', '色相', '輝度', 'レッド', '白黒に変換', 'カラーグレーディング', '中間調', 'ブレンド',
       'ディテール', 'シャープ', '半径', 'マスク', 'ノイズ軽減', '輝度コントラスト', 'カラーの滑らかさ', '効果', 'かすみの除去',
       '明瞭度', 'テクスチャ', '粒子', '周辺光量補正', '中心点',
     ],
@@ -135,6 +140,12 @@ export const screens = [
     },
     ['読み込み中…'],
     { same: DEVELOP_SAME }
+  ),
+  screen(
+    'develop, the Region sliders moved',
+    { select: 'Develop', develop: { toneCurve: REGION_CURVE } },
+    ['範囲', 'ハイライト', 'ライト', 'ダーク', 'シャドウ', 'シャドウの分割点', '中間調の分割点', 'ハイライトの分割点'],
+    { same: DEVELOP_SAME, after: (c) => c.byId('curve-points-line').waitFor({ state: 'attached', timeout: 5_000 }) }
   ),
   screen(
     'develop, dragging a curve point',
