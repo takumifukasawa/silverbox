@@ -120,6 +120,7 @@ const ALL_SCRIPTS = [
   { name: 'grading', file: 'verify-grading.mjs' },
   { name: 'scopes', file: 'verify-scopes.mjs' },
   { name: 'effects', file: 'verify-effects.mjs' },
+  { name: 'dehaze', file: 'verify-dehaze.mjs' },
   { name: 'grain', file: 'verify-grain.mjs' },
   { name: 'crop', file: 'verify-crop.mjs' },
   { name: 'lens', file: 'verify-lens.mjs' },
