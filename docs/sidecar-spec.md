@@ -211,7 +211,7 @@ every reader needs to orient themselves.
 | `type` | One-line summary | Detail lives in |
 |---|---|---|
 | `input` | The decoded source image; carries non-destructive `geometry` (crop/straighten/orientation) and `lens` (manual distortion/CA/vignette + Sony embedded-profile toggle). | `graphDoc.ts` (`GeometryParams`, `LensParams`) |
-| `output` | A named render target (`name`, default `'main'`); may carry per-output `export` overrides (quality/maxDim/metadata/colorSpace). | `graphDoc.ts` (`ExportOverrides`) |
+| `output` | A named render target (`name`, default `'main'`); may carry per-output `export` overrides (quality/maxDim/metadata/colorSpace/sharpen, below). | `graphDoc.ts` (`ExportOverrides`) |
 | `Develop` | The sectioned "basic develop" node (exposure, white balance, tone curve, color, HSL, B&W conversion, grading, detail, grain, profile…) — most everyday edits live here. | `developNode.ts` |
 | `exposure`, `whitebalance`, `contrast`, `tonecurve`, `saturation`, `vibrance`, `brightness` | Single-purpose op nodes — the node-editor's building blocks, each a matched WGSL+CPU pair. | `ops.ts` |
 | `custom` | User-authored WGSL fragment shader with a typed GUI param list. | `customShaderNode.ts` |
@@ -273,6 +273,19 @@ renders as `normal` and is written back unchanged on save; only `'normal'`
 and `''` are dropped. Additive, no schema version
 bump: an older build round-trips the key verbatim (unknown-field
 passthrough) but renders the blend as `normal`.
+
+**Output's `export.sharpen`** (docs/spec/features-next-2.md §F): output
+sharpening for that output's exports — one of `'none'`, `'low'`,
+`'standard'`, `'high'`. Absent means inherit (the export dialog's or the
+CLI's `--sharpen` value, else `'none'`); an explicit `'none'` is a real
+override. `'none'` exports are byte-identical to a build without the
+feature. Any other value is a parse error, like an invalid `metadata` or
+`colorSpace`. Additive, no schema version bump. Keys inside `export` that a
+build does not know are kept verbatim and written back on save, but never
+used for the export. **Builds before output sharpening dropped every unknown
+`export` key, `sharpen` included:** a look opened and saved in such a build
+loses its per-output sharpening (it then exports unsharpened unless the
+dialog or CLI asks for it).
 
 **`reroute`** (docs/spec/features-next.md D5/D6): `{ id, type: "reroute",
 position }` and nothing else. It takes one input and may feed any number of
