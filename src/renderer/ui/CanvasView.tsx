@@ -38,9 +38,12 @@ import {
   type LensParams,
 } from '../engine/graph/graphDoc';
 import {
+  anchorPointBeside,
+  anchorRadiusThrough,
+  hasPerspective,
   maskShapeOutputToAnchor,
+  outputPointerToAnchor,
   outputRadiusToAnchor,
-  outputToAnchor,
 } from '../engine/graph/anchorSpace';
 import { useCanvasViewport, type ViewportState } from './useCanvasViewport';
 import { HistogramPanel } from './HistogramPanel';
@@ -1056,8 +1059,8 @@ export function CanvasView() {
   // committed state throughout the drag, not the in-progress heal.
   let spotPreviewDoc = planDoc;
   if (spotDraftActive && spotDraft && anchorDims) {
-    const dstA = outputToAnchor(spotDraft.dst.x, spotDraft.dst.y, inputGeometry, anchorDims.width, anchorDims.height);
-    const srcA = outputToAnchor(spotDraft.src.x, spotDraft.src.y, inputGeometry, anchorDims.width, anchorDims.height);
+    const dstA = outputPointerToAnchor(spotDraft.dst.x, spotDraft.dst.y, inputGeometry, anchorDims.width, anchorDims.height);
+    const srcA = outputPointerToAnchor(spotDraft.src.x, spotDraft.src.y, inputGeometry, anchorDims.width, anchorDims.height);
     const radiusA = outputRadiusToAnchor(spotBrushRadius, inputGeometry, anchorDims.width, anchorDims.height);
     const draftSpot = clampSpot({
       dx: dstA.x,
@@ -2339,6 +2342,39 @@ export function CanvasView() {
     };
   };
 
+  /**
+   * The mask a draw gesture from `start` to `end` creates, in ANCHOR space.
+   * Gesture coords are in the OUTPUT frame (imagePointFromClient), so they are
+   * converted (no-op when geometry is identity — see anchorSpace.ts).
+   */
+  const drawnMaskShape = (mode: 'radial' | 'linear', start: { x: number; y: number }, end: { x: number; y: number }): MaskShape => {
+    const { width, height } = outputDims!;
+    const draggedPx = Math.hypot((end.x - start.x) * width, (end.y - start.y) * height);
+    const dragged = (p0: { x: number; y: number }, p1: { x: number; y: number }, radius: number): MaskShape =>
+      mode === 'radial'
+        ? { type: 'radial', mode: 'add', cx: p0.x, cy: p0.y, radius, feather: 0.5, invert: false }
+        : { type: 'linear', mode: 'add', x0: p0.x, y0: p0.y, x1: p1.x, y1: p1.y, feather: 0.3, invert: false };
+
+    let shape: MaskShape;
+    if (draggedPx >= 2) {
+      if (anchorDims && hasPerspective(inputGeometry)) {
+        // the shape on the PHOTO that the two pointer positions pick out: a
+        // circle whose outline passes under the pointer, an axis from end to end
+        const a = outputPointerToAnchor(start.x, start.y, inputGeometry, anchorDims.width, anchorDims.height);
+        const b = outputPointerToAnchor(end.x, end.y, inputGeometry, anchorDims.width, anchorDims.height);
+        return clampMaskShape(dragged(a, b, anchorRadiusThrough(a, b, anchorDims.width, anchorDims.height)));
+      }
+      shape = dragged(start, end, draggedPx / Math.max(width, height));
+    } else {
+      // no meaningful drag — a plain click
+      shape = mode === 'radial' ? { ...defaultRadialMaskShape(), cx: start.x, cy: start.y } : defaultLinearMaskShape();
+    }
+    shape = clampMaskShape(shape);
+    return anchorDims
+      ? clampMaskShape(maskShapeOutputToAnchor(shape, inputGeometry, anchorDims.width, anchorDims.height))
+      : shape;
+  };
+
   const handleMaskDrawPointerDown = (ev: React.PointerEvent<HTMLCanvasElement>) => {
     if (maskDrawMode === null || !outputDims) return;
     ev.preventDefault();
@@ -2358,36 +2394,7 @@ export function CanvasView() {
       setDrawGesture(null);
 
       const end = imagePointFromClient(e.clientX, e.clientY) ?? start;
-      const dxPx = (end.x - start.x) * outputDims.width;
-      const dyPx = (end.y - start.y) * outputDims.height;
-      const draggedPx = Math.hypot(dxPx, dyPx);
-      const clickOnly = draggedPx < 2; // no meaningful drag — a plain click
-
-      let shape: MaskShape;
-      if (mode === 'radial') {
-        shape = clickOnly
-          ? { ...defaultRadialMaskShape(), cx: start.x, cy: start.y }
-          : {
-              type: 'radial',
-              mode: 'add',
-              cx: start.x,
-              cy: start.y,
-              radius: draggedPx / Math.max(outputDims.width, outputDims.height),
-              feather: 0.5,
-              invert: false,
-            };
-      } else {
-        shape = clickOnly
-          ? defaultLinearMaskShape()
-          : { type: 'linear', mode: 'add', x0: start.x, y0: start.y, x1: end.x, y1: end.y, feather: 0.3, invert: false };
-      }
-      // Gesture coords are in the OUTPUT frame (imagePointFromClient); the
-      // store holds ANCHOR-space coords, so convert before writing (no-op when
-      // geometry is identity — see anchorSpace.ts).
-      const anchorShape = anchorDims
-        ? maskShapeOutputToAnchor(clampMaskShape(shape), inputGeometry, anchorDims.width, anchorDims.height)
-        : clampMaskShape(shape);
-      useAppStore.getState().addLocalAdjustmentWithShape(clampMaskShape(anchorShape));
+      useAppStore.getState().addLocalAdjustmentWithShape(drawnMaskShape(mode, start, end));
       setMaskDrawMode(null);
     };
     drawCleanupRef.current = () => {
@@ -2499,19 +2506,19 @@ export function CanvasView() {
       const clickOnly = draggedPx < 2;
       const radius = useAppStore.getState().spotBrushRadius;
 
-      let src: { x: number; y: number };
-      if (clickOnly) {
-        const offsetPx = Math.max(8, radius * Math.max(outputDims.width, outputDims.height) * 1.5);
-        src = { x: dst.x + offsetPx / outputDims.width, y: dst.y };
-      } else {
-        src = end;
-      }
+      const offsetPx = Math.max(8, radius * Math.max(outputDims.width, outputDims.height) * 1.5);
+      const src = clickOnly ? { x: dst.x + offsetPx / outputDims.width, y: dst.y } : end;
       // dst/src/radius are OUTPUT-frame (imagePointFromClient + brush radius);
       // the store holds ANCHOR-space coords, so convert before committing
       // (no-op when geometry is identity — see anchorSpace.ts).
       if (anchorDims) {
-        const dstA = outputToAnchor(dst.x, dst.y, inputGeometry, anchorDims.width, anchorDims.height);
-        const srcA = outputToAnchor(src.x, src.y, inputGeometry, anchorDims.width, anchorDims.height);
+        const dstA = outputPointerToAnchor(dst.x, dst.y, inputGeometry, anchorDims.width, anchorDims.height);
+        // With perspective a click's source stays the same number of RADII beside
+        // the spot; the plain canvas offset would overlap it where the frame is enlarged.
+        const offsetA = outputRadiusToAnchor(offsetPx / Math.max(outputDims.width, outputDims.height), inputGeometry, anchorDims.width, anchorDims.height);
+        const srcA =
+          (clickOnly && anchorPointBeside(dstA.x, dstA.y, offsetA, inputGeometry, anchorDims.width, anchorDims.height)) ||
+          outputPointerToAnchor(src.x, src.y, inputGeometry, anchorDims.width, anchorDims.height);
         const radiusA = outputRadiusToAnchor(radius, inputGeometry, anchorDims.width, anchorDims.height);
         commitSpot(dstA, srcA, radiusA);
       } else {
@@ -2755,7 +2762,7 @@ export function CanvasView() {
             onPointerLeave={spotMode ? handleSpotPointerLeave : eyedropperArmed ? handleLoupePointerLeave : undefined}
             data-testid="canvas-view-canvas"
           />
-          {!overlayVisible && drawGesture && outputDims && (
+          {!overlayVisible && drawGesture && outputDims && anchorDims && (
             <MaskDrawOverlay
               mode={drawGesture.mode}
               start={drawGesture.start}
@@ -2763,6 +2770,10 @@ export function CanvasView() {
               view={view}
               canvasWidth={outputDims.width}
               canvasHeight={outputDims.height}
+              geometry={inputGeometry}
+              orientedWidth={anchorDims.width}
+              orientedHeight={anchorDims.height}
+              anchorShape={drawnMaskShape(drawGesture.mode, drawGesture.start, drawGesture.current)}
             />
           )}
           {!overlayVisible && !cropMode && selectedMaskNode && outputDims && anchorDims && (
@@ -2789,7 +2800,7 @@ export function CanvasView() {
               orientedHeight={anchorDims.height}
             />
           )}
-          {!overlayVisible && spotDraft && outputDims && (
+          {!overlayVisible && spotDraft && outputDims && anchorDims && (
             <SpotDrawOverlay
               dst={spotDraft.dst}
               src={spotDraft.src}
@@ -2797,19 +2808,25 @@ export function CanvasView() {
               view={view}
               canvasWidth={outputDims.width}
               canvasHeight={outputDims.height}
+              geometry={inputGeometry}
+              orientedWidth={anchorDims.width}
+              orientedHeight={anchorDims.height}
             />
           )}
           {/* Round-12 fix pack item 5: pre-placement brush-radius cursor —
               only while spot mode is active, the pointer is actually over the
               canvas (spotHoverPos), and no drag is in progress (spotDraft is
               null; SpotDrawOverlay above takes over once one starts). */}
-          {!overlayVisible && spotMode && !spotDraft && spotHoverPos && outputDims && (
+          {!overlayVisible && spotMode && !spotDraft && spotHoverPos && outputDims && anchorDims && (
             <SpotBrushCursor
               pos={spotHoverPos}
               radius={spotBrushRadius}
               view={view}
               canvasWidth={outputDims.width}
               canvasHeight={outputDims.height}
+              geometry={inputGeometry}
+              orientedWidth={anchorDims.width}
+              orientedHeight={anchorDims.height}
             />
           )}
           {!overlayVisible && eyedropperArmed && loupe && (

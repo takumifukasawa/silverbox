@@ -2,8 +2,19 @@ import { useRef } from 'react';
 import { useAppStore } from '../store/appStore';
 import { clampSpot, type Spot } from '../engine/graph/spotsNode';
 import type { GeometryParams, GraphNode } from '../engine/graph/graphDoc';
-import { anchorToOutput, outputRadiusToAnchor, outputToAnchor, spotAnchorToOutput } from '../engine/graph/anchorSpace';
+import {
+  anchorInReach,
+  anchorPointBeside,
+  anchorRadiusThrough,
+  anchorToOutput,
+  circleOutline,
+  hasPerspective,
+  outputPointerToAnchor,
+  outputRadiusToAnchor,
+  spotAnchorToOutput,
+} from '../engine/graph/anchorSpace';
 import { ParamRow, type ParamDef } from './kit';
+import { areaPath, openPath } from './outlinePath';
 import type { ViewportState } from './useCanvasViewport';
 
 /** The radius row, in % of the frame's longer side (the readout's unit); resets to the brush's initial size. */
@@ -14,6 +25,12 @@ const RADIUS_DEF: Omit<ParamDef, 'label'> = {
   default: useAppStore.getInitialState().spotBrushRadius * 100,
   unit: '%',
 };
+
+/** Smallest radius a rim drag leaves, normalized by the output frame's longer side. */
+const MIN_RADIUS = 0.005;
+
+/** Smallest grab area of a spot circle, the same 36px as .spot-handle-dst::after. */
+const MIN_HIT_RADIUS = 18;
 
 interface Props {
   /** The active chain's spots node (appStore.ts's findActiveSpotsNodeId) — undefined before the first spot is ever created. */
@@ -56,6 +73,12 @@ export function releaseFieldFocus() {
  *
  * The brush-radius slider lives here (not gated on `node` existing) so the
  * user can dial in a radius before ever creating a first spot.
+ *
+ * With perspective a spot is no circle on the canvas: dst and src are then
+ * SVG paths of their true outlines (same test ids, same drags), and the rim
+ * handle sits on dst's. The radius number keeps its meaning — the size on the
+ * photo, as it measures at the image centre (anchorSpace.ts) — so it is the
+ * same for equal spots anywhere in the frame and does not change by moving one.
  */
 export function SpotOverlay({ node, view, canvasWidth, canvasHeight, geometry, orientedWidth, orientedHeight }: Props) {
   const updateSpot = useAppStore((s) => s.updateSpot);
@@ -74,6 +97,15 @@ export function SpotOverlay({ node, view, canvasWidth, canvasHeight, geometry, o
   // frame for rendering. Drags convert the dragged OUTPUT position back to
   // anchor before committing (identity geometry ⇒ both maps are the identity).
   const outSpots = spots.map((s) => spotAnchorToOutput(s, geometry, ow, oh));
+  const perspective = hasPerspective(geometry);
+  const inReach = (x: number, y: number) => anchorInReach(x, y, geometry, ow, oh);
+  /** The rim handle, canvas px: level with the centre, on dst's outline. */
+  const rimOf = (spot: Spot, out: Spot): { x: number; y: number } | null => {
+    if (!perspective) return { x: out.dx * canvasWidth + out.radius * maxDim, y: out.dy * canvasHeight };
+    const beside = anchorPointBeside(spot.dx, spot.dy, spot.radius, geometry, ow, oh);
+    const p = beside && anchorToOutput(beside.x, beside.y, geometry, ow, oh);
+    return p && { x: p.x * canvasWidth, y: p.y * canvasHeight };
+  };
 
   const commit = (index: number, next: Spot) => {
     if (!node) return;
@@ -108,7 +140,7 @@ export function SpotOverlay({ node, view, canvasWidth, canvasHeight, geometry, o
     const onMove = (e: PointerEvent) => {
       const dx = (e.clientX - startX) / view.scale / canvasWidth;
       const dy = (e.clientY - startY) / view.scale / canvasHeight;
-      const a = outputToAnchor(startOut.x + dx, startOut.y + dy, geometry, ow, oh);
+      const a = outputPointerToAnchor(startOut.x + dx, startOut.y + dy, geometry, ow, oh);
       commit(index, clampSpot({ ...spot, dx: a.x, dy: a.y }));
     };
     const onUp = () => {
@@ -130,7 +162,7 @@ export function SpotOverlay({ node, view, canvasWidth, canvasHeight, geometry, o
     const onMove = (e: PointerEvent) => {
       const dx = (e.clientX - startX) / view.scale / canvasWidth;
       const dy = (e.clientY - startY) / view.scale / canvasHeight;
-      const a = outputToAnchor(startOut.x + dx, startOut.y + dy, geometry, ow, oh);
+      const a = outputPointerToAnchor(startOut.x + dx, startOut.y + dy, geometry, ow, oh);
       commit(index, clampSpot({ ...spot, sx: a.x, sy: a.y }));
     };
     const onUp = () => {
@@ -147,6 +179,7 @@ export function SpotOverlay({ node, view, canvasWidth, canvasHeight, geometry, o
     ev.stopPropagation();
     ev.preventDefault();
     const outSpot = spotAnchorToOutput(spot, geometry, ow, oh);
+    const startRim = rimOf(spot, outSpot);
     const centerPxX = outSpot.dx * canvasWidth;
     const centerPxY = outSpot.dy * canvasHeight;
     const startRadiusPx = outSpot.radius * maxDim;
@@ -155,10 +188,18 @@ export function SpotOverlay({ node, view, canvasWidth, canvasHeight, geometry, o
     const onMove = (e: PointerEvent) => {
       const dx = (e.clientX - startX) / view.scale;
       const dy = (e.clientY - startY) / view.scale;
+      if (perspective) {
+        if (!startRim) return;
+        // the circle on the photo whose outline passes under the pointer
+        const p = outputPointerToAnchor((startRim.x + dx) / canvasWidth, (startRim.y + dy) / canvasHeight, geometry, ow, oh);
+        const radius = anchorRadiusThrough({ x: spot.dx, y: spot.dy }, p, ow, oh);
+        commit(index, clampSpot({ ...spot, radius: Math.max(outputRadiusToAnchor(MIN_RADIUS, geometry, ow, oh), radius) }));
+        return;
+      }
       const handleX = centerPxX + startRadiusPx + dx;
       const handleY = centerPxY + dy;
       const radiusPx = Math.hypot(handleX - centerPxX, handleY - centerPxY);
-      const outRadius = Math.max(0.005, radiusPx / maxDim);
+      const outRadius = Math.max(MIN_RADIUS, radiusPx / maxDim);
       commit(index, clampSpot({ ...spot, radius: outputRadiusToAnchor(outRadius, geometry, ow, oh) }));
     };
     const onUp = () => {
@@ -201,6 +242,36 @@ export function SpotOverlay({ node, view, canvasWidth, canvasHeight, geometry, o
 
   const pct = (v: number) => `${v * 100}%`;
 
+  /** One end of a spot under perspective: its true outline, filled, draggable by its inside. */
+  const trueCircle = (index: number, spot: Spot, end: 'dst' | 'src') => {
+    const [x, y] = end === 'dst' ? [spot.dx, spot.dy] : [spot.sx, spot.sy];
+    const center = inReach(x, y) ? anchorToOutput(x, y, geometry, ow, oh) : null;
+    const { lines, area } = circleOutline(
+      x,
+      y,
+      spot.radius,
+      geometry,
+      ow,
+      oh,
+      { width: canvasWidth, height: canvasHeight },
+      view.scale
+    );
+    const outline = openPath(lines);
+    return (
+      <g
+        className={`spot-shape spot-shape-${end}${index === selectedSpotIndex ? ' selected' : ''}`}
+        data-testid={`spot-handle-${end}-${index}`}
+        onPointerDown={end === 'dst' ? beginDstDrag(index, spot) : beginSrcDrag(index, spot)}
+      >
+        {center && <circle className="spot-shape-hit" cx={center.x * canvasWidth} cy={center.y * canvasHeight} r={MIN_HIT_RADIUS} />}
+        <path className="spot-shape-area" d={areaPath(area)} />
+        <path className="spot-shape-halo" d={outline} />
+        <path className="spot-shape-edge" d={outline} />
+        <path className="spot-shape-line" d={outline} />
+      </g>
+    );
+  };
+
   return (
     <>
       <div
@@ -213,54 +284,72 @@ export function SpotOverlay({ node, view, canvasWidth, canvasHeight, geometry, o
         }}
       >
         <svg className="spot-overlay-svg" width={canvasWidth} height={canvasHeight}>
-          {outSpots.map((out, i) => (
-            <line
-              key={`connector-${i}`}
-              className={`spot-connector${i === selectedSpotIndex ? ' selected' : ''}`}
-              x1={out.dx * canvasWidth}
-              y1={out.dy * canvasHeight}
-              x2={out.sx * canvasWidth}
-              y2={out.sy * canvasHeight}
-            />
-          ))}
+          {outSpots.map((out, i) => {
+            const spot = spots[i]!;
+            if (!inReach(spot.dx, spot.dy) || !inReach(spot.sx, spot.sy)) return null;
+            return (
+              <line
+                key={`connector-${i}`}
+                className={`spot-connector${i === selectedSpotIndex ? ' selected' : ''}`}
+                x1={out.dx * canvasWidth}
+                y1={out.dy * canvasHeight}
+                x2={out.sx * canvasWidth}
+                y2={out.sy * canvasHeight}
+              />
+            );
+          })}
+          {perspective &&
+            spots.map((spot, i) => (
+              <g key={`shape-${i}`}>
+                {trueCircle(i, spot, 'dst')}
+                {trueCircle(i, spot, 'src')}
+              </g>
+            ))}
         </svg>
         {outSpots.map((out, i) => {
           const spot = spots[i]!;
           const diameter = out.radius * maxDim * 2;
+          const rim = rimOf(spot, out);
           return (
             <div key={i}>
-              <div
-                className={`spot-handle spot-handle-dst${i === selectedSpotIndex ? ' selected' : ''}`}
-                data-testid={`spot-handle-dst-${i}`}
-                style={{
-                  left: pct(out.dx),
-                  top: pct(out.dy),
-                  width: diameter,
-                  height: diameter,
-                  marginLeft: -diameter / 2,
-                  marginTop: -diameter / 2,
-                }}
-                onPointerDown={beginDstDrag(i, spot)}
-              />
-              <div
-                className={`spot-handle spot-handle-src${i === selectedSpotIndex ? ' selected' : ''}`}
-                data-testid={`spot-handle-src-${i}`}
-                style={{
-                  left: pct(out.sx),
-                  top: pct(out.sy),
-                  width: diameter,
-                  height: diameter,
-                  marginLeft: -diameter / 2,
-                  marginTop: -diameter / 2,
-                }}
-                onPointerDown={beginSrcDrag(i, spot)}
-              />
-              <div
-                className="spot-handle spot-handle-rim"
-                data-testid={`spot-handle-rim-${i}`}
-                style={{ left: out.dx * canvasWidth + out.radius * maxDim, top: out.dy * canvasHeight }}
-                onPointerDown={beginRimDrag(i, spot)}
-              />
+              {!perspective && (
+                <>
+                  <div
+                    className={`spot-handle spot-handle-dst${i === selectedSpotIndex ? ' selected' : ''}`}
+                    data-testid={`spot-handle-dst-${i}`}
+                    style={{
+                      left: pct(out.dx),
+                      top: pct(out.dy),
+                      width: diameter,
+                      height: diameter,
+                      marginLeft: -diameter / 2,
+                      marginTop: -diameter / 2,
+                    }}
+                    onPointerDown={beginDstDrag(i, spot)}
+                  />
+                  <div
+                    className={`spot-handle spot-handle-src${i === selectedSpotIndex ? ' selected' : ''}`}
+                    data-testid={`spot-handle-src-${i}`}
+                    style={{
+                      left: pct(out.sx),
+                      top: pct(out.sy),
+                      width: diameter,
+                      height: diameter,
+                      marginLeft: -diameter / 2,
+                      marginTop: -diameter / 2,
+                    }}
+                    onPointerDown={beginSrcDrag(i, spot)}
+                  />
+                </>
+              )}
+              {rim && (
+                <div
+                  className="spot-handle spot-handle-rim"
+                  data-testid={`spot-handle-rim-${i}`}
+                  style={{ left: rim.x, top: rim.y }}
+                  onPointerDown={beginRimDrag(i, spot)}
+                />
+              )}
             </div>
           );
         })}

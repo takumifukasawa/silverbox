@@ -968,7 +968,10 @@ function MaskInspector({ node }: { node: GraphNode }) {
  * masks) but displayed/edited in OUTPUT space, exactly like SpotOverlay's own
  * canvas slider (spotAnchorToOutput / outputRadiusToAnchor) — same
  * conversion path, so a value typed here and the same value dragged on the
- * canvas slider always land on the identical anchor radius. Feather has no
+ * canvas slider always land on the identical anchor radius. With perspective
+ * the spot is no circle on the canvas; the number is then the size it has on
+ * the photo, as it measures at the image centre (anchorSpace.ts), so equal
+ * numbers heal equal areas of the photo wherever the spots sit. Feather has no
  * spatial meaning, so it round-trips untouched.
  */
 function SpotsInspector({ node }: { node: GraphNode }) {

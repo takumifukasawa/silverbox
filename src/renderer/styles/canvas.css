@@ -724,6 +724,11 @@
   stop-color: var(--sb-mask);
 }
 
+/* the same gradient under perspective, stacked from nested areas */
+.mask-area-gradient-step {
+  fill: var(--sb-mask);
+}
+
 .mask-area-outline-under,
 .mask-area-line-under {
   fill: none;
@@ -872,6 +877,69 @@
 .spot-handle-src:active {
   border-color: var(--sb-overlay-active);
   box-shadow: 0 0 0 3px var(--sb-overlay-active-ring);
+}
+
+/* dst/src under perspective: the true outline as SVG paths, with the colours
+   and states of the two circles above (an SVG shape takes no box-shadow, so
+   its rings are strokes of their own). Lines keep their weight under zoom. */
+.spot-shape {
+  pointer-events: auto;
+  touch-action: none;
+  cursor: move;
+}
+
+.spot-shape path {
+  fill: none;
+  vector-effect: non-scaling-stroke;
+}
+
+.spot-shape-hit {
+  fill: transparent;
+}
+
+.spot-shape-dst .spot-shape-area {
+  fill: var(--sb-spot-dst-fill);
+}
+
+.spot-shape-src .spot-shape-area {
+  fill: var(--sb-spot-src-fill);
+}
+
+.spot-shape-halo {
+  stroke: var(--sb-overlay-hover-ring);
+  stroke-width: 6;
+}
+
+.spot-shape-edge {
+  stroke: var(--sb-overlay-edge);
+  stroke-width: 3.5;
+}
+
+.spot-shape-line {
+  stroke: var(--sb-spot-dst);
+  stroke-width: 1.5;
+}
+
+.spot-shape-src .spot-shape-line {
+  stroke: var(--sb-spot-src);
+  stroke-dasharray: 4 3;
+}
+
+.spot-shape:hover .spot-shape-line {
+  stroke-width: 2.5;
+}
+
+.spot-shape.selected .spot-shape-line {
+  stroke: var(--sb-overlay-line);
+  stroke-width: 2;
+}
+
+.spot-shape:active .spot-shape-line {
+  stroke: var(--sb-overlay-active);
+}
+
+.spot-shape:active .spot-shape-halo {
+  stroke: var(--sb-overlay-active-ring);
 }
 
 .spot-handle-rim {
