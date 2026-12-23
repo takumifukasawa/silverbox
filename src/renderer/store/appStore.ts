@@ -1964,30 +1964,91 @@ function withBatchSetBypass(fn: () => void): void {
 // is what posts that image, some time after an open commits. A one-shot
 // render (batch export, CLI) may only hand those files to the worker once
 // the image it renders has been posted — otherwise the post wipes them.
-// CanvasView reports each post here.
+// CanvasView reports each post here, and each failure that means the post,
+// or any render, will not happen — so the wait has an end without a timeout.
 let previewImagePosted: PreparedImage | null = null;
+/** The image whose post threw in CanvasView's render effect, and why. */
+let previewImageFailure: { image: PreparedImage; message: string } | null = null;
+/** Set while the render worker's renderer could not start: no render will ever answer. */
+let previewRendererFailure: string | null = null;
 let previewImageWaiters: (() => void)[] = [];
+/** Rejects the one-shot render calls in flight when the renderer fails (see untilRendererFails). */
+let rendererFailureWaiters: ((message: string) => void)[] = [];
+
+function wakePreviewWaiters(): void {
+  const waiters = previewImageWaiters;
+  previewImageWaiters = [];
+  for (const wake of waiters) wake();
+}
 
 /** CanvasView: the render worker has just been sent `image` as its main image. */
 export function notePreviewImagePosted(image: PreparedImage): void {
   previewImagePosted = image;
-  const waiters = previewImageWaiters;
-  previewImageWaiters = [];
-  for (const wake of waiters) wake();
+  if (previewImageFailure?.image === image) previewImageFailure = null;
+  wakePreviewWaiters();
+}
+
+/** CanvasView: its render effect threw before `image` was posted to the render worker. */
+export function notePreviewImageFailed(image: PreparedImage, message: string): void {
+  previewImageFailure = { image, message };
+  wakePreviewWaiters();
+}
+
+/**
+ * CanvasView: the render worker's renderer could not start (`message`), so
+ * no render request will ever be answered; null once a frame has been
+ * presented again. Ends every wait for the preview and every one-shot render
+ * call in flight.
+ */
+export function notePreviewRendererFailed(message: string | null): void {
+  previewRendererFailure = message;
+  if (message === null) return;
+  wakePreviewWaiters();
+  const waiters = rendererFailureWaiters;
+  rendererFailureWaiters = [];
+  for (const fail of waiters) fail(message);
+}
+
+function rendererFailedError(message: string): Error {
+  return new Error(`the renderer failed (${message}) — nothing was written for it`);
+}
+
+/**
+ * `render` (a one-shot renderToPixels call), or a rejection as soon as the
+ * renderer is reported failed: a request the worker never answers would
+ * otherwise hold the batch, and its edit freeze, until the app restarts.
+ * The worker's request stays unanswered in renderClient's pending map.
+ */
+function untilRendererFails<T>(render: Promise<T>): Promise<T> {
+  if (previewRendererFailure !== null) return Promise.reject(rendererFailedError(previewRendererFailure));
+  let fail!: (message: string) => void;
+  const failed = new Promise<never>((_, reject) => {
+    fail = (message) => reject(rendererFailedError(message));
+  });
+  rendererFailureWaiters.push(fail);
+  return Promise.race([render, failed]).finally(() => {
+    rendererFailureWaiters = rendererFailureWaiters.filter((f) => f !== fail);
+  });
 }
 
 /**
  * Resolve once the preview has posted `image` to the render worker: true,
  * or false as soon as the store has moved on to another image (the caller's
  * own staleness check then reports it). Bounded by the preview's own render
- * effect, which runs for every image the store commits.
+ * effect, which runs for every image the store commits, and either posts
+ * the image or reports why it could not; throws on such a report, or when
+ * the renderer could not start.
  */
 async function previewImageDelivered(image: PreparedImage): Promise<boolean> {
-  while (previewImagePosted !== image) {
+  for (;;) {
+    if (previewRendererFailure !== null) throw rendererFailedError(previewRendererFailure);
+    if (previewImagePosted === image) return true;
+    if (previewImageFailure?.image === image) {
+      throw new Error(`the preview could not take this photo (${previewImageFailure.message}) — nothing was written for it`);
+    }
     if (useAppStore.getState().image !== image) return false;
     await new Promise<void>((wake) => previewImageWaiters.push(wake));
   }
-  return true;
 }
 
 // --- Sidecar autosave (settings.autosaveSidecar, default ON) ---------------
@@ -3938,8 +3999,8 @@ export const useAppStore = create<AppState>((rawSet, get) => {
     // keeps the 8-bit call unchanged.
     const tiff = exportFormatFromPath(targetPath) === 'tiff';
     const { data, width, height } = tiff
-      ? await renderer.renderToPixels16(full, exportGraph, 1, colorSpace, outputId, allowExternal)
-      : await renderer.renderToPixels(full, exportGraph, 1, colorSpace, outputId, allowExternal);
+      ? await untilRendererFails(renderer.renderToPixels16(full, exportGraph, 1, colorSpace, outputId, allowExternal))
+      : await untilRendererFails(renderer.renderToPixels(full, exportGraph, 1, colorSpace, outputId, allowExternal));
     batch?.assertCurrent();
     const cap = full.capture;
     const encodeResult = await window.silverbox.exportEncode({
