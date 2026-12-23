@@ -22,13 +22,18 @@
  *     straight through and renders identically; undo restores them.
  *  5. "Duplicate output" clones the reroutes and the copy renders
  *     identically.
+ *  6. A preset saved from a photo with a reroute on dev → out, applied to a
+ *     selection whose photos have a spots node right before the output
+ *     (the reroute's place does not exist there): every look file written
+ *     opens again, keeps its spots wiring and carries the preset's values,
+ *     and the notice reports no error (graph review, 2026-12-23).
  */
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { existsSync, mkdtempSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, linkSync, mkdtempSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { _electron as electron } from 'playwright';
 import { ensureTestProjectEnv, lookPathFor } from './lib/testProject.mjs';
 
@@ -49,6 +54,13 @@ if (process.env.SILVERBOX_SKIP_BUILD !== '1') {
 // No watcher exists yet (the app hasn't launched) — safe to delete outright.
 if (existsSync(SIDECAR)) unlinkSync(SIDECAR);
 const lutDir = mkdtempSync(join(tmpdir(), 'silverbox-reroute-lut-'));
+// Section 6's photos: hardlinks of the test JPG under their own names.
+const applyDir = mkdtempSync(join(tmpdir(), 'silverbox-reroute-apply-'));
+const [PHOTO_SRC, PHOTO_A, PHOTO_B] = ['reroute_src.JPG', 'reroute_a.JPG', 'reroute_b.JPG'].map((name) => {
+  const p = join(applyDir, name);
+  linkSync(JPG_PATH, p);
+  return p;
+});
 
 let failures = 0;
 const check = (name, cond, actual) => {
@@ -284,10 +296,65 @@ try {
   check('the copy is the active output', typeof activeCopy === 'string' && activeCopy !== 'out', activeCopy);
   check('the copy renders identically', meansEqual(await gpuMean(), base.gpu), null);
 
+  // === 6. Applying a preset with a reroute to photos with spots before the output ===
+  console.log('verify-reroute (apply a preset with a reroute to a selection with spots before the output):');
+  const store = (fn, arg) => page.evaluate(({ f, a }) => window.__storeForVerify.getState()[f](...a), { f: fn, a: arg });
+  const openPhoto = async (p) => {
+    await page.evaluate((x) => {
+      void window.__openImageByPath(x);
+    }, p);
+    await page.waitForFunction(
+      (x) => {
+        const st = window.__storeForVerify?.getState();
+        return st?.imagePath === x && (st.imageStatus === 'ready' || st.imageStatus === 'error');
+      },
+      p,
+      { timeout: 120_000 }
+    );
+  };
+  const outInputs = (g) => g.edges.filter((e) => e.target === 'out').map((e) => e.source);
+  const diskOutInputs = (doc) => doc.graph.edges.filter((e) => e.to === 'out').map((e) => e.from);
+  const SPOT = { dx: 0.3, dy: 0.3, sx: 0.6, sy: 0.3, radius: 0.05, feather: 0.5 };
+  for (const photo of [PHOTO_A, PHOTO_B]) {
+    await openPhoto(photo);
+    const spotsId = await store('addNodeFromPort', ['spots', { nodeId: 'out', side: 'target' }, { x: 0, y: 0 }]);
+    await store('setSpots', [spotsId, [SPOT], null]);
+    await store('saveGraph', []);
+    check(`${photo.split('/').pop()}: spots node right before the output`, outInputs(await graphState()).join() === spotsId, wiring(await graphState()));
+  }
+  await openPhoto(PHOTO_SRC);
+  await page.evaluate(() => window.__debug.updateNodeParam('dev', 'basic.ev', 0.25));
+  const rSrc = await insertReroute((await edgeInto('out')).id);
+  check('preset source: a reroute on dev → out', outInputs(await graphState()).join() === rSrc, wiring(await graphState()));
+  const families = ['basic-tone', 'wb', 'curves', 'hsl', 'bw', 'grading', 'effects', 'detail', 'spots', 'masks', 'custom-nodes'];
+  await store('savePreset', ['Reroute look', families]);
+  const slug = (await page.evaluate(() => window.__storeForVerify.getState().presets)).find((p) => p.name === 'Reroute look')?.slug;
+  check('preset saved', typeof slug === 'string', slug);
+  const presetText = await page.evaluate((sl) => window.silverbox.presetRead(sl), slug);
+  check('the saved preset carries the reroute', /"type": "reroute"/.test(presetText ?? ''), presetText?.length);
+
+  await openPhoto(PHOTO_A);
+  await page.evaluate((p) => window.__debug.setFilmstripSelection(p), [PHOTO_A, PHOTO_B]);
+  await store('applyPresetToSelection', [slug]);
+  const notice = await page.evaluate(() => window.__debug.projectNoticeState());
+  check('applied to both photos without an error', notice?.kind === 'success' && /to 2 photos/.test(notice.message), notice);
+  for (const photo of [PHOTO_B, PHOTO_A]) {
+    const name = photo.split('/').pop();
+    const disk = JSON.parse(readFileSync(lookPathFor(photo), 'utf8'));
+    check(`${name}: the look file feeds the output exactly once, from the spots node`, diskOutInputs(disk).length === 1 && disk.graph.nodes.find((n) => n.id === diskOutInputs(disk)[0])?.type === 'spots', disk.graph.edges);
+    await openPhoto(photo);
+    const st = await page.evaluate(() => ({ status: window.__storeForVerify.getState().imageStatus, sidecar: window.__debug.sidecarState() }));
+    check(`${name}: reopens, its look file readable`, st.status === 'ready' && !st.sidecar.unreadable, st);
+    const g = await graphState();
+    check(`${name}: carries the preset's exposure`, g.nodes.find((n) => n.id === 'dev')?.develop?.basic.ev === 0.25, g.nodes.find((n) => n.id === 'dev')?.develop?.basic);
+    check(`${name}: spots kept before the output`, g.nodes.find((n) => n.id === outInputs(g)[0])?.kind === 'spots', wiring(g));
+  }
+
   check('no page errors', pageErrors.length === 0, pageErrors);
 } finally {
   await app.close();
   rmSync(lutDir, { recursive: true, force: true });
+  rmSync(applyDir, { recursive: true, force: true });
 }
 
 if (failures > 0) {
