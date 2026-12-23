@@ -205,8 +205,8 @@ try {
   await page.locator('.react-flow__node[data-id="dev"]').click();
   const effectsSection = page.locator('.inspector-section').filter({ hasText: 'Effects' }).first();
   check(
-    'Effects section shows the 7 sliders',
-    (await effectsSection.locator('.param-row').count()) === 7,
+    'Effects section shows the 8 sliders',
+    (await effectsSection.locator('.param-row').count()) === 8,
     await effectsSection.locator('.param-row').count()
   );
   const dehazeRow = effectsSection.locator('.param-row').first();

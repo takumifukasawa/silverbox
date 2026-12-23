@@ -23,7 +23,9 @@ import {
   orientedDims,
   type ExportOverrides,
   type GraphNode,
+  nodeBlendMode,
 } from '../engine/graph/graphDoc';
+import { BLEND_MODES, isBlendMode, type BlendMode } from '../engine/graph/blendModes';
 import {
   defaultColorKeyMaskShape,
   defaultLinearMaskShape,
@@ -208,6 +210,7 @@ const EFFECTS_DEFS = [
   develop('effects.texture', 'Texture', -100, 100, 1, 0),
   develop('effects.grain', 'Grain', 0, 100, 1, 0),
   develop('effects.grainSize', 'Grain Size', 1, 3, 0.1, 1.5),
+  develop('effects.grainRoughness', 'Roughness', 0, 100, 1, 50),
   develop('effects.vignette', 'Vignette', -100, 100, 1, 0),
   develop('effects.vignetteMidpoint', 'Midpoint', 0, 1, 0.01, 0.5),
 ];
@@ -1610,11 +1613,47 @@ function LocalToneInspector({ node }: { node: GraphNode }) {
   );
 }
 
+const BLEND_MODE_LABELS: Record<BlendMode, string> = {
+  normal: 'Normal',
+  multiply: 'Multiply',
+  screen: 'Screen',
+  overlay: 'Overlay',
+  'soft-light': 'Soft Light',
+  'hard-light': 'Hard Light',
+  darken: 'Darken',
+  lighten: 'Lighten',
+  color: 'Color',
+  luminosity: 'Luminosity',
+};
+
 /** Blend node inspector: one Row per setting. */
 function BlendInspector({ node }: { node: GraphNode }) {
+  const setBlendMode = useAppStore((s) => s.setBlendMode);
+  const mode = nodeBlendMode(node) ?? 'normal';
   return (
     <>
       <div className="inspector-title">Blend</div>
+      <Row label="Mode" changed={mode !== 'normal'}>
+        <Select
+          aria-label="Blend mode"
+          data-testid="blend-mode"
+          title="How b is laid over a (Mix then fades between a and the result)"
+          value={mode}
+          onChange={(ev) => isBlendMode(ev.target.value) && setBlendMode(node.id, ev.target.value)}
+        >
+          {BLEND_MODES.map((m) => (
+            <option key={m} value={m}>
+              {BLEND_MODE_LABELS[m]}
+            </option>
+          ))}
+          {/* a mode from a newer version: kept in the file, rendered as normal */}
+          {!isBlendMode(mode) && (
+            <option value={mode} disabled>
+              {mode} (unknown, shown as Normal)
+            </option>
+          )}
+        </Select>
+      </Row>
       {BLEND_PARAM_DEFS.map((p) => (
         <NodeParamRow key={p.key} nodeId={node.id} def={p} value={node.params?.[p.key] ?? p.default} />
       ))}

@@ -169,6 +169,27 @@ try {
   await save();
   check('unknown mode string survives an in-app save', diskNode('blend-1')?.blendMode === 'vivid-light', diskNode('blend-1'));
 
+  // === 3b. The Inspector's Mode row ===
+  console.log('verify-blendmodes (Inspector Mode row):');
+  await page.evaluate(() => window.__debug.selectNode('blend-1'));
+  const modeSelect = page.locator('select[data-testid="blend-mode"], [data-testid="blend-mode"] select').first();
+  check('the row shows a mode this version does not know', (await modeSelect.inputValue()) === 'vivid-light', await modeSelect.inputValue());
+  await page.evaluate(() => window.__debug.updateNodeParam('blend-1', 'amount', 0.6));
+  const undoDepth = () => page.evaluate(() => window.__debug.undoStackState().undo.length);
+  const depthBefore = await undoDepth();
+  await modeSelect.selectOption('multiply');
+  await waitForBlend('blend-1', 'multiply', 0.6);
+  check('choosing Multiply renders like the multiply document', meansEqual(await gpuMean(), modeGpu.multiply), modeGpu.multiply);
+  check('the choice is one undo entry', (await undoDepth()) === depthBefore + 1, { depthBefore, after: await undoDepth() });
+  await modeSelect.evaluate((el) => el.blur());
+  await page.keyboard.press('Meta+z');
+  await waitForBlend('blend-1', 'vivid-light', 0.6);
+  check('undo brings the former mode back, row included', (await modeSelect.inputValue()) === 'vivid-light', await modeSelect.inputValue());
+  await modeSelect.selectOption('normal');
+  await waitForBlend('blend-1', undefined, 0.6);
+  await save();
+  check('choosing Normal leaves no blendMode in the saved look', !('blendMode' in diskNode('blend-1')), diskNode('blend-1'));
+
   // === 4. Amount 0 ===
   console.log('verify-blendmodes (amount 0 is a):');
   await setMode('blend-1', undefined, 0);

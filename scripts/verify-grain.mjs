@@ -35,6 +35,7 @@ import { join } from 'node:path';
 import { build } from 'esbuild';
 import { _electron as electron } from 'playwright';
 import { ensureTestProjectEnv, lookPathFor } from './lib/testProject.mjs';
+import { setNumber } from './lib/ui.mjs';
 
 // never steal focus while the suite runs (see testMode in src/main/index.ts)
 process.env.SILVERBOX_TEST = '1';
@@ -311,7 +312,9 @@ try {
 
   console.log('verify-grain (C7: grainRoughness survives the sidecar):');
   await setDev('effects.grain', 35);
-  await setDev('effects.grainRoughness', 20);
+  // through the Inspector's row, as a user would (spec C1)
+  await page.evaluate(() => window.__debug.selectNode('dev'));
+  await setNumber(page.locator('.param-row', { has: page.locator('.param-label', { hasText: /^Roughness$/ }) }), 20);
   const edited = await gpuMean();
   await page.keyboard.press('Meta+s');
   await page.waitForFunction(() => !window.__debug.graphDirty(), { timeout: 10_000 });

@@ -93,3 +93,5 @@
   - 既知の制限（GPU の起動に失敗したときだけ）: 比較用の描画面だけが起動に失敗した場合も、最初のフレームが出るまで書き出しは失敗になる。ノイズ除去の計算を待っている間に起動の失敗が届くと、その待ちは終わらない。
 - 2026-12-23: `3a1c7b1`（FX1・FX2 の後）で `npm run verify`: `SUITE: PASS 88/88`（build: 12.6s, total wall time: 460.2s）。画面以外の実装とレビューの指摘への対応はここで一区切り。残りは画面のタスク（vernia-ui の置き換え待ち）と、利用者の返事待ち 4 件。
 - 2026-12-23: `feat/vernia-ui`（`26330c6`、T01）を merge。画面のタスクの前提だった vernia-ui の T02〜T07 をこのセッションで引き継いだ（`vernia-ui.md` の進捗を参照）。
+- 2026-12-23: vernia-ui の T02〜T06 を取り込み、画面タスクを開始。F4a・F6a・K6 は worktree で並列に進めている。
+- 2026-12-23: F5（Effects の Roughness の行）と、合成モードの Inspector の欄（E8、`setBlendMode`）が完了。知らないモードは名前を出したまま残し、選び直すまで書き換えない。`verify:blendmodes` 35、`verify:grain` 19、`verify:effects` 19 項目が通過（Effects の行数の期待値は 7 から 8 に変更）。

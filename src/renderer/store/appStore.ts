@@ -77,7 +77,9 @@ import {
   type LensParams,
   type SidecarDoc,
   type SidecarSource,
+  nodeBlendMode,
 } from '../engine/graph/graphDoc';
+import type { BlendMode } from '../engine/graph/blendModes';
 import { lookHash, lookHashOfFile } from '../engine/graph/lookHash';
 import {
   defaultProjectManifest,
@@ -1322,6 +1324,8 @@ interface AppState {
   openImageViaDialog(): Promise<void>;
   selectNode(id: string | null): void;
   updateNodeParam(nodeId: string, key: string, value: number): void;
+  /** How a blend node layers `b` over `a` (blendModes.ts); its own undo entry. */
+  setBlendMode(nodeId: string, mode: BlendMode): void;
   /**
    * B&W enable toggle (docs/brief-bank/bw-mixer.md) — a boolean, so it can't
    * ride updateNodeParam's numeric `value` (n.develop.bw.enabled: boolean).
@@ -5694,6 +5698,21 @@ export const useAppStore = create<AppState>((rawSet, get) => {
       },
       graphDirty: true,
     }));
+  },
+
+  setBlendMode(nodeId, mode) {
+    set((s) => {
+      const node = s.graph.nodes.find((n) => n.id === nodeId);
+      if (!node || node.kind !== BLEND_KIND || (nodeBlendMode(node) ?? 'normal') === mode) return {};
+      return {
+        ...pushHistory(s, null, { label: 'Change blend mode' }),
+        graph: {
+          ...s.graph,
+          nodes: s.graph.nodes.map((n) => (n.id === nodeId ? { ...n, blendMode: mode === 'normal' ? undefined : mode } : n)),
+        },
+        graphDirty: true,
+      };
+    });
   },
 
   setDevelopBwEnabled(nodeId, enabled) {
