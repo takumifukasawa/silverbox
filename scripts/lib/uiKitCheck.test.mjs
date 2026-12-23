@@ -59,13 +59,16 @@ describe('check-ui-kit', () => {
     expect(failures.some((f) => f.startsWith('src/renderer/ui/Badge.tsx: 1 colors'))).toBe(true);
   });
 
-  it('allows what PENDING lists, fails above it, and asks to lower it below', () => {
-    const r = repo({ ...CLEAN, 'src/renderer/ui/Panel.tsx': 'export const P = () => <><button /><button /></>;\n' });
-    const files = listFiles(r);
-    const at = (n) => checkFiles(r, files, { pending: { 'src/renderer/ui/Panel.tsx': { elements: n } } }).failures;
-    expect(at(2)).toEqual([]);
-    expect(at(1)[0]).toMatch(/2 elements \(allowed 1\)/);
-    expect(at(3)[0]).toMatch(/Lower its entry .* to 2/);
+  it('finds the other spellings of an element and of a colour, and leaves references and computed hues alone', () => {
+    const kinds = (code) => scanFile('src/renderer/ui/A.tsx', code).map((f) => f.kind);
+    expect(kinds("const b = React.createElement('button', null);")).toEqual(['elements']);
+    expect(kinds("const d = document.createElement('div');")).toEqual([]);
+    expect(kinds("const c = 'RGBA(0, 0, 0, 0.5)';")).toEqual(['colors']);
+    expect(kinds("const c = 'hsl(20, 80%, 50%)';")).toEqual(['colors']);
+    expect(kinds('const c = `#${hex}`;')).toEqual(['colors']);
+    expect(kinds('const c = `#ff${gg}00`;')).toEqual(['colors']);
+    expect(kinds('const m = `url(#${id})`;')).toEqual([]);
+    expect(kinds('const c = `hsl(${hue}, 80%, 55%)`;')).toEqual([]);
   });
 
   it('skips the lines an exception names, only for its file and kind', () => {

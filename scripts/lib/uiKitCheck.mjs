@@ -1,14 +1,12 @@
 /**
  * The UI kit check (docs/spec/vernia-ui.md "共通" 1 and 2), used by scripts/check-ui-kit.mjs:
  *
- *  - elements: a raw <button> / <input> / <select> in a TSX file outside src/renderer/ui/kit/
+ *  - elements: a raw <button> / <input> / <select> (or createElement of one) in a TSX file outside src/renderer/ui/kit/
  *  - imports:  `vernia-ui` imported outside src/renderer/ui/kit/ (TS or TSX)
- *  - colors:   a hex colour or rgb() / rgba() in CSS or TSX outside styles/tokens.css and
+ *  - colors:   a hex colour, rgb() or hsl() in CSS or TSX outside styles/tokens.css and
  *              ui/kit/theme.ts (comments do not count)
  *
- * EXCEPTIONS are deliberate and stay; PENDING is the per-file count of the screens not moved to
- * the kit yet, and only goes down: a file over its count fails (a new violation), a file under
- * it fails too until its entry is lowered, so the list always says what is left.
+ * EXCEPTIONS (scripts/check-ui-kit.mjs) are the only way past it.
  */
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
@@ -17,9 +15,15 @@ export const KIT_DIR = 'src/renderer/ui/kit/';
 export const COLOR_FILES = new Set(['src/renderer/styles/tokens.css', 'src/renderer/ui/kit/theme.ts']);
 export const KINDS = ['elements', 'imports', 'colors'];
 
-const ELEMENT_RE = /<(button|input|select)\b/g;
+const ELEMENT_RE = /<(?:button|input|select)\b|\bcreateElement\(\s*['"`](?:button|input|select)['"`]/g;
 const IMPORT_RE = /\bfrom\s+['"]vernia-ui(?:\/[\w./-]*)?['"]|\bimport\s*\(\s*['"]vernia-ui/g;
-const COLOR_RE = /#(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{3,4})\b|\brgba?\(/g;
+/**
+ * A hex colour (also one put together in a template: `#${hex}`, `#ff${gg}`, but not the reference
+ * `url(#${id})`), and rgb() / hsl() in any case. An hsl() that starts with a computed hue is a
+ * computed colour (the HSL rows' bands), which docs/spec/vernia-ui.md allows.
+ */
+const COLOR_RE =
+  /#(?:[0-9a-f]{8}|[0-9a-f]{6}|[0-9a-f]{3,4})\b|(?<!\()#[0-9a-f]{0,6}\$\{|\brgba?\(|\bhsla?\((?!\s*\$\{)/gi;
 
 /** Comments blanked out (line breaks kept, so line numbers stay). `//` after a `:` is a URL. */
 export function stripComments(text, kind) {
@@ -69,33 +73,24 @@ export function listFiles(root, dir = 'src/renderer') {
  * Runs the check over `files` (paths relative to `root`). Returns { failures: string[], counts }:
  * each failure is one line that says what to do.
  */
-export function checkFiles(root, files, { exceptions = [], pending = {} } = {}) {
+export function checkFiles(root, files, { exceptions = [] } = {}) {
   const failures = [];
   const counts = {};
   for (const file of files) {
     const rel = relative(root, join(root, file)).split(sep).join('/');
     const text = readFileSync(join(root, rel), 'utf8');
     const found = scanFile(rel, text, exceptions.filter((e) => e.file === rel));
-    const allowed = pending[rel] ?? {};
     const c = Object.fromEntries(KINDS.map((k) => [k, found.filter((f) => f.kind === k).length]));
     if (KINDS.some((k) => c[k] > 0)) counts[rel] = c;
     for (const kind of KINDS) {
-      const limit = allowed[kind] ?? 0;
-      if (c[kind] > limit) {
+      if (c[kind] > 0) {
         const shown = found.filter((f) => f.kind === kind).slice(0, 8);
         failures.push(
-          `${rel}: ${c[kind]} ${kind} (allowed ${limit}). ${FIX[kind]}\n` +
+          `${rel}: ${c[kind]} ${kind} (allowed 0). ${FIX[kind]}\n` +
             shown.map((f) => `    ${rel}:${f.line}  ${f.text.slice(0, 110)}`).join('\n')
-        );
-      } else if (c[kind] < limit) {
-        failures.push(
-          `${rel}: ${c[kind]} ${kind}, PENDING still allows ${limit}. Lower its entry in scripts/check-ui-kit.mjs PENDING to ${c[kind]} (remove the line at 0 everywhere).`
         );
       }
     }
-  }
-  for (const file of Object.keys(pending)) {
-    if (!files.includes(file)) failures.push(`${file}: listed in PENDING but not found. Remove its line from scripts/check-ui-kit.mjs.`);
   }
   return { failures, counts };
 }
