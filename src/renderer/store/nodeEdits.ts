@@ -34,6 +34,8 @@ import { defaultDenoiseParams, DENOISE_KIND } from '../engine/graph/denoiseNode'
 import { defaultLutParams, LUT_KIND } from '../engine/graph/lutNode';
 import { defaultLocalToneParams, LOCALTONE_KIND } from '../engine/graph/localToneNode';
 import { edgesThroughReroute, maskEdgesThroughReroute, REROUTE_KIND } from '../engine/graph/rerouteNode';
+import { text } from '../i18n';
+import { errorText } from './reasonText';
 
 export type InputHandle = 'a' | 'b' | 'mask';
 
@@ -96,7 +98,7 @@ export function graphError(g: GraphDoc): string | null {
     buildPlan(g);
     return null;
   } catch (err) {
-    return err instanceof Error ? err.message : String(err);
+    return errorText(err);
   }
 }
 
@@ -393,7 +395,7 @@ export function addNodeAtPort(
   position: { x: number; y: number },
   opts: { wbAsShot: { temp: number; tint: number } }
 ): AddAtPortResult {
-  if (!addableKindsForPort(g, port).includes(kind)) return { error: `a ${kind} node cannot be connected to this port` };
+  if (!addableKindsForPort(g, port).includes(kind)) return { error: text('notices').cannotConnectKind(kind) };
   const id = nextId(g, kind);
   let scratch: GraphDoc = { ...g, nodes: [...g.nodes, createNode(kind, id, position, opts)] };
   const feed = (source: string) => {

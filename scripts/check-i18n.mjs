@@ -13,7 +13,6 @@ import { checkFiles, listFiles } from './lib/i18nCheck.mjs';
  * lines keep the changes of two branches apart in a merge: leave them.
  */
 export const NOT_TRANSLATED_YET = {
-  'src/renderer/store/appStore.ts': 22,
 
   'src/renderer/ui/InspectorPanel.tsx': 26,
 

@@ -46,6 +46,7 @@ import { deletePreset, listPresets, migrateLegacyPresetsIfNeeded, readPreset, wr
 import { deleteSharedLook, listSharedLooks, readSharedLook, writeSharedLook } from './sharedLooks';
 import { deleteRepairSheet, listRepairSheets, readRepairSheet, writeRepairSheet } from './repairSheets';
 import { readSettings, updateSettings } from './settings';
+import { mainText } from './texts';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -471,11 +472,14 @@ function registerIpc(): void {
     // no argument at all, the main "Open…" toolbar action's call shape)
     // keeps the original RAW/JPEG-only filter untouched.
     const imageNodeScope = scope === 'imageNode';
+    const t = await mainText();
     const result = await dialog.showOpenDialog({
+      title: t.openImageTitle,
+      buttonLabel: t.open,
       properties: ['openFile'],
       filters: [
         {
-          name: imageNodeScope ? 'Images (RAW / JPEG / PNG)' : 'Images (RAW / JPEG)',
+          name: imageNodeScope ? t.imagesWithPng : t.images,
           extensions: imageNodeScope ? IMAGE_NODE_EXTENSIONS : IMAGE_EXTENSIONS,
         },
       ],
@@ -486,14 +490,26 @@ function registerIpc(): void {
   });
 
   ipcMain.handle(IPC.openDcpDialog, async (): Promise<OpenImageDialogResult> => {
-    const result = await dialog.showOpenDialog({ properties: ['openFile'], filters: [{ name: 'DNG Camera Profile', extensions: ['dcp'] }] });
+    const t = await mainText();
+    const result = await dialog.showOpenDialog({
+      title: t.openDcpTitle,
+      buttonLabel: t.open,
+      properties: ['openFile'],
+      filters: [{ name: t.dcp, extensions: ['dcp'] }],
+    });
     const path = result.filePaths[0];
     if (result.canceled || !path) return { canceled: true };
     return { canceled: false, path, fileName: basename(path) };
   });
 
   ipcMain.handle(IPC.openLutDialog, async (): Promise<OpenImageDialogResult> => {
-    const result = await dialog.showOpenDialog({ properties: ['openFile'], filters: [{ name: 'Cube LUT', extensions: ['cube'] }] });
+    const t = await mainText();
+    const result = await dialog.showOpenDialog({
+      title: t.openLutTitle,
+      buttonLabel: t.open,
+      properties: ['openFile'],
+      filters: [{ name: t.cubeLut, extensions: ['cube'] }],
+    });
     const path = result.filePaths[0];
     if (result.canceled || !path) return { canceled: true };
     return { canceled: false, path, fileName: basename(path) };
@@ -504,7 +520,13 @@ function registerIpc(): void {
     // library holds presets AND shared-look templates, one file format
     // (semantic 7). The picked path is read + written by the renderer
     // (readFile + presetWrite), same as every other preset save path.
-    const result = await dialog.showOpenDialog({ properties: ['openFile'], filters: [{ name: 'Preset / Look', extensions: ['json'] }] });
+    const t = await mainText();
+    const result = await dialog.showOpenDialog({
+      title: t.importTitle,
+      buttonLabel: t.open,
+      properties: ['openFile'],
+      filters: [{ name: t.presetOrLook, extensions: ['json'] }],
+    });
     const path = result.filePaths[0];
     if (result.canceled || !path) return { canceled: true };
     return { canceled: false, path, fileName: basename(path) };
@@ -516,7 +538,12 @@ function registerIpc(): void {
     // dialog — harmless for every other caller of this same dialog (Open
     // Folder…, Import sidecars from folder…, Scan folder for candidates),
     // which only ever browse to an existing folder anyway.
-    const result = await dialog.showOpenDialog({ properties: ['openDirectory', 'createDirectory'] });
+    const t = await mainText();
+    const result = await dialog.showOpenDialog({
+      title: t.folderTitle,
+      buttonLabel: t.open,
+      properties: ['openDirectory', 'createDirectory'],
+    });
     const path = result.filePaths[0];
     if (result.canceled || !path) return { canceled: true };
     return { canceled: false, path, fileName: basename(path) };
@@ -890,14 +917,17 @@ function registerIpc(): void {
   );
 
   ipcMain.handle(IPC.exportImageDialog, async (_ev, defaultPath: unknown): Promise<OpenImageDialogResult> => {
+    const t = await mainText();
     const result = await dialog.showSaveDialog({
+      title: t.exportImageTitle,
+      buttonLabel: t.save,
       defaultPath: typeof defaultPath === 'string' ? defaultPath : undefined,
       filters: [
         { name: 'JPEG', extensions: ['jpg', 'jpeg'] },
         { name: 'PNG', extensions: ['png'] },
         // 16-bit TIFF (docs/spec/features-next-2.md G9): the chosen file
         // type sets the extension, and the extension picks the format.
-        { name: 'TIFF (16-bit)', extensions: ['tif', 'tiff'] },
+        { name: t.tiff16, extensions: ['tif', 'tiff'] },
       ],
     });
     if (result.canceled || !result.filePath) return { canceled: true };
@@ -927,9 +957,12 @@ function registerIpc(): void {
   });
 
   ipcMain.handle(IPC.exportLutDialog, async (_ev, defaultPath: unknown): Promise<OpenImageDialogResult> => {
+    const t = await mainText();
     const result = await dialog.showSaveDialog({
+      title: t.exportLutTitle,
+      buttonLabel: t.save,
       defaultPath: typeof defaultPath === 'string' ? defaultPath : undefined,
-      filters: [{ name: 'Adobe Cube LUT', extensions: ['cube'] }],
+      filters: [{ name: t.adobeCubeLut, extensions: ['cube'] }],
     });
     if (result.canceled || !result.filePath) return { canceled: true };
     return { canceled: false, path: result.filePath, fileName: basename(result.filePath) };
