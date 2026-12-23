@@ -1680,7 +1680,7 @@ function BlendInspector({ node }: { node: GraphNode }) {
 function NodeContent({ node }: { node: GraphNode | undefined }) {
   const wbModel = useAppStore((s) => s.wbModel);
   if (!node) {
-    return <div className="inspector-placeholder">Select a node in the graph below.</div>;
+    return <div className="inspector-placeholder">Select a node to edit it.</div>;
   }
   if (node.kind === DEVELOP_KIND) {
     return <DevelopInspector node={node} />;

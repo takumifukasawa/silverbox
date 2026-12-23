@@ -5,9 +5,10 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: var(--vn-gap-related);
-  padding: var(--vn-padding);
+  gap: var(--vn-padding) var(--vn-gap-related);
+  padding: var(--vn-padding) var(--vn-padding) calc(var(--vn-padding) + var(--vn-gap-related));
   background: var(--vn-panel);
+  border-bottom: 1px solid var(--vn-border);
 }
 
 /* Buttons that belong together ("+ Radial" / "+ Linear", the export group): a tighter gap, and

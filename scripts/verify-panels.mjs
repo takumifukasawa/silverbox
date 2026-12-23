@@ -93,6 +93,12 @@ try {
   const collapsed = await sizes(page);
   check('the toggle hides the node editor', collapsed.nodeEditor === 0, collapsed);
   check('collapsing gives the canvas the height back', collapsed.canvasH > tall.canvasH + 200, { tall, collapsed });
+  const edge = await page.evaluate(() => {
+    const r = (sel) => document.querySelector(sel).getBoundingClientRect();
+    const grip = r('.node-editor-bar-grip');
+    return { below: innerHeight - r('[data-testid="node-editor-toggle"]').bottom, offCentre: grip.x + grip.width / 2 - innerWidth / 2 };
+  });
+  check('its button keeps clear of the window edge, and the grip is centred', edge.below >= 5 && Math.abs(edge.offCentre) <= 1, edge);
   await page.locator('[data-testid="node-editor-toggle"]').click();
   await page.waitForTimeout(150);
   const reopened = await sizes(page);

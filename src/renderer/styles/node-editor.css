@@ -334,12 +334,14 @@
   white-space: nowrap;
 }
 .node-editor-bar {
-  flex: 0 0 22px;
+  /* room above and below the button: with the graph hidden this bar is the window's bottom edge */
+  flex: 0 0 calc(var(--vn-control-height) + 2 * var(--vn-gap-related));
+  position: relative;
   display: flex;
   align-items: center;
-  gap: var(--vn-gap-related);
-  padding: 0 6px;
+  padding: 0 var(--vn-padding);
   background: var(--vn-panel);
+  border-top: 1px solid var(--vn-border);
   cursor: row-resize;
   user-select: none;
   touch-action: none;
@@ -348,11 +350,13 @@
   background: var(--vn-input);
 }
 .node-editor-bar-grip {
-  flex: 0 0 36px;
+  /* centred on the window, not on the space the button leaves */
+  position: absolute;
+  left: calc(50% - 18px);
+  width: 36px;
   height: 3px;
-  margin: 0 auto;
   border-radius: 2px;
-  background: var(--vn-border);
+  background: var(--vn-text-inert);
 }
 .app-layout--nodes-collapsed .node-editor {
   display: none;
