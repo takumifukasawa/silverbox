@@ -84,3 +84,4 @@
 - 2026-12-23: K4（遠近補正のマスクとスポット、`b67af2f`）を merge。K7 への引き継ぎ: 中心とハンドルの位置は遠近に対応済み。円の輪郭と半径、線形マスクの帯は画像の中心での近似なので、K7 で実際の形を描く（`forwardMapSegment` で切ってから描く）。
 - 2026-12-23: TF（16-bit TIFF の書き出し、`1ab833b`）を merge。F4b への引き継ぎ: 形式の選択は `startBatchExport({ format })` か `settings.export.format`。TIFF の解像度が 25.4 ppi と記録される点は、H で JPEG と同じ 72 ppi に直す。
 - 2026-12-23: RI（再現情報、`267bfeb`）を merge。ホワイトバランスが仮の値（`temp: 0`）の look を `--look-hash` がエラーにする動きは、このままとする。F4a への引き継ぎ: 1 枚の書き出しは警告を画面に出していない（`exportImage` / `exportSelectedOutputs` が `warnings` を捨てる。以前から）ので、書き出し画面で出す。
+- 2026-12-23: K5（遠近補正の通し検査、`10db393`）を merge。不具合なし。`dd77f99` の build と、値 0 の文書の画素・保存内容が一致し、旧バージョンの読み書きで `perspective` が残ることも確認。K6 への引き継ぎ: 90° を奇数回回した写真では「Flip horizontal」が画面上で上下に反転する（以前からの動き）。`verify:perspective` は単独で約 5 分かかる。
