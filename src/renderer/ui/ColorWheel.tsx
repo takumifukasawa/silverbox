@@ -1,6 +1,7 @@
 import { useRef } from 'react';
 import { useAppStore } from '../store/appStore';
 import type { GradingRegion, GradingWheel } from '../engine/graph/developNode';
+import { ParamField } from './kit';
 
 const WHEEL_SIZE = 84;
 
@@ -78,25 +79,16 @@ export function ColorWheel({
           data-testid={`grading-knob-${region}`}
         />
       </div>
-      <input
-        type="range"
+      <ParamField
         className="grading-lum"
         data-testid={`grading-lum-${region}`}
-        min={-100}
-        max={100}
-        step={1}
+        def={{ label: `${region} luminance`, min: -100, max: 100, step: 1, default: 0 }}
         value={wheel.lum}
-        title="Luminance"
-        onChange={(ev) =>
-          updateNodeParamsBatch(
-            nodeId,
-            [[`grading.${region}.lum`, Number(ev.target.value)]],
-            `wheellum:${nodeId}:${region}`
-          )
-        }
-        onDoubleClick={() =>
-          updateNodeParamsBatch(nodeId, [[`grading.${region}.lum`, 0]], `wheellum:${nodeId}:${region}:${++wheelSession}`)
-        }
+        onChange={(v, how) => {
+          // drags and steps share one key; a reset is an entry of its own
+          const session = how === 'reset' ? `:${++wheelSession}` : '';
+          updateNodeParamsBatch(nodeId, [[`grading.${region}.lum`, v]], `wheellum:${nodeId}:${region}${session}`);
+        }}
       />
     </div>
   );

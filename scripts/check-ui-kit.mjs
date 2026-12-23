@@ -21,6 +21,18 @@ export const EXCEPTIONS = [
     match: /<button ref=\{cellRef\}/,
     reason: 'A filmstrip cell: the thumbnail itself is the button (a picture with badges, not a labelled part).',
   },
+  {
+    file: 'src/renderer/ui/HistogramPanel.tsx',
+    kind: 'colors',
+    match: /fillCurve\(|fillStyle|strokeStyle|const colors =/,
+    reason: 'data colours of the histogram and scopes, painted on a 2D canvas (it cannot read CSS variables)',
+  },
+  {
+    file: 'src/renderer/styles/inspector.css',
+    kind: 'colors',
+    match: /radial-gradient\(circle, #808080|conic-gradient\(from 90deg/,
+    reason: 'the grading wheel: a hue circle over a neutral centre, the colours the drag picks',
+  },
 ];
 
 /**
@@ -29,15 +41,9 @@ export const EXCEPTIONS = [
  * entries without conflicts; delete a line when its file reaches 0 everywhere. Never raise one.
  */
 export const PENDING = {
-  'src/renderer/styles/canvas.css': { elements: 0, imports: 0, colors: 10 },
-  'src/renderer/styles/inspector.css': { elements: 0, imports: 0, colors: 91 },
   'src/renderer/styles/toolbar.css': { elements: 0, imports: 0, colors: 38 },
-  'src/renderer/ui/ColorWheel.tsx': { elements: 1, imports: 0, colors: 0 },
-  'src/renderer/ui/HistogramPanel.tsx': { elements: 1, imports: 0, colors: 14 },
-  'src/renderer/ui/InspectorPanel.tsx': { elements: 59, imports: 0, colors: 3 },
   'src/renderer/ui/PresetsMenu.tsx': { elements: 11, imports: 0, colors: 0 },
   'src/renderer/ui/SharedLookMenu.tsx': { elements: 7, imports: 0, colors: 0 },
-  'src/renderer/ui/ToneCurveEditor.tsx': { elements: 2, imports: 0, colors: 8 },
   'src/renderer/ui/Toolbar.tsx': { elements: 37, imports: 0, colors: 5 },
 };
 

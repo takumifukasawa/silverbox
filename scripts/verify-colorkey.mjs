@@ -24,6 +24,7 @@ import { fileURLToPath } from 'node:url';
 import { existsSync, unlinkSync } from 'node:fs';
 import { _electron as electron } from 'playwright';
 import { ensureTestProjectEnv, lookPathFor } from './lib/testProject.mjs';
+import { dragNumber } from './lib/ui.mjs';
 
 // never steal focus while the suite runs (see testMode in src/main/index.ts)
 process.env.SILVERBOX_TEST = '1';
@@ -123,6 +124,19 @@ try {
   });
   const afterTypeSwitch = await maskState('mask-1');
   check("mask-1's shape type is now 'colorKey'", afterTypeSwitch?.shapes?.[0]?.type === 'colorKey', afterTypeSwitch);
+
+  // ---------------------------------------------------------------------
+  console.log('verify-colorkey (Inspector rows: one drag = one undo entry, two drags = two):');
+  const softnessRow = page.locator('.inspector .param-row').filter({ hasText: 'Softness' });
+  const softness = async () => (await maskState('mask-1'))?.shapes?.[0]?.softness;
+  await dragNumber(page, softnessRow, 20);
+  await dragNumber(page, softnessRow, 20);
+  check('two drags move softness and are two undo entries', (await softness()) > 0.5 && (await historyPast()) === pastBeforeType + 3, {
+    softness: await softness(),
+    past: await historyPast(),
+  });
+  await softnessRow.locator('.param-label').dblclick();
+  check('double-clicking the label resets softness to the fresh shape', (await softness()) === 0.5, await softness());
 
   // ---------------------------------------------------------------------
   console.log('verify-colorkey (locate a leaf-like (high-sat) region and a neutral (low-sat) region in-page):');

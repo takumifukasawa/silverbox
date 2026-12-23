@@ -9,6 +9,8 @@ export { Segmented, type SegmentedItem, type SegmentedProps } from './Segmented'
 export { TextField, type TextFieldProps } from './TextField';
 export { NumberField, type NumberChange, type NumberFieldProps } from './NumberField';
 export { Select, type SelectProps } from './Select';
+export { Row, type RowProps } from './Row';
+export { ParamField, type ParamFieldProps } from './ParamField';
 export { ParamRow, type ParamDef, type ParamRowProps } from './ParamRow';
 export { Section, type SectionProps } from './Section';
 export { Dialog, DialogRow, type DialogProps, type DialogRowProps } from './Dialog';

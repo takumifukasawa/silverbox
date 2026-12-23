@@ -161,8 +161,8 @@ try {
   await page.locator('[data-testid="curve-tab-rgb"]').click();
   check(
     'non-identity channel shows its dot on the tab',
-    (await page.locator('[data-testid="curve-tab-rgb"] .tonecurve-dot').count()) === 1,
-    await page.locator('[data-testid="curve-tab-rgb"] .tonecurve-dot').count()
+    (await page.locator('[data-testid="curve-tab-rgb"][data-edited]').count()) === 1,
+    await page.locator('[data-testid="curve-tab-rgb"][data-edited]').count()
   );
   // double-click the lifted midpoint to delete it
   const cur = await curveOf('rgb');

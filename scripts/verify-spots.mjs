@@ -32,6 +32,7 @@ import { fileURLToPath } from 'node:url';
 import { existsSync, readFileSync, unlinkSync } from 'node:fs';
 import { _electron as electron } from 'playwright';
 import { ensureTestProjectEnv, lookPathFor } from './lib/testProject.mjs';
+import { dragNumberThrough, setNumber } from './lib/ui.mjs';
 import { anchorToUvRef, perspectiveFrameRef, radialFalloffRef, srgbDecodeRef, uvToAnchorRef } from './lib/perspectiveRef.mjs';
 import { setNumber } from './lib/ui.mjs';
 
@@ -813,14 +814,11 @@ try {
   check('inspector shows "Spot 1 of 1"', indexLabel.includes('Spot 1 of 1'), indexLabel);
 
   // Feather (never editable before this fix — schema default 0.3, no UI slider
-  // in v1): drive the inspector's slider through several ticks — one undo
-  // entry for the whole session (same ??=-session idiom as the canvas radius
-  // slider, see SpotOverlay.tsx/InspectorPanel.tsx), and the render changes.
+  // in v1): drive the inspector's field through several values in one drag —
+  // one undo entry (InspectorPanel.tsx SessionParamRow), and the render changes.
   const meanBeforeFeather = await gpuMean();
   const pastBeforeFeather = await historyPast();
-  await setRangeValue('spot-inspector-feather', 0.1);
-  await setRangeValue('spot-inspector-feather', 0.5);
-  await setRangeValue('spot-inspector-feather', 0.9);
+  await dragNumberThrough(page, page.locator('[data-testid="spot-inspector-feather"]'), [0.1, 0.5, 0.9]);
   const featherAfter = (await spotsState(spotsNodeId)).spots[0].feather;
   check('inspector feather slider moved spots[0].feather', Math.abs(featherAfter - 0.9) < 0.005, featherAfter);
   check('three feather ticks in one session coalesce into ONE undo entry', (await historyPast()) === pastBeforeFeather + 1, {
@@ -839,14 +837,14 @@ try {
   // outputRadiusToAnchor); identity geometry here, so anchor == output
   // exactly either way, making the equality check exact.
   const pastBeforeRadius = await historyPast();
-  await setRangeValue('spot-inspector-radius', 0.08);
+  await setNumber(page.locator('[data-testid="spot-inspector-radius"]'), 0.08);
   const anchorViaInspector = (await spotsState(spotsNodeId)).spots[0].radius;
   check('inspector radius slider moved spots[0].radius (anchor space)', Math.abs(anchorViaInspector - 0.08) < 0.005, anchorViaInspector);
   check('inspector radius edit is its own undo entry', (await historyPast()) === pastBeforeRadius + 1, {
     before: pastBeforeRadius,
     after: await historyPast(),
   });
-  await setRangeValue('spot-inspector-radius', 0.1);
+  await setNumber(page.locator('[data-testid="spot-inspector-radius"]'), 0.1);
   const anchorA = (await spotsState(spotsNodeId)).spots[0].radius;
   await setSpotRadius(0.1);
   const anchorB = (await spotsState(spotsNodeId)).spots[0].radius;

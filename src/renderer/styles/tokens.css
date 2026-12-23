@@ -62,4 +62,9 @@
   --sb-mask: rgb(255, 60, 50);
   /* the lines between the loupe's magnified pixels */
   --sb-loupe-grid: rgba(0, 0, 0, 0.25);
+
+  /* ---- data: the RGB channels (the tone curve's lines and tabs) ---- */
+  --sb-channel-r: #e57373;
+  --sb-channel-g: #7fc97f;
+  --sb-channel-b: #6ea8e5;
 }

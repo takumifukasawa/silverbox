@@ -1,29 +1,170 @@
-/* Base tone list (Inspector): same rows as the preset list, so hovering a
-   choice can preview it. */
-.base-tone-menu {
-  position: relative;
-  display: inline-flex;
+/*
+ * The Inspector (InspectorPanel.tsx and its parts). Rows are the kit's (.param-row, kit.css); this
+ * file lays out what is not a label | value row. Everything sits on one 14 px side margin.
+ */
+.inspector {
+  flex: 0 0 var(--inspector-w, 340px);
+  /* the theme's panel grey: the number fields' fill (--vn-input) reads against it */
+  background: var(--vn-panel);
+  overflow-y: auto;
 }
 
-.base-tone-button {
-  min-width: 120px;
-  text-align: left;
-  background: #1b1b1b;
-  color: #ddd;
-  border: 1px solid #333;
-  border-radius: 3px;
-  padding: 3px 22px 3px 6px;
-  font: inherit;
-  font-size: 12px;
+.inspector-placeholder {
+  padding: 14px;
+  color: var(--vn-text-muted);
+  line-height: 1.6;
+}
+
+.inspector-title {
+  padding: 12px 14px 0;
+  margin-bottom: var(--vn-gap-section);
+  font-weight: 600;
+}
+
+/* the title with its actions (Reset Develop; the linked look's name and its two buttons) */
+.inspector-title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--vn-gap-related);
+  padding: 12px 14px 0;
+  margin-bottom: var(--vn-gap-section);
+}
+
+.inspector-title-row .inspector-title {
+  flex: 1 1 auto;
+  padding: 0;
+  margin-bottom: 0;
+}
+
+.linked-look-row {
+  padding-top: 0;
+}
+
+.linked-look-row .inspector-title {
+  /* a line of its own: the two buttons go under it */
+  flex-basis: 100%;
+  color: var(--vn-text-muted);
+  font-weight: inherit;
+}
+
+/* controls side by side, without a label column: toggles, buttons, tabs, a field with its button */
+.inspector-row {
+  display: flex;
+  align-items: center;
+  gap: var(--vn-gap-related);
+  min-height: var(--vn-control-height);
+  padding: calc(var(--vn-gap-control) / 2) 14px;
+}
+
+/* a file, lens or set name: cut at the end, whole in its title */
+.inspector-file {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.inspector-row > .inspector-file {
+  color: var(--vn-text-muted);
+}
+
+.inspector-file--grow {
+  flex: 1;
+}
+
+.inspector-note {
+  padding: calc(var(--vn-gap-control) / 2) 14px;
+  color: var(--vn-text-muted);
+}
+
+.inspector-hint {
+  padding: calc(var(--vn-gap-control) / 2) 14px;
+  color: var(--vn-text-inert);
+  line-height: 1.4;
+}
+
+.inspector-hint--warning {
+  color: var(--vn-warning);
+}
+
+.inspector-error-text {
+  color: var(--vn-error);
+}
+
+.inspector-error-text--block {
+  padding: calc(var(--vn-gap-control) / 2) 14px;
+}
+
+/* ---- sections (kit Section.tsx): no lines, the gap separates them ---- */
+
+.inspector-section {
+  margin-bottom: var(--vn-gap-section);
+}
+
+.inspector-section-header {
+  display: flex;
+  align-items: center;
+  gap: var(--vn-gap-related);
+  min-height: var(--vn-control-height);
+  padding: calc(var(--vn-gap-control) / 2) 14px;
+  color: var(--vn-text-muted);
+  font-weight: 600;
   cursor: pointer;
+  user-select: none;
+}
+
+.inspector-section-header:hover {
+  color: var(--vn-text);
+}
+
+.inspector-section-caret {
+  color: var(--vn-text-inert);
+}
+
+/* Linked-look fork badge (docs/brief-bank/linked-looks-stage-b.md semantic 4): 「この写真だけ
+   個別調整中」 and its 合わせる button, on the header of a section whose family is forked. */
+.inspector-section-badge {
+  margin-left: auto;
+  font-weight: var(--vn-font-weight);
+}
+
+.family-fork-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--vn-gap-related);
+  color: var(--vn-warning);
+  white-space: nowrap;
+}
+
+/* a group's name inside a section (Detail: Sharpening, Noise Reduction) */
+.detail-group-label {
+  padding: var(--vn-gap-control) 14px calc(var(--vn-gap-control) / 2);
+  color: var(--vn-text-inert);
+}
+
+/* ---- base tone list: the preset list's rows, so hovering a choice previews it ---- */
+
+.base-tone-menu {
   position: relative;
+  display: flex;
+  min-width: 0;
+}
+
+/* the look of the kit's Select: a value field with a caret, not a button */
+.base-tone-button {
+  flex: 1;
+  justify-content: space-between;
+  background: var(--vn-input);
+}
+
+.base-tone-button:hover:not(:disabled) {
+  background: var(--vn-input-hover);
 }
 
 .base-tone-button::after {
   content: '▾';
-  position: absolute;
-  right: 6px;
-  color: #888;
+  color: var(--vn-text-muted);
 }
 
 .base-tone-list {
@@ -34,249 +175,29 @@
   min-width: 100%;
   display: flex;
   flex-direction: column;
-  background: #1b1b1b;
-  border: 1px solid #555;
-  border-radius: 3px;
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.5);
+  overflow: hidden;
+  background: var(--vn-input);
+  border-radius: var(--vn-radius);
+  box-shadow: 0 4px 14px var(--sb-overlay-shadow);
 }
 
 .base-tone-row--active:not(.preset-row--selected) {
-  background: #333;
+  background: var(--vn-control-hover);
 }
 
-.mask-type-toggle {
-  display: flex;
-  gap: 6px;
-  margin-bottom: 8px;
-}
-
-.mask-type-toggle button.active {
-  border-color: #8ab4f8;
-  color: #8ab4f8;
-}
-
-.mask-invert-row,
-.output-name-row,
-.bw-enable-row {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 12px;
-  color: #ccc;
-  margin-top: 6px;
-}
-
-.bw-enable-row {
-  padding: 0 14px 6px;
-}
-
-.output-name-row input[type='text'] {
-  flex: 1;
-  background: #222;
-  color: #eee;
-  border: 1px solid #444;
-  border-radius: 3px;
-  padding: 3px 6px;
-}
+/* ---- export overrides: checkbox | its value ---- */
 
 .export-override-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  font-size: 12px;
-  color: #ccc;
-  margin-top: 6px;
-}
-
-.export-override-toggle {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.export-override-value {
-  width: 90px;
-  background: #222;
-  color: #eee;
-  border: 1px solid #444;
-  border-radius: 3px;
-  padding: 3px 6px;
-  font: inherit;
-  font-size: 12px;
-}
-
-.spots-count {
-  font-size: 12px;
-  color: #ccc;
-  margin-bottom: 8px;
-}
-
-/* Selected-spot indicator (round-7: per-spot radius/feather editing) — sits
-   above the radius/feather rows it introduces. */
-.spots-selected-index {
-  font-size: 12px;
-  color: #8ab4f8;
-  margin-bottom: 6px;
-}
-
-.inspector {
-  flex: 0 0 var(--inspector-w, 340px);
-  /* the theme's panel grey: the number fields' fill (--vn-input) reads against it */
-  background: var(--vn-panel);
-  border-left: 1px solid #111;
-  overflow-y: auto;
-}
-
-.inspector-placeholder {
-  padding: 14px;
-  color: #888;
-  line-height: 1.6;
-}
-
-.inspector-title {
-  padding: 12px 14px 6px;
-  font-weight: 600;
-  border-bottom: 1px solid #333;
-  margin-bottom: 8px;
-}
-
-/* Develop inspector's "Reset Develop" button (per-node reset, distinct from
-   the toolbar's whole-photo ⇧⌘R): shares the title row instead of its own
-   section, so the divider/spacing lives on the ROW and .inspector-title
-   sheds its own (it would otherwise double up sitting inside a flex row). */
-.inspector-title-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 12px 14px 6px;
-  border-bottom: 1px solid #333;
-  margin-bottom: 8px;
-}
-
-.inspector-title-row .inspector-title {
-  padding: 0;
-  border-bottom: none;
-  margin-bottom: 0;
-}
-
-.inspector-title-action {
-  padding: 3px 10px;
-  font-size: 11px;
-  flex-shrink: 0;
-}
-
-.inspector-param {
-  display: block;
-  padding: 6px 14px;
-}
-
-/* ---- common param row (UI spec §6): label / range / number ---- */
-
-.param-row {
   display: grid;
-  grid-template-columns: 78px 1fr 58px;
-  gap: 8px;
+  grid-template-columns: var(--sb-label-width) minmax(0, 1fr);
   align-items: center;
-  padding: 4px 14px;
+  gap: var(--vn-gap-related);
+  min-height: var(--vn-control-height);
+  padding: calc(var(--vn-gap-control) / 2) 14px;
 }
 
-.param-label {
-  color: #aaa;
-  font-size: 12px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.param-label.changed {
-  color: #e8c66a;
-}
-
-.param-row input[type='range'] {
-  width: 100%;
-  accent-color: #6a9fe8;
-}
-
-.param-number {
-  background: #1b1b1b;
-  color: #ddd;
-  border: 1px solid #333;
-  border-radius: 3px;
-  padding: 2px 4px;
-  font: inherit;
-  font-size: 12px;
-  width: 100%;
-}
-
-.inspector-section {
-  border-bottom: 1px solid #191919;
-}
-
-.inspector-section-header {
-  padding: 8px 14px;
-  color: #ddd;
-  font-weight: 600;
-  font-size: 13px;
-  cursor: pointer;
-  user-select: none;
-}
-
-.inspector-section-header:hover {
-  background: #2b2b2b;
-}
-
-.inspector-section-caret {
-  color: #888;
-}
-
-/* Linked-look fork badge (docs/brief-bank/linked-looks-stage-b.md semantic
-   4): 「この写真だけ個別調整中」 + its "合わせる" revert button, shown on a
-   develop section's header only while that section's family is forked off
-   a linked look. */
-.inspector-section-badge {
-  float: right;
-  font-weight: normal;
-}
-
-.family-fork-badge {
-  color: #e8c96b;
-  font-size: 11px;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.family-fork-badge button {
-  font-size: 11px;
-  padding: 1px 6px;
-}
-
-.linked-look-row {
-  gap: 8px;
-  font-size: 12px;
-  color: #aab;
-}
-
-.inspector-section-body {
-  padding: 2px 0 10px;
-}
-
-.inspector-param-label {
-  display: flex;
-  justify-content: space-between;
-  margin-bottom: 4px;
-  color: #aaa;
-}
-
-.inspector-param-value {
-  color: #ddd;
-  font-variant-numeric: tabular-nums;
-}
-
-.inspector-param input[type='range'] {
-  width: 100%;
+.export-override-row .vn-seg-item {
+  padding-inline: var(--vn-padding);
 }
 
 /* ---- color grading wheels ---- */
@@ -284,9 +205,9 @@
 .grading-wheels {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 10px;
+  gap: var(--vn-gap-control);
   justify-items: center;
-  padding: 6px 14px;
+  padding: calc(var(--vn-gap-control) / 2) 14px var(--vn-gap-control);
 }
 
 .grading-wheel-block {
@@ -297,29 +218,19 @@
 }
 
 .grading-wheel-label {
-  font-size: 10px;
-  color: #999;
+  color: var(--vn-text-muted);
   text-transform: capitalize;
 }
 
 .grading-wheel {
   position: relative;
   border-radius: 50%;
-  border: 1px solid #444;
+  border: 1px solid var(--vn-border);
   cursor: crosshair;
   touch-action: none;
   background:
     radial-gradient(circle, #808080 0%, rgba(128, 128, 128, 0) 72%),
-    conic-gradient(
-      from 90deg,
-      #f00 0deg,
-      #ff0 60deg,
-      #0f0 120deg,
-      #0ff 180deg,
-      #00f 240deg,
-      #f0f 300deg,
-      #f00 360deg
-    );
+    conic-gradient(from 90deg, #f00 0deg, #ff0 60deg, #0f0 120deg, #0ff 180deg, #00f 240deg, #f0f 300deg, #f00 360deg);
 }
 
 .grading-wheel-knob {
@@ -328,123 +239,82 @@
   height: 10px;
   margin: -5px 0 0 -5px;
   border-radius: 50%;
-  background: #e6e6e6;
-  border: 1px solid #141414;
+  background: var(--vn-text);
+  border: 1px solid var(--vn-panel);
   pointer-events: none;
 }
 
 .grading-lum {
   width: 84px;
-  accent-color: #6a9fe8;
-}
-
-/* ---- Detail section (UI spec §10) ---- */
-
-.detail-group-label {
-  text-transform: uppercase;
-  font-size: 11px;
-  color: #999;
-  padding: 6px 14px 2px;
-}
-
-.detail-hint {
-  font-size: 10px;
-  color: #666;
-  padding: 6px 14px;
-}
-
-/* ---- HSL section (UI spec §9) ---- */
-
-.hsl-tabs {
-  display: flex;
-  gap: 4px;
-  padding: 4px 14px 6px;
-}
-
-.hsl-tab {
-  padding: 2px 8px;
-  font-size: 11px;
-  font-weight: 600;
-  background: #2a2a2a;
-  border: 1px solid #444;
-  color: #999;
-}
-
-.hsl-tab.active {
-  background: #454545;
-  border-color: #666;
-  color: #ddd;
 }
 
 /* ---- point tone-curve editor (UI spec §8) ---- */
 
 .tonecurve {
-  padding: 4px 14px 8px;
+  padding: calc(var(--vn-gap-control) / 2) 14px;
 }
 
 .tonecurve-toolbar {
   display: flex;
-  gap: 4px;
-  margin-bottom: 6px;
+  justify-content: space-between;
+  gap: var(--vn-gap-related);
+  margin-bottom: var(--vn-gap-related);
 }
 
-.tonecurve-tab {
-  padding: 2px 8px;
-  font-size: 11px;
-  background: #2a2a2a;
-  border: 1px solid #444;
+.tonecurve-toolbar .vn-seg-item {
+  position: relative;
 }
 
-.tonecurve-tab.active {
-  background: #454545;
-  border-color: #666;
+.tonecurve-toolbar [data-channel='r'] {
+  color: var(--sb-channel-r);
 }
 
-.tonecurve-dot {
-  font-size: 7px;
-  vertical-align: middle;
-  margin-left: 3px;
+.tonecurve-toolbar [data-channel='g'] {
+  color: var(--sb-channel-g);
 }
 
-.tonecurve-reset {
-  margin-left: auto;
-  padding: 2px 8px;
-  font-size: 11px;
+.tonecurve-toolbar [data-channel='b'] {
+  color: var(--sb-channel-b);
+}
+
+/* an edited channel: a dot in the tab's own padding, so the tab keeps its width */
+.tonecurve-toolbar [data-edited]::after {
+  content: '';
+  position: absolute;
+  top: calc(50% - 2px);
+  right: 4px;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: currentColor;
 }
 
 .tonecurve-svg {
   display: block;
   width: 100%;
   aspect-ratio: 1;
-  background: #1a1a1a;
-  border: 1px solid #333;
-  border-radius: 4px;
+  background: var(--vn-input);
+  border-radius: var(--vn-radius);
   cursor: crosshair;
   touch-action: none;
 }
 
 .tonecurve-readout {
-  font-size: 10px;
-  color: #777;
+  color: var(--vn-text-inert);
   margin-top: 4px;
   min-height: 14px;
 }
 
-/* Discoverability hint (round-8 fix pack item 3) — same dim treatment as
-   .crop-hint (⌥ = resize from center): drag-out no longer deletes a point
-   (it clamps instead), so double-click needs its own callout. */
+/* Drag-out no longer deletes a point (it clamps), so the double-click needs its own callout. */
 .tonecurve-hint {
-  font-size: 12px;
-  color: #888;
-  white-space: nowrap;
+  color: var(--vn-text-inert);
 }
 
 .curve-preview {
   display: block;
-  margin: 8px 14px 4px;
-  background: #1a1a1a;
-  border: 1px solid #333;
-  border-radius: 4px;
+  margin: 0 14px var(--vn-gap-control);
+  background: var(--vn-input);
+  border-radius: var(--vn-radius);
 }
 
 /* ---- customShader inspector ---- */
@@ -454,31 +324,28 @@
 }
 
 .shader-editor-note {
-  font-size: 10px;
-  color: #666;
+  color: var(--vn-text-inert);
+  line-height: 1.4;
   margin: 4px 0 6px;
 }
 
 .shader-editor {
   height: 260px;
-  border: 1px solid #333;
-  border-radius: 4px;
+  border-radius: var(--vn-radius);
   overflow: hidden;
 }
 
 .shader-status-ok {
-  color: #7cb87c;
-  font-size: 11px;
+  color: var(--vn-success);
   padding: 6px 0;
 }
 
 .shader-error {
   margin: 6px 0;
   padding: 6px 8px;
-  background: #3a2226;
-  border: 1px solid #6b3038;
-  color: #e8a0a8;
-  border-radius: 4px;
+  background: var(--vn-input);
+  color: var(--vn-error);
+  border-radius: var(--vn-radius);
   white-space: pre-wrap;
   font: 11px 'SF Mono', Menlo, monospace;
   user-select: text;
@@ -486,124 +353,54 @@
 
 .shader-param-row {
   display: grid;
-  grid-template-columns: 1fr 24px;
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
+  padding-right: 14px;
 }
 
 .shader-param-row .param-row {
-  padding-right: 0;
-}
-
-.shader-param-remove {
-  background: none;
-  border: none;
-  color: #777;
-  padding: 0;
-  cursor: pointer;
-}
-
-.shader-param-remove:hover {
-  color: #e06c75;
+  padding-right: var(--vn-gap-related);
 }
 
 .shader-add-param-row {
   display: grid;
-  grid-template-columns: 1fr 44px 44px 44px auto;
-  gap: 6px;
-  padding: 6px 14px;
+  grid-template-columns: minmax(0, 1fr) 40px 40px 40px auto;
+  gap: var(--vn-gap-related);
+  padding: calc(var(--vn-gap-control) / 2) 14px;
 }
 
-.shader-add-param-row input {
-  background: #1b1b1b;
-  color: #ddd;
-  border: 1px solid #333;
-  border-radius: 3px;
-  padding: 3px 5px;
-  font: inherit;
-  font-size: 12px;
-  min-width: 0;
-}
+/* ---- notices (missing file, confirm, running, failed) ---- */
 
-.shader-add-param-row button {
-  padding: 3px 8px;
-  font-size: 12px;
-}
-
-.shader-add-error {
-  color: #e06c75;
-  font-size: 11px;
-  padding: 0 14px 4px;
-}
-
-.shader-hint {
-  font-size: 10px;
-  color: #666;
-  padding: 0 14px 6px;
-}
-
-.inspector-code {
-  display: block;
-  width: calc(100% - 28px);
-  margin: 8px 14px 0;
-  min-height: 140px;
-  resize: vertical;
-  background: #1a1a1a;
-  color: #d4d4d4;
-  border: 1px solid #444;
-  border-radius: 4px;
-  padding: 8px;
-  font: 12px 'SF Mono', Menlo, monospace;
-  user-select: text;
-}
-
-.inspector-code-actions {
-  padding: 8px 14px;
-}
-
-.inspector-code-error {
-  margin: 8px 0 0;
-  color: #e06c75;
-  white-space: pre-wrap;
-  font-size: 11px;
-  user-select: text;
-}
-
-/* Image node (composite/mask-by-another-file feature): Inspector's
-   graphBroken-style missing-file notice — same palette as node-editor-banner. */
 .inspector-notice {
-  margin-top: 6px;
-  padding: 6px 10px;
-  border-radius: 4px;
-  font-size: 12px;
-  background: rgba(60, 50, 20, 0.92);
-  border: 1px solid #f0c674;
-  color: #f0c674;
+  margin: calc(var(--vn-gap-control) / 2) 14px;
+  padding: 6px var(--vn-padding);
+  border-radius: var(--vn-radius);
+  background: var(--vn-input);
+  color: var(--vn-warning);
+  line-height: 1.4;
 }
 
-/* External-tool hook node error notice (round-2 hand-test feedback): a Copy
-   button + selectable text, same "targeted exception to the global
-   user-select:none" pattern as .shader-error/.inspector-code above. */
+/* a failed external / denoise run: the text can be selected, against the app's global
+   user-select: none, and the button copies it whole */
 .inspector-notice--row {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
-  gap: 8px;
+  gap: var(--vn-gap-related);
+  color: var(--vn-error);
 }
 
 .inspector-notice-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
   user-select: text;
 }
 
-.inspector-notice-copy {
-  padding: 2px 8px;
-  font-size: 11px;
-  flex-shrink: 0;
-}
-
-.image-node-filename {
-  font-size: 12px;
-  color: #ccd;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+/* the external command waiting for its confirmation, never cut */
+.inspector-command {
+  display: block;
+  margin: calc(var(--vn-gap-control) / 2) 14px;
+  overflow-wrap: anywhere;
+  font: 11px 'SF Mono', Menlo, monospace;
+  user-select: text;
 }
