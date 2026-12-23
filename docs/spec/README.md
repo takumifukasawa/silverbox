@@ -12,6 +12,7 @@
 | [features-next.md](features-next.md) | 一括書き出し、書き出し設定の表示、グレイン、ノードエディタ | 合意済 |
 | [features-next-2.md](features-next-2.md) | 合成モード、出力シャープ、16-bit TIFF、再現情報 | 草案 |
 | [perspective.md](perspective.md) | 遠近補正（手動の縦・横） | 草案 |
+| [features-next-3.md](features-next-3.md) | ワイプ比較、スナップショット、履歴パネル、TAT、ソフトプルーフ、範囲別トーンカーブ、シーン適応 dehaze、調査（AI マスク・HDR・ICC） | 草案 |
 | | | 草案 / 合意済 / 実装済 |
 
 ## 1 つの spec の書き方
