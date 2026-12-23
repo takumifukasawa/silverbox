@@ -734,12 +734,12 @@ function sanitizeOrientation(raw: unknown, nodeId: string): GeometryOrientation 
 
 /**
  * Normalize the input node's untrusted sibling `perspective` payload:
- * absent ⇒ zero, a missing axis ⇒ 0, a non-object or a non-finite value
- * throws (sanitizeGeometry style), out of range is clamped by clampGeometry.
+ * absent ⇒ zero, a missing axis ⇒ 0, a non-object (an array included) or a
+ * non-finite value throws (sanitizeGeometry style), out of range is clamped by clampGeometry.
  */
 export function sanitizePerspective(raw: unknown, nodeId: string): GeometryPerspective {
   if (raw === undefined) return defaultGeometryPerspective();
-  if (typeof raw !== 'object' || raw === null) throw new Error(`${nodeId}.perspective must be an object`);
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) throw new Error(`${nodeId}.perspective must be an object`);
   const src = raw as Partial<Record<keyof GeometryPerspective, unknown>>;
   const num = (v: unknown, path: string): number => {
     if (v === undefined) return 0;
