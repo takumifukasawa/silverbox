@@ -27,6 +27,7 @@
 | doc | 何が書いてあるか | 更新するタイミング |
 |---|---|---|
 | [../DESIGN.md](../DESIGN.md) | 設計思想。何を作り何を作らないか、全機能が従う原則 | 原則を変えた時 |
+| [spec/i18n.md](spec/i18n.md) | 画面の言語の切り替えの仕様と日本語の用語（文字の足し方は [design/silverbox.md](design/silverbox.md) の「文言」） | 用語や対象の画面を変えた時 |
 | [design/](design/README.md) | デザインガイドライン。共通の規則（`guidelines/`）と silverbox の値・部品の対応（`silverbox.md`） | 見た目・操作の規則や部品を変えた時 |
 | [../COLOR.md](../COLOR.md) | 色管理の具体的な決定（DESIGN.md 原則 6） | 色パイプラインを変えた時 |
 | [../ROADMAP.md](../ROADMAP.md) | ロードマップとギャップ分析 | マイルストーンの区切り |

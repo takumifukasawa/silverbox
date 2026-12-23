@@ -65,6 +65,19 @@ vernia-ui のテーマに無い色は `src/renderer/styles/tokens.css` に `--sb
 
 - 英語の Section と Inspector の行の名前は語頭を大文字にする（「Export Overrides」「Long Edge」）。それ以外（ボタン、メニュー、ダイアログの行、選択肢、placeholder）は文の先頭だけ大文字にする（「Add node」「Long edge」「Preset name」）。
 - ノードの Inspector の見出しは種類の名前だけにし、何をするノードかは見出しの `title` に書く。
+- 画面に出す文字はすべて `src/renderer/i18n/` の辞書に英語と日本語の両方を書き、コードには直接書かない（仕様と日本語の用語は [../spec/i18n.md](../spec/i18n.md)）。
+
+### 文字の足し方
+
+1. 画面の区画のファイル（`src/renderer/i18n/toolbar.ts`、`inspector.ts` など）の `en` と `ja` に同じ名前で足す。片方だけだと型検査で落ちる。数や名前の入る文は関数にする（`exportManyTip: (n: number) => …`）。
+2. 部品の中では `const t = useText('toolbar')` を呼び、`{t.save}`、`tip={t.saveTip}` のように使う。React の外では、文字が要るその時に `text('notices').saved(name)` を呼ぶ。main が出す窓の文字は `src/main/texts.ts` の `mainText()`。
+3. 文字や、文字を持つ配列をモジュールの先頭の定数にしない。読み込んだ時の言語のまま変わらなくなる。部品の中で作る。
+4. エンジンが返す種類や選択肢の名前は `ui/labels.ts`（`addKindLabel`、`optionLabel`）で訳す。`src/renderer/engine/` は言語を知らないままにする。
+5. `scripts/lib/i18nScreens/` の区画のファイルに画面を足す。`npm run verify:i18n` が、英語の画面に日本語がないことと、日本語の画面に英語が残っていないことを確かめる。
+
+直接書いた日本語は `scripts/check-i18n.mjs` が見つける。まだ訳していないファイルは、同じファイルの `NOT_TRANSLATED_YET` に残りの数を持つ。この数は減らすだけにする。
+
+vernia-ui が自分で出す文字（数値の欄の説明など）は英語しかないので、日本語のときだけ `kit/vendorTips.ts` が置き換える。対応は `src/renderer/i18n/vendorTips.ts` に書く。
 
 ## 区画の境界
 
