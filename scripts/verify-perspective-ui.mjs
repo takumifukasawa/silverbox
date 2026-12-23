@@ -202,9 +202,9 @@ try {
     await checkTrace(name, trace);
     check(`${name}: angle, orientation and the other value stay`, same({ ...g1.perspective, [axis]: 0 }, { ...g0.perspective, [axis]: 0 }) && g1.angle === g0.angle && same(g1.orientation, g0.orientation), g1);
     check(`${name}: never larger than at drag start, aspect kept`, trace.every((g) => g.crop.w <= g0.crop.w + 1e-9 && Math.abs(g.crop.w / g.crop.h - g0.crop.w / g0.crop.h) < 1e-6), g1.crop);
-    // largest: half a percent more on this centre must show void (or exceed the start size)
+    // largest: the start size itself, or half a percent more on this centre must show void
     const bigger = scaled(g1.crop, 1.005);
-    check(`${name}: the crop is the largest that fits on its centre`, bigger.w > g0.crop.w || voidPx(g1, bigger) > 0.01, { crop: g1.crop, void: voidPx(g1, bigger) });
+    check(`${name}: the crop is the largest that fits on its centre`, cropDist(g1.crop, scaled(g1.crop, g0.crop.w / g1.crop.w)) < 1e-9 || voidPx(g1, bigger) > 0.01, { crop: g1.crop, void: voidPx(g1, bigger) });
     // the subject: the photo point under the crop's centre
     const centre = uvToAnchorRef(perspectiveFrameRef(g0, W, H), 0.5, 0.5);
     const now = anchorToUvRef(perspectiveFrameRef(g1, W, H), centre[0], centre[1]);
@@ -217,11 +217,13 @@ try {
   // Escape in the middle of a drag
   {
     const g0 = await set(geo({ x: 0.12, y: 0.15, w: 0.7, h: 0.7 }, { angle: 4, v: 20 }));
+    const n0 = await past();
     const box = await numberField(V).boundingBox();
     await page.mouse.move(box.x + box.width * 0.2, box.y + box.height / 2);
     await page.mouse.down();
     await page.mouse.move(box.x + box.width * 0.05, box.y + box.height / 2, { steps: 5 });
     const mid = await geometry();
+    const nMid = await past();
     await page.keyboard.press('Escape');
     await page.mouse.up();
     await settle();
@@ -229,6 +231,9 @@ try {
     check('Escape set-up: the drag had changed the crop', mid.perspective.vertical < -50 && !same(mid.crop, g0.crop), mid);
     check('Escape during a drag restores values and crop exactly', same(g1, g0), { g0, g1 });
     check('…and stays in crop mode', (await id('crop-overlay').count()) === 1, null);
+    check('…and the cancelled drag left at most one undo entry, the restore none', nMid === n0 + 1 && (await past()) <= nMid, { n0, nMid, past: await past() });
+    if ((await past()) > n0) await undo();
+    check('…whose undo changes nothing', same(await geometry(), g0), await geometry());
   }
 
   // typed values, resets, key steps
@@ -265,6 +270,28 @@ try {
     await page.keyboard.press('Backspace');
     await settle();
     check('Backspace after a run of steps is a reset, an undo entry of its own', (await geometry()).perspective.horizontal === 0 && (await past()) === n2 + 1, (await past()) - n2);
+  }
+  // the Angle field keeps the same undo rules
+  {
+    const g0 = await set(geo(FULL));
+    const n0 = await past();
+    await setNumber(ANGLE, 5);
+    await setNumber(ANGLE, 10);
+    await page.waitForTimeout(600); // as above
+    await numberField(ANGLE).dblclick();
+    await settle();
+    check('Angle: two typed values and a reset are three undo entries', (await geometry()).angle === 0 && (await past()) === n0 + 3, { angle: (await geometry()).angle, n: (await past()) - n0 });
+    await undo();
+    const back = (await geometry()).angle;
+    await undo();
+    check('Angle: undo steps back through them one by one', back === -10 && (await geometry()).angle === -5, { back, angle: (await geometry()).angle });
+    await undo();
+    check('Angle: …to the start', same(await geometry(), g0), await geometry());
+    await focusNumber(ANGLE);
+    for (let i = 0; i < 3; i++) await page.keyboard.press('ArrowUp');
+    check('Angle: a run of three arrow keys is one undo entry of 0.3°', (await past()) === n0 + 1 && Math.abs((await geometry()).angle + 0.3) < 1e-9, { angle: (await geometry()).angle, n: (await past()) - n0 });
+    await page.keyboard.press('Backspace');
+    check('Angle: Backspace after them is an entry of its own', (await past()) === n0 + 2 && (await geometry()).angle === 0, { angle: (await geometry()).angle, n: (await past()) - n0 });
   }
 
   // -------------------------------------------------------------------------
@@ -333,8 +360,10 @@ try {
     const g0 = await set(geo({ x: 0.25, y: 0.28, w: 0.45, h: 0.4 }, { angle: 0, v: -60, h: 45 }));
     const box = await numberField(ANGLE).boundingBox();
     const at = (deg) => ({ x: box.x + ((deg + 45) / 90) * box.width, y: box.y + box.height / 2 });
+    const n0 = await past();
     const trace = await gesture(at(20), [at(-44), at(44), at(15)], { steps: 6 });
     const g1 = await geometry();
+    check('angle field: one drag is one undo entry', (await past()) === n0 + 1, (await past()) - n0);
     check('angle field: moved, perspective kept', Math.abs(g1.angle + 15) < 1 && same(g1.perspective, g0.perspective), g1);
     await checkTrace('angle field', trace);
   }
@@ -404,6 +433,39 @@ try {
       await undo();
       await settle();
     }
+    // with an angle the photo's outline is not symmetric, so the turned crop can leave it and is
+    // fitted again on its own centre
+    let refitted = 0;
+    for (const angle of [8, -11]) {
+      // as large as the outline lets it be: a drag of Vertical fits it there
+      await set(geo({ x: 0.1, y: 0.1, w: 0.8, h: 0.8 }, { angle, h: -20 }));
+      await setNumber(V, 30);
+      const a0 = await geometry();
+      const c = a0.crop;
+      check(`angle ${angle} set-up: the crop is void-free`, cropOk(a0), voidPx(a0));
+      for (const [button, v1, h1, turned] of [
+        ['crop-rotate-left', 20, 30, { x: c.y, y: 1 - c.x - c.w, w: c.h, h: c.w }],
+        ['crop-rotate-right', -20, -30, { x: 1 - c.y - c.h, y: c.x, w: c.h, h: c.w }],
+        ['crop-flip', 30, 20, { ...c, x: 1 - c.x - c.w }],
+      ]) {
+        await id(button).click();
+        await settle();
+        const g1 = await geometry();
+        const kept = cropDist(g1.crop, turned) < 1e-9;
+        if (!kept) refitted++;
+        check(
+          `${button} at ${angle}°: values swap, the angle stays, the crop turns with the photo or is the largest that fits there`,
+          g1.perspective.vertical === v1 && g1.perspective.horizontal === h1 && g1.angle === angle && cropOk(g1) &&
+            (kept || (voidPx(g1, turned) > 0 && cropDist(g1.crop, scaled(turned, g1.crop.w / turned.w)) < 1e-6 && g1.crop.w < turned.w && voidPx(g1, scaled(g1.crop, 1.005)) > 0.01)),
+          { g1, turned }
+        );
+        check(`${button} at ${angle}°: the exported crop has no dark pixel`, (await darkest()) >= 250, null);
+        await undo();
+        await settle();
+      }
+    }
+    check('…and at least one of them had to be fitted again', refitted > 0, refitted);
+    await set(g0);
     await id('crop-reset').click();
     await settle();
     const r = await geometry();
