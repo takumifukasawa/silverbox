@@ -17,8 +17,8 @@ import { Button, Dialog } from './kit';
  *    just reachable from inside the review dialog so a decision can be made
  *    without hunting back to the toolbar.
  *
- * Same kit Dialog frame as SettingsDialog/ExportDialog (backdrop click closes;
- * Escape too, wired in App.tsx).
+ * Same kit Dialog frame as SettingsDialog/ExportDialog (a backdrop click and
+ * Escape close it).
  */
 export function SidecarDiffDialog() {
   const dialog = useAppStore((s) => s.sidecarDiffDialog);

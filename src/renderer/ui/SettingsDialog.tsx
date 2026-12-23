@@ -62,8 +62,7 @@ function SettingNumber({ value, grid, accept = (v) => v, save, ...field }: Setti
  * existing settings.json IPC round-trip) — no separate save button; each edit
  * commits immediately (a number when its text is entered or its drag ends).
  *
- * Escape (App.tsx's shortcut chain) and a backdrop click both close it — the
- * same patterns as ExportDialog.
+ * Escape and a backdrop click both close it.
  */
 export function SettingsDialog() {
   const open = useAppStore((s) => s.settingsDialogOpen);

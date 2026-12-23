@@ -4,21 +4,25 @@
  *
  * - `onBackdropClick` runs for a click that also BEGAN on the backdrop: a NumberField drag or a
  *   text selection released outside the box must not close the dialog.
- * - Closing with Escape is not here: it is App.tsx's shortcut chain, per dialog.
+ * - Escape runs `onEscape` (absent: the same as a backdrop click), and while the dialog is open no
+ *   shortcut of the app acts on the photo or the graph behind it: see modal.ts.
  * - Enter or Escape in a NumberField's text entry removes the focused <input>, and focus would
- *   fall to <body>, where the next digit or letter is a shortcut on the photo behind (5 = rating);
- *   the frame gives it back to the field.
+ *   fall to <body>; the frame gives it back to the field.
  * - Clicks inside do not bubble out: FamilyScopeDialog is rendered inside a toolbar menu.
- * - role="dialog" is also what keys.ts looks for: a number field in a dialog keeps the
- *   unmodified keys from the app behind it.
+ * - role="dialog" is also what keys.ts looks for: a control in a dialog keeps the unmodified keys
+ *   from the app behind it.
  */
 import { useId, useRef, type KeyboardEvent, type ReactNode } from 'react';
+import { useModalKeys } from './modal';
 
 export type DialogProps = {
   title: string;
   /** Lands on the box; the backdrop gets `<testId>-backdrop`. */
   testId: string;
   onBackdropClick: () => void;
+  onEscape?: () => void;
+  /** The dialog changes the document: undo, redo and save (⌘Z, ⌘⇧Z, ⌘S) work while it is open. */
+  editsDocument?: boolean;
   /** Below the title: what the dialog acts on. */
   subtitle?: ReactNode;
   footer: ReactNode;
@@ -37,7 +41,19 @@ function keepNumberFieldFocus(ev: KeyboardEvent) {
   });
 }
 
-export function Dialog({ title, testId, onBackdropClick, subtitle, footer, className, children }: DialogProps) {
+export function Dialog({
+  title,
+  testId,
+  onBackdropClick,
+  onEscape = onBackdropClick,
+  editsDocument,
+  subtitle,
+  footer,
+  className,
+  children,
+}: DialogProps) {
+  const boxRef = useRef<HTMLDivElement>(null);
+  useModalKeys(boxRef, { onEscape, editsDocument });
   const titleId = useId();
   const pressedBackdrop = useRef(false);
   return (
@@ -52,12 +68,19 @@ export function Dialog({ title, testId, onBackdropClick, subtitle, footer, class
       }}
     >
       <div
+        ref={boxRef}
         className={`sb-dialog${className ? ` ${className}` : ''}`}
         role="dialog"
+        aria-modal="true"
         aria-labelledby={titleId}
         data-testid={testId}
         onClick={(ev) => ev.stopPropagation()}
-        onKeyDown={keepNumberFieldFocus}
+        onKeyDown={(ev) => {
+          // React Flow deletes the selected nodes from a listener on document. Only these two keys:
+          // a number field being dragged listens on window for its modifiers.
+          if (ev.key === 'Backspace' || ev.key === 'Delete') ev.stopPropagation();
+          keepNumberFieldFocus(ev);
+        }}
       >
         <div className="sb-dialog-header">
           <h3 id={titleId}>{title}</h3>

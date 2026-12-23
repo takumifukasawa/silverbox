@@ -41,6 +41,12 @@
 - 書き出しの描画は、プレビューが写真を render worker に渡せなかったとき、または描画器が起動できなかったときに、待つのをやめてその写真を失敗にする（CLI はその入力の失敗）。
 - フォルダの一覧（`listImages`）と写真の探し直し（relink）は、強制終了で残った書き出しの一時ファイル（`.<名前>.silverbox-tmp-<pid>-<16 進 12 桁>[.<拡張子>]`）を写真として扱わない。
 
+画面の実装（2026-12-23、F4b、`verify:batchexport-ui`）:
+
+- 選択が 2 枚以上なら `ExportDialog.tsx` が `BatchExportDialog.tsx` に替わる。表示は store の `batchExport`（無し、実行中、結果）に従う。形式は JPEG / TIFF 16-bit（既定値は `settings.export.format`）。1 枚の書き出しの形式は、今までどおり保存ダイアログの種類で選ぶ。
+- 開始の前（保存とフォルダの確認の間）の Esc は、始まった瞬間にキャンセルになり、1 枚も書き出さない。
+- どのダイアログでも、開いている間は写真とグラフのショートカットが効かない。Esc は一番上のダイアログだけに届く（`kit/modal.ts`）。例外は 1 枚の書き出しのダイアログの ⌘Z と ⌘S（外した上書きを戻し、保存できるようにするため）。
+
 ## B. 出力ごとの書き出し設定の表示
 
 元: [../brief-bank/preset-scoping-and-export-overrides.md](../brief-bank/preset-scoping-and-export-overrides.md) §2

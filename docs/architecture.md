@@ -7,7 +7,7 @@
 | `src/main/` | Electron の lifecycle と IPC。ファイル・設定・キャッシュの永続化、sharp による書き出し、外部プロセス、ONNX 推論を担当する |
 | `src/preload/`、`shared/` | `contextBridge` で `SilverboxApi` を公開する。共有の IPC 型、設定、純粋ロジックを置く |
 | `src/renderer/ui/` → `src/renderer/store/` | React から Zustand の編集操作を呼ぶ。store が画像 open、undo、保存、watcher、CLI を調停する |
-| `src/renderer/ui/kit/`、`src/renderer/styles/` | UI 部品（vernia-ui の薄いラッパーと `ParamRow`）、テーマ（`kit/theme.ts`）、キーの持ち主の判定（`kit/keys.ts`）。CSS は画面の領域ごとのファイルで、`styles/index.css` の import 順がカスケードの順 |
+| `src/renderer/ui/kit/`、`src/renderer/styles/` | UI 部品（vernia-ui の薄いラッパーと `ParamRow`）、テーマ（`kit/theme.ts`）、キーの持ち主の判定（`kit/keys.ts`）、ダイアログが開いている間のキー（`kit/modal.ts`）。CSS は画面の領域ごとのファイルで、`styles/index.css` の import 順がカスケードの順 |
 | `src/renderer/engine/` | RAW/JPEG デコード、色変換、グラフの実行計画、WebGPU 描画。decode worker と render worker を使い分ける |
 | `scripts/`、`bin/` | 開発用検証と CLI 入口。CLI は Electron の非表示ウィンドウから同じ renderer を使う |
 

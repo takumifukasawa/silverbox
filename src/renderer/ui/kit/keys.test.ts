@@ -147,10 +147,16 @@ describe('controlOwnsKey: inside a dialog', () => {
     expect(controlOwnsKey(key(inDialog(), 's', { metaKey: true }))).toBe(false);
   });
 
-  it('a segmented item keeps the arrows; outside a dialog they still step the filmstrip', () => {
+  it('any other control does too; outside a dialog the arrows still step the filmstrip', () => {
     const radio = el('BUTTON', { role: 'radio' }, { '[role="dialog"]': dialog });
-    expect(controlOwnsKey(key(radio, 'ArrowRight'))).toBe(true);
-    expect(controlOwnsKey(key(radio, 'Escape'))).toBe(false);
+    const button = el('BUTTON', {}, { '[role="dialog"]': dialog });
+    for (const target of [radio, button]) {
+      for (const k of [...APP_LETTERS, 'f', 'ArrowLeft', 'ArrowRight', 'Delete']) {
+        expect(controlOwnsKey(key(target, k)), k).toBe(true);
+      }
+      expect(controlOwnsKey(key(target, 'Escape'))).toBe(false);
+      expect(controlOwnsKey(key(target, 'z', { metaKey: true }))).toBe(false);
+    }
     expect(controlOwnsKey(key(el('BUTTON', { role: 'radio' }), 'ArrowRight'))).toBe(false);
   });
 });

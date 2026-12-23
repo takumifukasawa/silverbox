@@ -45,7 +45,7 @@ vernia-ui のテーマに無い色は `src/renderer/styles/tokens.css` に `--sb
 | 5 択以上、項目が増減する選択 | `Select` | 下の差分を参照 |
 | 操作 | `Button`、`IconButton` | モードの切り替えは `aria-pressed` |
 | 文字 | `TextField` | |
-| ダイアログの枠 | `Dialog`（背景・見出し・本文・フッター）、行は `DialogRow`（ラベル + 欄） | 閉じる操作は呼ぶ側が決める。Escape は `App.tsx` |
+| ダイアログの枠 | `Dialog`（背景・見出し・本文・フッター）、行は `DialogRow`（ラベル + 欄） | 閉じる操作は呼ぶ側が決める（`onBackdropClick`、`onEscape`）。開いている間のキーは `kit/modal.ts` が決め、写真とグラフのショートカットは効かない（`editsDocument` を付けたダイアログの ⌘Z と ⌘S を除く） |
 | Inspector の折りたたみ | `Section` | クラス名（`inspector-section*`）は今のまま |
 
 欄やトグルにフォーカスがあるとき、その部品が使うキーはアプリのショートカットに渡さない。どのキーを誰が持つかは `kit/keys.ts` の `controlOwnsKey` 1 か所で決め、`App.tsx` と `CanvasView.tsx` のショートカットはそれを最初に見る。verify スクリプトは `scripts/lib/ui.mjs` で部品を操作する。

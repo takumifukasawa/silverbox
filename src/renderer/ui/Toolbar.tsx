@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { PhotoFlag, PingResult } from '../../../shared/ipc';
 import { useAppStore } from '../store/appStore';
+import { batchExportPhotoPaths } from '../store/batchExport';
 import { BLEND_KIND, CUSTOM_KIND, OPS } from '../engine/graph/ops';
 import { outputName, type AddableKind } from '../engine/graph/graphDoc';
 import { MASK_KIND } from '../engine/graph/maskNode';
@@ -417,6 +418,7 @@ export function Toolbar() {
   const compareMode = useAppStore((s) => s.compareMode);
   const setCompareMode = useAppStore((s) => s.setCompareMode);
   const setExportDialogOpen = useAppStore((s) => s.setExportDialogOpen);
+  const exportCount = useAppStore((s) => batchExportPhotoPaths(s.imagePath, s.filmstripSelection).length);
   const setSettingsDialogOpen = useAppStore((s) => s.setSettingsDialogOpen);
   const [ping, setPing] = useState<PingResult | null>(null);
 
@@ -567,7 +569,7 @@ export function Toolbar() {
           onClick={() => setExportDialogOpen(true)}
           disabled={imageStatus !== 'ready'}
           data-testid="export-button"
-          tip="Choose quality/output(s) and export (⌘E)"
+          tip={exportCount > 1 ? `Export the ${exportCount} selected photos (⌘E)` : 'Choose quality/output(s) and export (⌘E)'}
         >
           Export…
         </Button>
