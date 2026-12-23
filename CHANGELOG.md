@@ -4,6 +4,9 @@
 
 ### Added
 
+- History: a section at the bottom of the Inspector lists the undo timeline of
+  this session (all photos, newest on top). Clicking an entry jumps there; the
+  undone entries stay until the next edit.
 - Export color space "Adobe RGB (1998) compatible" for JPEG, PNG and TIFF, in the export dialog, per output, and as `--colorspace adobergb` in the CLI.
 - Tone Curve: Region sliders (Highlights, Lights, Darks, Shadows) with three movable splits, applied before the point curve.
 - Look files can hold up to 32 named snapshots of a photo's whole edit, in a
