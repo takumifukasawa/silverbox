@@ -177,6 +177,7 @@ const ALL_SCRIPTS = [
   { name: 'rawopenpreset', file: 'verify-rawopenpreset.mjs' },
   { name: 'panels', file: 'verify-panels.mjs' },
   { name: 'batchexport', file: 'verify-batchexport.mjs' },
+  { name: 'nodeeditor-ux', file: 'verify-nodeeditor-ux.mjs' },
   { name: 'tiff', file: 'verify-tiff.mjs' },
   { name: 'ms14', file: 'verify-ms14-package.mjs', exclusive: true },
 ];

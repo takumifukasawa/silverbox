@@ -9,7 +9,7 @@ import { ExportDialog } from './ExportDialog';
 import { SettingsDialog } from './SettingsDialog';
 import { SidecarDiffDialog } from './SidecarDiffDialog';
 import { useAppStore } from '../store/appStore';
-import { isBypassableNodeKind } from '../engine/graph/graphDoc';
+import { useNodeSelection } from './nodeSelectionStore';
 import { isTextEntry } from './textEntry';
 import { controlOwnsKey } from './kit';
 import { PROJECT_MANIFEST_NAME } from '../../../shared/ipc';
@@ -192,9 +192,9 @@ export function App() {
         // other plain-key shortcut in this handler) is enough.
         if (isTextEntry(ev.target)) return;
         ev.preventDefault();
-        const s = useAppStore.getState();
-        const node = s.graph.nodes.find((n) => n.id === s.selectedNodeId);
-        if (node && isBypassableNodeKind(node.kind)) s.toggleNodeDisabled(node.id);
+        // The whole node-editor selection, one undo entry; the store skips
+        // the kinds that cannot be bypassed.
+        useAppStore.getState().toggleNodesDisabled([...useNodeSelection.getState().nodeIds]);
       }
       if (cmd && ev.shiftKey && !ev.altKey && (ev.key === 'c' || ev.key === 'C')) {
         if (isTextEntry(ev.target)) return;
@@ -284,22 +284,15 @@ export function App() {
         // "Remove from project" (UX pack round 2, item C; single-photo case
         // widened same day after the user's hand-test — ⌫ on a lone photo
         // did nothing and only the context menu worked: 「deleteで消え
-        // なかった。右クリックでは消えた」). Fires when there's a real
-        // multi-select (⌘/⇧-click), OR for the current photo alone when NO
-        // graph node is selected — a selected node keeps owning ⌫ for React
-        // Flow's node deletion / the spot-removal branch above, so graph
-        // editing never loses its delete key.
+        // なかった。右クリックでは消えた」). A selected node or edge owns
+        // ⌫, for React Flow's deletion or the spot-removal branch above,
+        // also when several photos are selected (docs/spec/features-next.md
+        // D2): removing photos must never be the surprise.
         const s = useAppStore.getState();
-        const multi = s.filmstripSelection.length > 0;
-        // React Flow selections don't all reach our store: an EDGE (or a
-        // rubber-band multi) selection leaves selectedNodeId null but must
-        // still own ⌫ for its own deletion (verify-editing's broken-path
-        // test caught exactly this) — sniff React Flow's own .selected
-        // class as the source of truth for "the graph owns the key".
-        const graphOwnsKey =
-          s.selectedNodeId !== null ||
-          document.querySelector('.react-flow__node.selected, .react-flow__edge.selected') !== null;
-        const solo = s.imagePath !== null && !graphOwnsKey;
+        const { nodeIds, edgeIds } = useNodeSelection.getState();
+        const graphOwnsKey = nodeIds.length > 0 || edgeIds.length > 0;
+        const multi = !graphOwnsKey && s.filmstripSelection.length > 0;
+        const solo = !graphOwnsKey && s.imagePath !== null;
         if ((multi || solo) && !isTextEntry(ev.target)) {
           ev.preventDefault();
           ev.stopPropagation();
@@ -360,7 +353,12 @@ export function App() {
         // the outer '.canvas-view' wrapper, which also contains the
         // Fit/100%/crop-controls BUTTONS (a focused button must keep
         // Space's native "activate" behavior, not have it hijacked here).
-        const canvasish = target === document.body || target === document.documentElement || !!target?.closest?.('.canvas-viewport');
+        // React Flow focuses the frame of a box selection as it appears; the
+        // press before it was on empty space, which does not focus anything.
+        const canvasish =
+          target === document.body ||
+          target === document.documentElement ||
+          !!target?.closest?.('.canvas-viewport, .react-flow__nodesselection-rect');
         if (!canvasish) return;
         const s = useAppStore.getState();
         if (s.imageStatus !== 'ready') return;

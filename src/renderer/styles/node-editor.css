@@ -15,6 +15,8 @@
   --xy-edge-stroke: var(--vn-text-inert);
   --xy-edge-stroke-selected: var(--vn-accent);
   --xy-connectionline-stroke: var(--vn-accent);
+  --xy-selection-background-color: color-mix(in srgb, var(--vn-accent) 10%, transparent);
+  --xy-selection-border: 1px solid var(--vn-accent);
   --xy-handle-background-color: var(--vn-text-muted);
   --xy-handle-border-color: var(--vn-panel);
 }
@@ -46,17 +48,52 @@
   color: var(--vn-error);
 }
 
-/* Node editor's floating controls cluster (Arrange button, node-editor-ux.md's
-   auto-layout-toggle successor): floats over the graph, bottom-right so it never contests the full-width
-   banners above (.node-editor-banner). */
-.node-editor-controls {
+/* Floats over the graph's bottom edge, so it never contests the full-width
+   banners above (.node-editor-banner): how to select and pan on the left, the
+   buttons on the right. Only the buttons take the pointer. */
+.node-editor-footer {
   position: absolute;
+  left: 10px;
   right: 10px;
   bottom: 10px;
   z-index: 5;
   display: flex;
   gap: var(--vn-gap-related);
   align-items: center;
+  justify-content: space-between;
+  pointer-events: none;
+}
+
+.node-editor-hint {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--vn-font-size);
+  color: var(--vn-text-muted);
+}
+
+.node-editor-controls {
+  flex: none;
+  display: flex;
+  gap: var(--vn-gap-related);
+  align-items: center;
+  pointer-events: auto;
+}
+
+/* A left drag on empty space selects; React Flow shows a pointing hand there. */
+.node-editor .react-flow__pane.selection {
+  cursor: default;
+}
+.node-editor .react-flow__pane.dragging {
+  cursor: grabbing;
+}
+
+/* The frame of a box selection goes behind the nodes (.react-flow__viewport is
+   z-index 2): it is still dragged from between them, and each node keeps its
+   click, its buttons and its ports. */
+.node-editor .react-flow__nodesselection {
+  z-index: 1;
 }
 
 /* React Flow's default handle dot is 6px — too small to reliably grab for
