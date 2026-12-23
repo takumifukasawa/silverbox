@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { describe, it, expect } from 'vitest';
-import sharp from 'sharp';
+import sharp, { type Sharp } from 'sharp';
 import { combineGainMapJpeg, type GainMapMetadata } from './gainMapJpeg';
 import { buildXmpPacket, reproductionXmpProperties } from './exportXmp';
 
@@ -113,7 +113,7 @@ const META: GainMapMetadata = {
   alternateOffset: 1 / 64,
 };
 
-function pixels(width: number, height: number, channels: 1 | 3): sharp.Sharp {
+function pixels(width: number, height: number, channels: 1 | 3): Sharp {
   const data = Buffer.alloc(width * height * channels);
   for (let i = 0; i < data.length; i++) data[i] = (i * 37 + ((i / width) | 0) * 11) % 256;
   const img = sharp(data, { raw: { width, height, channels } });
@@ -169,7 +169,7 @@ describe('combineGainMapJpeg: the whole file', () => {
     const a = combineGainMapJpeg(FIXED_SDR, FIXED_MAP, META);
     expect(combineGainMapJpeg(FIXED_SDR, FIXED_MAP, META).equals(a)).toBe(true);
     expect(FIXED_SDR.equals(sdrBefore)).toBe(true);
-    expect(createHash('sha256').update(a).digest('hex')).toBe('PINNED');
+    expect(createHash('sha256').update(a).digest('hex')).toBe('db6f9a6508aba284c66e6525dae346b0cb15ab8c464f6fd469941c094d43de2a');
   });
 });
 
@@ -289,7 +289,7 @@ describe('combineGainMapJpeg: refused input', () => {
   });
 
   it('files: not a JPEG, truncated, trailing bytes, already combined', () => {
-    const run = (sdr: Buffer, map = FIXED_MAP) => () => combineGainMapJpeg(sdr, map, META);
+    const run = (sdr: Buffer, map: Buffer = FIXED_MAP) => () => combineGainMapJpeg(sdr, map, META);
     expect(run(Buffer.from('not a jpeg'))).toThrow(/^Gain map JPEG: the SDR image is not a JPEG/);
     expect(run(FIXED_SDR, Buffer.alloc(0))).toThrow(/^Gain map JPEG: the gain map is not a JPEG/);
     for (let n = 2; n < FIXED_SDR.length; n++) expect(run(FIXED_SDR.subarray(0, n)), `${n} bytes`).toThrow(/^Gain map JPEG: the SDR image is truncated/);
