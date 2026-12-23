@@ -34,6 +34,10 @@
  *     object with `output`, one with `error`).
  *  4. --output all on a two-output sidecar → suffixed files, one per output,
  *     with genuinely different pixels (the second output bypasses Develop).
+ *  5b. --sharpen (docs/spec/features-next-2.md F): 'high' changes the
+ *     file; an output node's own `export.sharpen` override ('none') beats
+ *     --sharpen high (same bytes as a run without the flag); an unknown
+ *     strength is bad usage (exit 2).
  *  5. Windowless: a plain invocation completes cleanly — there is no way to
  *     assert invisibility from a script; this documents that main/index.ts's
  *     `headless` flag reuses the exact SILVERBOX_TEST windowless machinery
@@ -422,6 +426,47 @@ try {
     sizeOverrideQ60 < sizeBaselineQ90,
     { sizeOverrideQ60, sizeBaselineQ90 }
   );
+
+  // =========================================================================
+  console.log('verify-cli (5b. --sharpen, and an output override beating it):');
+  {
+    const sharpenDoc = (path, exportOverride) => {
+      writeSidecar(path, { develop: { basic: { ev: 0.5 } } });
+      const sidecarPath = path + '.silverbox.json';
+      const doc = JSON.parse(readFileSync(sidecarPath, 'utf8'));
+      const out = doc.graph.nodes.find((n) => n.type === 'output');
+      if (exportOverride) out.export = exportOverride;
+      writeFileSync(sidecarPath, JSON.stringify(doc, null, 2) + '\n');
+    };
+    const arwPlain = link('sharpen-plain.ARW');
+    const arwHigh = link('sharpen-high.ARW');
+    const arwOvr = link('sharpen-override.ARW');
+    sharpenDoc(arwPlain, null);
+    sharpenDoc(arwHigh, null);
+    sharpenDoc(arwOvr, { sharpen: 'none' });
+    const rPlain = runCli(['--out', outDir, '--max-dim', '1024', arwPlain]);
+    const rHigh = runCli(['--out', outDir, '--max-dim', '1024', '--sharpen', 'high', arwHigh]);
+    const rOvr = runCli(['--out', outDir, '--max-dim', '1024', '--sharpen', 'high', arwOvr]);
+    for (const [name, r] of [['no --sharpen', rPlain], ['--sharpen high', rHigh], ["--sharpen high + override 'none'", rOvr]]) {
+      check(`${name} exits 0`, r.status === 0, { status: r.status, stderr: r.stderr });
+    }
+    const bytesPlain = readFileSync(expectedOutPath(arwPlain, outDir));
+    const bytesHigh = readFileSync(expectedOutPath(arwHigh, outDir));
+    const bytesOvr = readFileSync(expectedOutPath(arwOvr, outDir));
+    check('--sharpen high writes a different file than no --sharpen', Buffer.compare(bytesPlain, bytesHigh) !== 0, {
+      plain: bytesPlain.length,
+      high: bytesHigh.length,
+    });
+    check("an output override export.sharpen:'none' beats --sharpen high (same bytes as no --sharpen)", Buffer.compare(bytesPlain, bytesOvr) === 0, {
+      plain: bytesPlain.length,
+      override: bytesOvr.length,
+    });
+    const rBad = runCli(['--out', outDir, '--sharpen', 'max', arwPlain]);
+    check('--sharpen max is bad usage (exit 2)', rBad.status === 2 && /--sharpen must be none\|low\|standard\|high/.test(rBad.stderr), {
+      status: rBad.status,
+      stderr: rBad.stderr,
+    });
+  }
 
   // =========================================================================
   console.log('verify-cli (6. windowless: completes cleanly, no window ever shown):');
