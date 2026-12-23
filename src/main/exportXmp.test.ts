@@ -1,6 +1,17 @@
 import { describe, it, expect } from 'vitest';
 import sharp from 'sharp';
-import { XMP_NS_EXIF, XMP_NS_TIFF, buildXmpPacket, cameraXmpProperties, xmlEscape, xmpDateTime } from './exportXmp';
+import {
+  REPRODUCTION_JSON_MAX_BYTES,
+  XMP_NS_EXIF,
+  XMP_NS_REPRODUCTION,
+  XMP_NS_TIFF,
+  buildReproductionInfo,
+  buildXmpPacket,
+  cameraXmpProperties,
+  reproductionXmpProperties,
+  xmlEscape,
+  xmpDateTime,
+} from './exportXmp';
 import type { ExportExifMeta } from '../../shared/ipc';
 
 const META: ExportExifMeta = {
@@ -101,5 +112,34 @@ describe('buildXmpPacket', () => {
     const back = (await sharp(tif).metadata()).xmp!.toString('utf8');
     expect(back).toBe(xmp);
     expect(back).toContain('<tiff:Model>Ω &lt;model&gt; &amp; &quot;co&quot;</tiff:Model>');
+  });
+});
+
+describe('reproduction info (spec H)', () => {
+  const hash = 'a'.repeat(64);
+
+  it('builds the JSON with keys in a fixed order', () => {
+    const r = buildReproductionInfo({ baselineExposureEV: -0.25, lookHash: hash }, '1.2.3');
+    expect('json' in r && r.json).toBe(`{"appVersion":"1.2.3","lookHash":"${hash}","baselineExposureEV":-0.25}`);
+  });
+
+  it('refuses a malformed hash, a non-finite baseline and JSON over the size limit', () => {
+    expect('error' in buildReproductionInfo({ lookHash: 'A'.repeat(64), baselineExposureEV: 0 }, '1')).toBe(true);
+    expect('error' in buildReproductionInfo({ lookHash: hash, baselineExposureEV: Number.NaN }, '1')).toBe(true);
+    const over = buildReproductionInfo({ lookHash: hash, baselineExposureEV: 0 }, 'é'.repeat(REPRODUCTION_JSON_MAX_BYTES));
+    expect('error' in over && over.error).toMatch(/bytes, over the 2000-byte limit/);
+  });
+
+  it('uses a neutral URN namespace', () => {
+    expect(XMP_NS_REPRODUCTION.uri).toBe('urn:silverbox:xmp:reproduction:1');
+  });
+
+  it('escapes the JSON into one property that reads back unchanged', async () => {
+    const r = buildReproductionInfo({ lookHash: hash, baselineExposureEV: 0.5 }, '0.0.1');
+    if (!('json' in r)) throw new Error(r.error);
+    const packet = buildXmpPacket(reproductionXmpProperties(r.json))!;
+    expect(packet).toContain('<silverbox:Reproduction>{&quot;appVersion&quot;:');
+    const file = await sharp({ create: { width: 2, height: 2, channels: 3, background: '#000' } }).withXmp(packet).png().toBuffer();
+    expect((await sharp(file).metadata()).xmp?.toString('utf8')).toBe(packet);
   });
 });

@@ -767,8 +767,10 @@ export type CliRenderResult =
       height: number;
       bytes: number;
       ms: number;
-      /** Non-fatal notes for this file (currently only "external node bypassed — pass `--allow-external`"). Never affects the exit code. */
+      /** Non-fatal notes for this file (an external node bypassed, a denoise node passed through, reproduction info not embedded, …). Never affects the exit code. */
       warnings?: string[];
+      /** The reproduction info embedded in this file (docs/spec/features-next-2.md H6) — present exactly when the file carries it. */
+      reproduction?: ReproductionInfo;
     }
   | { input: string; status: 'skipped-rating' | 'skipped-rejected' }
   | { input: string; error: string };
@@ -1340,6 +1342,33 @@ export interface ExportEncodeRequest {
    * overwriting, exactly as before.
    */
   noOverwrite?: boolean;
+  /**
+   * Reproduction info (docs/spec/features-next-2.md H): what the renderer
+   * knows about the look this file is made from. Main adds the app version
+   * and embeds the result as XMP (exportXmp.ts) — only under metadata
+   * 'all'; ignored otherwise. Omitted: nothing is embedded.
+   */
+  reproduction?: ExportReproductionRequest;
+}
+
+/** The renderer's half of the reproduction info (see ExportEncodeRequest.reproduction). */
+export interface ExportReproductionRequest {
+  /** Lowercase hex SHA-256 of the look (engine/graph/lookHash.ts; docs/sidecar-spec.md "Look hash"). */
+  lookHash: string;
+  /** The Settings.baselineExposureEV the photo was decoded with. */
+  baselineExposureEV: number;
+}
+
+/**
+ * The reproduction info embedded in an exported file, as one JSON object in
+ * the XMP property `silverbox:Reproduction` (namespace
+ * `urn:silverbox:xmp:reproduction:1`; docs/sidecar-spec.md). Keys are
+ * written in this order. Never carries paths, names or output names (H4).
+ */
+export interface ReproductionInfo {
+  appVersion: string;
+  lookHash: string;
+  baselineExposureEV: number;
 }
 
 export interface ExportEncodeResult {
@@ -1348,6 +1377,10 @@ export interface ExportEncodeResult {
   width: number;
   height: number;
   bytes: number;
+  /** The reproduction info as embedded in the file; absent when none was (metadata not 'all', none requested, or embedding failed — see `warnings`). */
+  reproduction?: ReproductionInfo;
+  /** Non-fatal notes about this file (e.g. reproduction info that could not be embedded); the file was still written. */
+  warnings?: string[];
 }
 
 /**

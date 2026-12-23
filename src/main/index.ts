@@ -39,7 +39,7 @@ import { denoiseRunCount, runDenoise } from './denoise';
 import { externalToolSpawnCount, runExternalTool } from './externalTool';
 import { checkGoldenImage } from './goldenRender';
 import { BatchWriteGate } from './batchWriteGate';
-import { encodeExport, type TiffWriteStage } from './imageExport';
+import { encodeExport, type EncodeHooks } from './imageExport';
 import { encodeLutExport } from './lutExport';
 import { deletePreset, listPresets, migrateLegacyPresetsIfNeeded, readPreset, writePreset } from './presets';
 import { deleteSharedLook, listSharedLooks, readSharedLook, writeSharedLook } from './sharedLooks';
@@ -252,12 +252,15 @@ const delay = (ms: number): Promise<void> => new Promise((resolve) => setTimeout
 /**
  * Verify-harness lever (test mode only): SILVERBOX_TEST_EXPORT_FAULT =
  * 'encoded' | 'icc-attached' fails every TIFF write right after that stage
- * (encodeExport's `hooks.onStage`). Read per export, not at startup, so
- * verify-tiff can set and clear it from the main process mid-run.
+ * (encodeExport's `hooks.onStage`); 'reproduction' makes every encode
+ * attempt that carries the reproduction info throw (`hooks.failReproduction`,
+ * spec H6). Read per export, not at startup, so a verify script can set and
+ * clear it from the main process mid-run.
  */
-function testTiffFaultHooks(): { onStage: (stage: TiffWriteStage) => void } | undefined {
+function testExportFaultHooks(): EncodeHooks | undefined {
   if (process.env['SILVERBOX_TEST'] !== '1') return undefined;
   const fault = process.env['SILVERBOX_TEST_EXPORT_FAULT'];
+  if (fault === 'reproduction') return { failReproduction: true };
   if (fault !== 'encoded' && fault !== 'icc-attached') return undefined;
   return {
     onStage: (stage) => {
@@ -880,13 +883,15 @@ function registerIpc(): void {
 
   ipcMain.handle(IPC.exportEncode, async (_ev, req: ExportEncodeRequest): Promise<ExportEncodeResult> => {
     // Only batch writes (noOverwrite) hold a window close — see batchWriteGate.
-    const fault = testTiffFaultHooks();
-    if (!req.noOverwrite) return encodeExport(req, fault);
+    const fault = testExportFaultHooks();
+    const appVersion = app.getVersion();
+    if (!req.noOverwrite) return encodeExport(req, fault, appVersion);
     batchWriteGate.begin();
     try {
       return await encodeExport(
         req,
-        testBatchWriteDelayMs > 0 ? { ...fault, beforeClaim: () => delay(testBatchWriteDelayMs) } : fault
+        testBatchWriteDelayMs > 0 ? { ...fault, beforeClaim: () => delay(testBatchWriteDelayMs) } : fault,
+        appVersion
       );
     } finally {
       batchWriteGate.end();

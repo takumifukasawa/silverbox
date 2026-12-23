@@ -28,7 +28,7 @@ import { rename, rm, stat } from 'node:fs/promises';
 import sharp, { type OutputInfo, type Sharp } from 'sharp';
 import { exportSourceImage, exportSourceImageRgb8, iccProfileName, srgbIccProfileBytes } from './exportIcc';
 import { sharpenParams } from './exportSharpen';
-import { buildXmpPacket, cameraXmpProperties, exposureTime, rational } from './exportXmp';
+import { buildReproductionInfo, buildXmpPacket, cameraXmpProperties, exposureTime, rational, reproductionXmpProperties } from './exportXmp';
 import { claimWithoutOverwrite, tempPathFor } from './noOverwrite';
 import { appendIccProfileTag } from './tiffIccTag';
 import { exportFormatFromPath } from '../../shared/exportFormat';
@@ -38,7 +38,35 @@ import type {
   ExportEncodeResult,
   ExportExifMeta,
   ExportMetadataPolicy,
+  ReproductionInfo,
 } from '../../shared/ipc';
+
+/**
+ * A 16-bit TIFF's resolution tags (spec G): sharp's default is 1 px/mm,
+ * which viewers show as 25.4 ppi. 72 ppi matches what our JPEG output
+ * carries. sharp takes px/mm; with `resolutionUnit: 'inch'` libvips writes
+ * xres × 25.4 = 72/1 exactly (checked with sips and tiffinfo).
+ */
+const TIFF_PPI = 72;
+const TIFF_PX_PER_MM = TIFF_PPI / 25.4;
+
+/**
+ * Which metadata one encode attempt carries: `camera` = the EXIF block
+ * (JPEG/PNG) or the camera XMP properties (TIFF); `reproduction` = the
+ * reproduction JSON in its own XMP namespace (spec H), as `json`.
+ */
+interface MetadataParts {
+  camera: boolean;
+  reproduction: string | null;
+}
+
+/** Test-harness hooks of an encode (main/index.ts wires them from SILVERBOX_TEST_* env vars only). */
+export interface EncodeHooks {
+  beforeClaim?: () => Promise<void>;
+  onStage?: (stage: TiffWriteStage) => void | Promise<void>;
+  /** Make every encode attempt that carries the reproduction info throw, as a sharp failure would (verify-exportsettings). */
+  failReproduction?: boolean;
+}
 
 function exifDateTime(iso: string): string | null {
   const d = new Date(iso);
@@ -113,7 +141,7 @@ async function preparedSource(req: ExportEncodeRequest): Promise<Sharp> {
   return exportSourceImageRgb8(new Uint8Array(data.buffer, data.byteOffset, data.length), info.width, info.height, colorSpace);
 }
 
-async function buildPipeline(req: ExportEncodeRequest, attachExif: boolean): Promise<Sharp> {
+async function buildPipeline(req: ExportEncodeRequest, parts: MetadataParts): Promise<Sharp> {
   const { quality } = req;
   const policy: ExportMetadataPolicy = req.metadata ?? 'all';
   const colorSpace: ExportColorSpace = req.colorSpace ?? 'srgb';
@@ -129,7 +157,13 @@ async function buildPipeline(req: ExportEncodeRequest, attachExif: boolean): Pro
   // without changing the pixels only because exportSourceImage set the
   // source up that way.
   img = img.withIccProfile(iccProfileName(colorSpace));
-  if (attachExif && policy !== 'none' && req.meta) img = img.withExif(buildExif(req.meta, policy));
+  if (parts.camera && policy !== 'none' && req.meta) img = img.withExif(buildExif(req.meta, policy));
+  // Reproduction info (spec H): its own XMP packet; the EXIF block and the
+  // ICC profile above are the same with or without it.
+  if (parts.reproduction !== null) {
+    const xmp = buildXmpPacket(reproductionXmpProperties(parts.reproduction));
+    if (xmp) img = img.withXmp(xmp);
+  }
   return img;
 }
 
@@ -144,7 +178,7 @@ async function buildPipeline(req: ExportEncodeRequest, attachExif: boolean): Pro
  * caller appends one to the finished file (tiffIccTag.ts). `quality` is not
  * used.
  */
-function buildTiffPipeline(req: ExportEncodeRequest, attachXmp: boolean): Sharp {
+function buildTiffPipeline(req: ExportEncodeRequest, parts: MetadataParts): Sharp {
   const { width, height, maxDim } = req;
   const policy: ExportMetadataPolicy = req.metadata ?? 'all';
   // A view, not a copy: the IPC already gave main its own ArrayBuffer.
@@ -157,15 +191,99 @@ function buildTiffPipeline(req: ExportEncodeRequest, attachXmp: boolean): Sharp 
   if (sharpen) img = img.sharpen(sharpen);
   img = img.toColourspace('rgb16');
   if ((req.colorSpace ?? 'srgb') === 'p3') img = img.withIccProfile(iccProfileName('p3'));
-  if (attachXmp) {
-    const xmp = buildXmpPacket(cameraXmpProperties(req.meta, policy));
-    if (xmp) img = img.withXmp(xmp);
-  }
-  return img.tiff({ compression: 'deflate', predictor: 'horizontal' });
+  // One packet: the camera properties and the reproduction info (spec H) side by side.
+  const xmp = buildXmpPacket([
+    ...(parts.camera ? cameraXmpProperties(req.meta, policy) : []),
+    ...(parts.reproduction !== null ? reproductionXmpProperties(parts.reproduction) : []),
+  ]);
+  if (xmp) img = img.withXmp(xmp);
+  return img.tiff({
+    compression: 'deflate',
+    predictor: 'horizontal',
+    xres: TIFF_PX_PER_MM,
+    yres: TIFF_PX_PER_MM,
+    resolutionUnit: 'inch',
+  });
 }
 
 /** Test-harness stage hooks of a TIFF write (main/index.ts wires them from SILVERBOX_TEST_EXPORT_FAULT); a throw there must leave nothing behind. */
 export type TiffWriteStage = 'encoded' | 'icc-attached';
+
+/**
+ * What an export asks to embed, before any attempt: the camera metadata
+ * unless the policy is 'none' (or there is none), and the reproduction info
+ * (spec H) only under 'all' and only when the renderer sent it. Reproduction
+ * info that cannot be built (bad input, JSON over the size limit) is dropped
+ * here with a warning — the file is still written.
+ */
+function wantedMetadata(
+  req: ExportEncodeRequest,
+  appVersion: string
+): { want: MetadataParts; info: ReproductionInfo | null; warnings: string[] } {
+  const policy: ExportMetadataPolicy = req.metadata ?? 'all';
+  const warnings: string[] = [];
+  let reproduction: string | null = null;
+  let info: ReproductionInfo | null = null;
+  if (policy === 'all' && req.reproduction) {
+    const built = buildReproductionInfo(req.reproduction, appVersion);
+    if ('error' in built) warnings.push(`reproduction info was not embedded: ${built.error}`);
+    else {
+      reproduction = built.json;
+      info = built.info;
+    }
+  }
+  return { want: { camera: policy !== 'none' && req.meta !== undefined, reproduction }, info, warnings };
+}
+
+/**
+ * Run `attempt` with the wanted metadata, and on a throw (libvips parses
+ * EXIF strings and XMP at encode time — metadata problems must never sink
+ * the export itself) retry with less: first without the reproduction info,
+ * keeping the camera metadata that worked before spec H; then without the
+ * camera metadata (the pre-H fallback), still trying the reproduction info;
+ * then with nothing. Each combination runs at most once; with nothing to
+ * drop there is no retry at all (unchanged from before). Throws the last
+ * attempt's error when every attempt fails.
+ */
+async function encodeWithFallback<T>(
+  want: MetadataParts,
+  hooks: EncodeHooks | undefined,
+  attempt: (parts: MetadataParts) => Promise<T>
+): Promise<{ value: T; parts: MetadataParts; firstError: unknown }> {
+  const candidates: MetadataParts[] = [
+    want,
+    { camera: want.camera, reproduction: null },
+    { camera: false, reproduction: want.reproduction },
+    { camera: false, reproduction: null },
+  ];
+  const tried = new Set<string>();
+  let firstError: unknown = null;
+  let lastError: unknown = null;
+  for (const parts of candidates) {
+    const key = `${parts.camera}|${parts.reproduction !== null}`;
+    if (tried.has(key)) continue;
+    tried.add(key);
+    try {
+      if (hooks?.failReproduction && parts.reproduction !== null) throw new Error('injected reproduction-info embedding failure');
+      return { value: await attempt(parts), parts, firstError };
+    } catch (err) {
+      if (tried.size === 1) firstError = err;
+      lastError = err;
+      console.warn(
+        `exportEncode: encode failed (camera metadata ${parts.camera ? 'on' : 'off'}, reproduction info ${parts.reproduction !== null ? 'on' : 'off'}), retrying with less metadata:`,
+        err
+      );
+    }
+  }
+  throw lastError;
+}
+
+/** The warning for reproduction info that was wanted but did not make it into the file. */
+function reproductionWarnings(want: MetadataParts, got: MetadataParts, firstError: unknown): string[] {
+  if (want.reproduction === null || got.reproduction !== null) return [];
+  const reason = firstError instanceof Error ? firstError.message : String(firstError);
+  return [`reproduction info was not embedded: ${reason}`];
+}
 
 /**
  * `hooks.beforeClaim` (test harness only — main/index.ts wires it from
@@ -173,12 +291,13 @@ export type TiffWriteStage = 'encoded' | 'icc-attached';
  * final-name claim of a `noOverwrite` write, so verify-batchexport can close
  * the window while a batch file is provably in flight. `hooks.onStage`
  * (test harness only, TIFF only): called after each stage of the TIFF write,
- * so verify-tiff can inject a failure there.
+ * so verify-tiff can inject a failure there. `hooks.failReproduction` (test
+ * harness only): see EncodeHooks.
+ *
+ * `appVersion` goes into the reproduction info (spec H1); main/index.ts
+ * passes `app.getVersion()`.
  */
-export async function encodeExport(
-  req: ExportEncodeRequest,
-  hooks?: { beforeClaim?: () => Promise<void>; onStage?: (stage: TiffWriteStage) => void | Promise<void> }
-): Promise<ExportEncodeResult> {
+export async function encodeExport(req: ExportEncodeRequest, hooks?: EncodeHooks, appVersion = 'unknown'): Promise<ExportEncodeResult> {
   const format = exportFormatFromPath(req.outPath);
   const pixelFormat = req.pixelFormat ?? 'rgba8';
   if (format === 'tiff') {
@@ -188,7 +307,7 @@ export async function encodeExport(
       throw new Error(`exportEncode: pixel buffer is ${req.data.byteLength} bytes, expected ${expected}`);
     }
     sharpenParams(req.sharpen);
-    return encodeTiff(req, hooks);
+    return encodeTiff(req, hooks, appVersion);
   }
   const expected = req.width * req.height * 4;
   if (req.data.byteLength !== expected) {
@@ -204,9 +323,10 @@ export async function encodeExport(
   // The format is still picked from `req.outPath` (buildPipeline), and the
   // temp name keeps the same extension.
   const writePath = req.noOverwrite ? tempPathFor(req.outPath) : req.outPath;
-  let info: OutputInfo;
+  const { want, info, warnings } = wantedMetadata(req, appVersion);
+  let encoded: { value: OutputInfo; parts: MetadataParts; firstError: unknown };
   try {
-    info = await encodeTo(req, writePath);
+    encoded = await encodeWithFallback(want, hooks, async (parts) => (await buildPipeline(req, parts)).toFile(writePath));
   } catch (err) {
     if (req.noOverwrite) await rm(writePath, { force: true });
     throw err;
@@ -220,19 +340,24 @@ export async function encodeExport(
     }
   }
   const path = req.noOverwrite ? await claimWithoutOverwrite(writePath, req.outPath) : req.outPath;
-  return { path, width: info.width, height: info.height, bytes: info.size };
+  return withReproduction({ path, width: encoded.value.width, height: encoded.value.height, bytes: encoded.value.size }, info, encoded.parts, [
+    ...warnings,
+    ...reproductionWarnings(want, encoded.parts, encoded.firstError),
+  ]);
 }
 
-async function encodeTo(req: ExportEncodeRequest, path: string): Promise<OutputInfo> {
-  try {
-    return await (await buildPipeline(req, true)).toFile(path);
-  } catch (err) {
-    if (!req.meta || req.metadata === 'none') throw err;
-    // EXIF strings are parsed by libvips at encode time — metadata problems
-    // must never sink the export itself.
-    console.warn('exportEncode: EXIF embedding failed, retrying without EXIF:', err);
-    return (await buildPipeline(req, false)).toFile(path);
-  }
+/** Add the embedded reproduction info and any warnings to a result — both keys only when there is something to say. */
+function withReproduction(
+  result: ExportEncodeResult,
+  info: ReproductionInfo | null,
+  parts: MetadataParts,
+  warnings: string[]
+): ExportEncodeResult {
+  return {
+    ...result,
+    ...(info !== null && parts.reproduction !== null ? { reproduction: info } : {}),
+    ...(warnings.length > 0 ? { warnings } : {}),
+  };
 }
 
 /**
@@ -244,20 +369,11 @@ async function encodeTo(req: ExportEncodeRequest, path: string): Promise<OutputI
  * batch, or by a rename over the target (replacing it, as JPEG/PNG do) for
  * everything else.
  */
-async function encodeTiff(
-  req: ExportEncodeRequest,
-  hooks?: { beforeClaim?: () => Promise<void>; onStage?: (stage: TiffWriteStage) => void | Promise<void> }
-): Promise<ExportEncodeResult> {
+async function encodeTiff(req: ExportEncodeRequest, hooks: EncodeHooks | undefined, appVersion: string): Promise<ExportEncodeResult> {
   const tmp = tempPathFor(req.outPath);
   try {
-    let info: OutputInfo;
-    try {
-      info = await buildTiffPipeline(req, true).toFile(tmp);
-    } catch (err) {
-      if (!req.meta || req.metadata === 'none') throw err;
-      console.warn('exportEncode: XMP embedding failed, retrying without XMP:', err);
-      info = await buildTiffPipeline(req, false).toFile(tmp);
-    }
+    const { want, info, warnings } = wantedMetadata(req, appVersion);
+    const encoded = await encodeWithFallback(want, hooks, (parts) => buildTiffPipeline(req, parts).toFile(tmp));
     await hooks?.onStage?.('encoded');
     if ((req.colorSpace ?? 'srgb') === 'srgb') await appendIccProfileTag(tmp, await srgbIccProfileBytes());
     await hooks?.onStage?.('icc-attached');
@@ -266,7 +382,10 @@ async function encodeTiff(
     let path = req.outPath;
     if (req.noOverwrite) path = await claimWithoutOverwrite(tmp, req.outPath);
     else await rename(tmp, req.outPath);
-    return { path, width: info.width, height: info.height, bytes: size };
+    return withReproduction({ path, width: encoded.value.width, height: encoded.value.height, bytes: size }, info, encoded.parts, [
+      ...warnings,
+      ...reproductionWarnings(want, encoded.parts, encoded.firstError),
+    ]);
   } catch (err) {
     await rm(tmp, { force: true });
     throw err;
