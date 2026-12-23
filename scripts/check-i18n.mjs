@@ -14,8 +14,6 @@ import { checkFiles, listFiles } from './lib/i18nCheck.mjs';
  */
 export const NOT_TRANSLATED_YET = {
   'src/renderer/store/appStore.ts': 22,
-
-  'src/renderer/ui/NodeEditorPanel.tsx': 1,
 };
 
 const root = fileURLToPath(new URL('..', import.meta.url));

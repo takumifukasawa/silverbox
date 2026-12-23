@@ -5,7 +5,6 @@ import { useAppStore } from '../store/appStore';
 import type { BatchExportOptions, BatchExportState, BatchExportSummary } from '../store/batchExport';
 import {
   fileName,
-  photosText,
   resultRows,
   sentence,
   startProblem,
@@ -15,21 +14,7 @@ import {
 import { ExportDefaultsRows, ExportPresetRows, type ExportForm } from './ExportSettingsRows';
 import { Button, Dialog, DialogRow, Segmented, TextField } from './kit';
 import { useScrollIntoView } from './useScrollIntoView';
-
-const OUTPUT_ITEMS = [
-  { id: 'first', label: 'First', tip: "Each photo's first output" },
-  { id: 'all', label: 'All', tip: 'Every output of each photo, one file each' },
-  { id: 'name', label: 'By name', tip: 'The output with this name in each photo' },
-];
-const FORMAT_ITEMS = [
-  { id: 'jpeg', label: 'JPEG' },
-  { id: 'png', label: 'PNG' },
-  { id: 'tiff', label: 'TIFF 16-bit' },
-];
-const DESTINATION_ITEMS = [
-  { id: 'own', label: "Each photo's folder" },
-  { id: 'chosen', label: 'One folder' },
-];
+import { useText } from '../i18n';
 
 export type BatchChoices = {
   output: BatchExportOptions['output']['kind'];
@@ -66,6 +51,7 @@ type BatchFormProps = {
 type Phase = 'choosing' | 'picking-folder' | 'confirm-save' | 'starting';
 
 function BatchForm({ photoCount, form, choices, onChoices }: BatchFormProps) {
+  const t = useText('exportDialogs');
   const setOpen = useAppStore((s) => s.setExportDialogOpen);
   const startBatchExport = useAppStore((s) => s.startBatchExport);
   const openPhoto = useAppStore((s) => s.fileName);
@@ -77,9 +63,9 @@ function BatchForm({ photoCount, form, choices, onChoices }: BatchFormProps) {
   const name = choices.name.trim();
   const missing =
     choices.output === 'name' && name === ''
-      ? 'Enter the name of the output to export.'
+      ? t.needName
       : choices.destination === 'chosen' && choices.folder === null
-        ? 'Choose the destination folder.'
+        ? t.needFolder
         : null;
 
   const change = (patch: Partial<BatchChoices>) => {
@@ -132,7 +118,7 @@ function BatchForm({ photoCount, form, choices, onChoices }: BatchFormProps) {
       }
     } catch (err) {
       const reason = err instanceof Error ? err.message : String(err);
-      setProblem({ reason: sentence(reason), dirs: [], help: 'No photo was exported.' });
+      setProblem({ reason: sentence(reason), dirs: [], help: t.noPhotoExported });
     } finally {
       unsubscribe();
       setPhase(next);
@@ -146,7 +132,7 @@ function BatchForm({ photoCount, form, choices, onChoices }: BatchFormProps) {
 
   return (
     <Dialog
-      title={`Export ${photosText(photoCount)}`}
+      title={t.exportPhotos(photoCount)}
       testId="export-dialog"
       className="export-dialog"
       onBackdropClick={() => phase !== 'starting' && setOpen(false)}
@@ -155,16 +141,16 @@ function BatchForm({ photoCount, form, choices, onChoices }: BatchFormProps) {
         phase === 'confirm-save' ? (
           <>
             <Button onClick={() => setPhase('choosing')} data-testid="batch-export-save-cancel">
-              Cancel
+              {t.cancel}
             </Button>
             <Button variant="primary" onClick={() => void start(true)} data-testid="batch-export-save-run">
-              Save and export
+              {t.saveAndExport}
             </Button>
           </>
         ) : (
           <>
             <Button onClick={leave} data-testid="export-close-button">
-              {phase === 'starting' ? 'Cancel' : 'Close'}
+              {phase === 'starting' ? t.cancel : t.close}
             </Button>
             <Button
               variant="primary"
@@ -173,16 +159,20 @@ function BatchForm({ photoCount, form, choices, onChoices }: BatchFormProps) {
               tip={missing ?? undefined}
               data-testid="export-run-button"
             >
-              {phase === 'starting' ? 'Preparing…' : `Export ${photosText(photoCount)}`}
+              {phase === 'starting' ? t.preparing : t.exportPhotos(photoCount)}
             </Button>
           </>
         )
       }
     >
-      <DialogRow label="Output" title="Which output(s) of each photo to render and write">
+      <DialogRow label={t.output} title={t.batchOutputTip}>
         <Segmented
-          aria-label="Output"
-          items={OUTPUT_ITEMS}
+          aria-label={t.output}
+          items={[
+            { id: 'first', label: t.outputFirst, tip: t.outputFirstTip },
+            { id: 'all', label: t.outputAll, tip: t.outputAllTip },
+            { id: 'name', label: t.outputByName, tip: t.outputByNameTip },
+          ]}
           value={choices.output}
           data-testid="batch-export-output"
           disabled={busy}
@@ -191,7 +181,7 @@ function BatchForm({ photoCount, form, choices, onChoices }: BatchFormProps) {
       </DialogRow>
       {choices.output === 'name' && (
         <>
-          <DialogRow label="Output name" htmlFor="batch-export-output-name">
+          <DialogRow label={t.outputName} htmlFor="batch-export-output-name">
             <TextField
               id="batch-export-output-name"
               value={choices.name}
@@ -200,13 +190,16 @@ function BatchForm({ photoCount, form, choices, onChoices }: BatchFormProps) {
               onChange={(ev) => change({ name: ev.target.value })}
             />
           </DialogRow>
-          <span className="toolbar-dim dialog-hint">A photo without an output of this name is reported as failed</span>
+          <span className="toolbar-dim dialog-hint">{t.outputNameHint}</span>
         </>
       )}
-      <DialogRow label="Destination" title="Existing files are never replaced: a new file gets a number instead">
+      <DialogRow label={t.destination} title={t.destinationTip}>
         <Segmented
-          aria-label="Destination"
-          items={DESTINATION_ITEMS}
+          aria-label={t.destination}
+          items={[
+            { id: 'own', label: t.destinationOwn },
+            { id: 'chosen', label: t.destinationOne },
+          ]}
           value={choices.destination}
           data-testid="batch-export-destination"
           disabled={busy}
@@ -219,18 +212,22 @@ function BatchForm({ photoCount, form, choices, onChoices }: BatchFormProps) {
       {choices.destination === 'chosen' && (
         <DialogRow>
           <span className="export-folder" data-testid="batch-export-folder">
-            {choices.folder ?? 'no folder chosen'}
+            {choices.folder ?? t.noFolder}
           </span>
           <Button onClick={() => void chooseFolder()} disabled={busy} data-testid="batch-export-choose-folder">
-            Choose…
+            {t.chooseFolder}
           </Button>
         </DialogRow>
       )}
-      <DialogRow label="Format" title="The file format of every photo">
+      <DialogRow label={t.format} title={t.formatTip}>
         <Segmented
-          aria-label="Format"
+          aria-label={t.format}
           // PNG only when settings.json says so: the choice here is between JPEG and TIFF
-          items={FORMAT_ITEMS.filter((i) => i.id !== 'png' || form.format === 'png')}
+          items={[
+            { id: 'jpeg', label: 'JPEG' },
+            ...(form.format === 'png' ? [{ id: 'png', label: 'PNG' }] : []),
+            { id: 'tiff', label: t.tiff16 },
+          ]}
           value={form.format}
           data-testid="batch-export-format"
           disabled={busy}
@@ -238,24 +235,23 @@ function BatchForm({ photoCount, form, choices, onChoices }: BatchFormProps) {
         />
       </DialogRow>
       <div className="dialog-group-label" data-testid="export-defaults-label">
-        Defaults. Each photo uses its own saved look, and the settings stored on its outputs win over these.
+        {t.batchDefaults}
       </div>
       <ExportDefaultsRows
         form={form}
         disabled={busy}
-        qualityNote={form.format === 'jpeg' ? undefined : `not used for ${form.format.toUpperCase()}`}
+        qualityNote={form.format === 'jpeg' ? undefined : t.notUsedFor(form.format.toUpperCase())}
       />
       <ExportPresetRows form={form} disabled={busy} />
       {phase === 'confirm-save' && (
         <Notice testId="batch-export-confirm-save">
-          <b>{openPhoto}</b> has unsaved edits. Photos are exported from their saved looks, so these edits have to be saved
-          first.
+          <b>{openPhoto}</b> {t.unsavedEdits}
         </Notice>
       )}
-      {phase === 'starting' && <Notice testId="batch-export-starting">Saving the open photo’s edits and checking the folders…</Notice>}
+      {phase === 'starting' && <Notice testId="batch-export-starting">{t.starting}</Notice>}
       {problem && (
         <Notice testId="batch-export-problem" error about={problem}>
-          Nothing was exported. {problem.reason}
+          {t.nothingExported} {problem.reason}
           {problem.dirs.length > 0 && (
             <ul>
               {problem.dirs.map((d) => (
@@ -288,27 +284,28 @@ function Notice({ testId, error = false, about, children }: { testId: string; er
 }
 
 function BatchProgress({ batch }: { batch: BatchExportState }) {
+  const t = useText('exportDialogs');
   const cancelBatchExport = useAppStore((s) => s.cancelBatchExport);
   const { total, completed, currentPath, cancelRequested } = batch;
   // the last step of the run: the engine reopens the photo that was open
   const restoring = currentPath === null && (cancelRequested || completed === total);
   return (
     <Dialog
-      title={`Exporting ${photosText(total)}`}
+      title={t.exportingPhotos(total)}
       testId="export-dialog"
       className="export-dialog"
       onBackdropClick={() => undefined}
       onEscape={() => !restoring && cancelBatchExport()}
       footer={
         <Button onClick={cancelBatchExport} disabled={cancelRequested || restoring} data-testid="batch-export-cancel">
-          {cancelRequested ? 'Cancelling…' : 'Cancel'}
+          {cancelRequested ? t.cancelling : t.cancel}
         </Button>
       }
     >
       <div
         className="export-progress"
         role="progressbar"
-        aria-label="Photos exported"
+        aria-label={t.progress}
         aria-valuemin={0}
         aria-valuemax={total}
         aria-valuenow={completed}
@@ -316,23 +313,20 @@ function BatchProgress({ batch }: { batch: BatchExportState }) {
         <div style={{ width: `${(completed / Math.max(total, 1)) * 100}%` }} />
       </div>
       <div role="status" data-testid="batch-export-progress">
-        {completed} of {photosText(total)} done
+        {t.progressCount(completed, total)}
       </div>
       <div className="export-current" title={currentPath ?? undefined} data-testid="batch-export-current">
-        {restoring ? 'Going back to the photo that was open…' : currentPath !== null ? fileName(currentPath) : '…'}
+        {restoring ? t.restoring : currentPath !== null ? fileName(currentPath) : '…'}
       </div>
       <div className="dialog-group-label" data-testid="batch-export-cancel-note">
-        {cancelRequested
-          ? 'Cancelled: the photo in progress is written in full, the ones after it are not exported.'
-          : 'Cancel (Esc) takes effect after the photo in progress.'}
+        {cancelRequested ? t.cancelledNote : t.cancelNote}
       </div>
     </Dialog>
   );
 }
 
-const STATUS_LABEL = { ok: 'exported', warning: 'warning', failed: 'failed', skipped: 'not exported' };
-
 function BatchResult({ summary }: { summary: BatchExportSummary }) {
+  const t = useText('exportDialogs');
   const setOpen = useAppStore((s) => s.setExportDialogOpen);
   const clearBatchExport = useAppStore((s) => s.clearBatchExport);
   const close = () => {
@@ -341,13 +335,13 @@ function BatchResult({ summary }: { summary: BatchExportSummary }) {
   };
   return (
     <Dialog
-      title={summary.cancelled ? 'Export cancelled' : 'Export finished'}
+      title={summary.cancelled ? t.cancelled : t.finished}
       testId="export-dialog"
       className="export-dialog"
       onBackdropClick={close}
       footer={
         <Button onClick={close} data-testid="export-close-button">
-          Close
+          {t.close}
         </Button>
       }
     >
@@ -360,8 +354,7 @@ function BatchResult({ summary }: { summary: BatchExportSummary }) {
       </div>
       {summary.restoreError !== null && (
         <div className="export-notice error" role="alert" data-testid="batch-export-restore-error">
-          The photo that was open could not be opened again. The filmstrip and its selection are as before; click a photo
-          to open it.
+          {t.restoreFailed}
           <div className="export-notice-help">{sentence(summary.restoreError)}</div>
         </div>
       )}
@@ -369,10 +362,10 @@ function BatchResult({ summary }: { summary: BatchExportSummary }) {
         {resultRows(summary.results).map((r) => (
           <li key={r.input} data-status={r.status} data-path={r.input}>
             <div className="export-result-name">
-              <span className={`export-status-${r.status}`}>{STATUS_LABEL[r.status]}</span>
+              <span className={`export-status-${r.status}`}>{t.status[r.status]}</span>
               <span title={r.input}>{r.name}</span>
             </div>
-            {r.folder !== null && <div className="export-result-detail">in {r.folder}</div>}
+            {r.folder !== null && <div className="export-result-detail">{t.inFolder(r.folder)}</div>}
             {r.reasons.map((reason, i) => (
               <div key={i} className="export-result-reason">
                 {reason}

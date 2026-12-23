@@ -21,7 +21,7 @@ import {
 import '@xyflow/react/dist/style.css';
 import { useAppStore } from '../store/appStore';
 import { BLEND_KIND, CUSTOM_KIND, isOpKind } from '../engine/graph/ops';
-import { DEVELOP_KIND, nodeLabel, type AddableKind, type GraphDoc } from '../engine/graph/graphDoc';
+import { DEVELOP_KIND, type AddableKind, type GraphDoc } from '../engine/graph/graphDoc';
 import { MASK_KIND } from '../engine/graph/maskNode';
 import { SPOTS_KIND } from '../engine/graph/spotsNode';
 import { IMAGE_KIND } from '../engine/graph/imageNode';
@@ -38,6 +38,8 @@ import { setNodeSelection, setNodeSelectionLive, useNodeSelection } from './node
 import { insertRerouteAt, NodeWire } from './NodeWire';
 import { PortAddMenu, portAddMenuKey } from './PortAddMenu';
 import { isTextEntry } from './textEntry';
+import { nodeName } from './nodeText';
+import { useText, type Texts } from '../i18n';
 import { BypassIcon, InspectIcon } from './toolbarIcons';
 
 /** The left button is not here: a left drag on empty space draws a selection box. */
@@ -51,7 +53,7 @@ const MIN_ZOOM = 0.2;
 const AUTO_FIT = { padding: 0.2, maxZoom: 1, minZoom: 0.5 };
 const MANUAL_FIT = { padding: 0.2, maxZoom: 1, minZoom: MIN_ZOOM };
 
-/** A node's own data, as `buildNodes` below packs it — thumbUrl/inspecting are per-node-preview pack additions, `missing` is the image node feature's own, `badge`/`badgeTitle` is the external-tool hook node's (needs-confirm/pending/error), `disabled` is the node bypass feature's, `linkLabel` is a linked Develop node's own (docs/brief-bank/linked-looks-stage-b.md semantic 8). */
+/** A node's own data, as `buildNodes` below packs it — thumbUrl/inspecting are per-node-preview pack additions, `missing` is the image node feature's own, `badge`/`badgeTitle` is the external-tool hook node's (needs-confirm/pending/error), `disabled` is the node bypass feature's, `linkedLook` is a linked Develop node's own (docs/brief-bank/linked-looks-stage-b.md semantic 8). */
 interface OpNodeData {
   label: string;
   thumbUrl?: string;
@@ -60,8 +62,8 @@ interface OpNodeData {
   badge?: string;
   badgeTitle?: string;
   disabled?: boolean;
-  /** "共通ルック: <name>" — set only for a Develop node carrying `link` (linked-looks-stage-b.md semantic 8: subtle but visible, no new node class — still a plain Develop node, DESIGN.md principle 4). */
-  linkLabel?: string;
+  /** The shared look's name — set only for a Develop node carrying `link` (linked-looks-stage-b.md semantic 8: subtle but visible, no new node class — still a plain Develop node, DESIGN.md principle 4). */
+  linkedLook?: string;
   [key: string]: unknown;
 }
 
@@ -91,6 +93,7 @@ function NodeThumb({
   /** False for the image node (not a bypassable kind — see isBypassableNodeKind): no button rendered at all, "the UI simply doesn't offer it there" per the bypass feature's decided semantics. */
   bypassable?: boolean;
 }) {
+  const t = useText('nodes');
   const setInspectNode = useAppStore((s) => s.setInspectNode);
   const toggleNodeDisabled = useAppStore((s) => s.toggleNodeDisabled);
   return (
@@ -105,7 +108,7 @@ function NodeThumb({
       {bypassable && (
         <IconButton
           className={`op-node-bypass${disabled ? ' op-node-bypass--active' : ''}`}
-          label={disabled ? 'Re-enable this node (M)' : 'Bypass this node (M)'}
+          label={disabled ? t.bypassOff : t.bypass}
           aria-pressed={disabled === true}
           data-testid={`node-bypass-${id}`}
           onClick={(ev) => {
@@ -118,7 +121,7 @@ function NodeThumb({
       )}
       <IconButton
         className={`op-node-eye${inspecting ? ' op-node-eye--active' : ''}`}
-        label={inspecting ? 'Stop inspecting this node’s output' : 'Inspect this node’s output (⌥-click also works)'}
+        label={inspecting ? t.inspectOff : t.inspect}
         aria-pressed={inspecting}
         data-testid={`node-inspect-${id}`}
         onClick={(ev) => {
@@ -134,7 +137,8 @@ function NodeThumb({
 
 /** Generic op-kind node: single in/out, live thumbnail + inspect eye (per-node-preview pack); an optional `badge` (external-tool hook node's needs-confirm/pending/error state, task #41) renders the same small corner glyph the image node's missing-file badge uses. `disabled` (node bypass feature) mutes the whole body and strikes the label. */
 function OpNode({ id, data, selected }: NodeProps) {
-  const { label, thumbUrl, inspecting, badge, badgeTitle, disabled, linkLabel } = data as unknown as OpNodeData;
+  const { label, thumbUrl, inspecting, badge, badgeTitle, disabled, linkedLook } = data as unknown as OpNodeData;
+  const t = useText('nodes');
   return (
     <div
       className={`op-node${selected ? ' selected' : ''}${inspecting ? ' op-node--inspecting' : ''}${disabled ? ' op-node--disabled' : ''}`}
@@ -142,9 +146,9 @@ function OpNode({ id, data, selected }: NodeProps) {
       <Handle type="target" position={Position.Left} />
       <NodeThumb id={id} thumbUrl={thumbUrl} inspecting={inspecting} disabled={disabled} bypassable />
       <span className="op-node-label">{label}</span>
-      {linkLabel && (
-        <span className="op-node-link-label" data-testid={`node-link-label-${id}`} title={`${linkLabel} — linked-looks-stage-b.md`}>
-          🔗 {linkLabel}
+      {linkedLook && (
+        <span className="op-node-link-label" data-testid={`node-link-label-${id}`} title={t.sharedLookTip(linkedLook)}>
+          🔗 {t.sharedLook(linkedLook)}
         </span>
       )}
       {badge && (
@@ -187,12 +191,13 @@ function BlendNode({ id, data, selected }: NodeProps) {
  */
 function ImageSourceNode({ id, data, selected }: NodeProps) {
   const { label, thumbUrl, inspecting, missing } = data as unknown as OpNodeData;
+  const t = useText('nodes');
   return (
     <div className={`op-node${selected ? ' selected' : ''}${inspecting ? ' op-node--inspecting' : ''}`}>
       <NodeThumb id={id} thumbUrl={thumbUrl} inspecting={inspecting} />
       <span>{label}</span>
       {missing && (
-        <span className="op-node-badge" data-testid={`image-node-missing-${id}`} title="referenced file not found">
+        <span className="op-node-badge" data-testid={`image-node-missing-${id}`} title={t.imageMissing}>
           ⚠
         </span>
       )}
@@ -203,8 +208,9 @@ function ImageSourceNode({ id, data, selected }: NodeProps) {
 
 /** Reroute: a dot on the wire. No thumbnail, bypass or inspect, since it passes its input on. */
 function RerouteNode({ selected }: NodeProps) {
+  const t = useText('nodes');
   return (
-    <div className={`reroute-node${selected ? ' selected' : ''}`} title="Reroute">
+    <div className={`reroute-node${selected ? ' selected' : ''}`} title={t.reroute}>
       <Handle type="target" position={Position.Left} />
       <Handle type="source" position={Position.Right} />
     </div>
@@ -253,7 +259,9 @@ function buildNodes(
   denoiseNodeNeedsConsent: Record<string, boolean>,
   denoiseNodeErrors: Record<string, string>,
   denoiseNodeRunning: Record<string, boolean>,
-  lutNodeMissing: Record<string, boolean>
+  lutNodeMissing: Record<string, boolean>,
+  /** The badges' tips and the nodes' names are in this language. */
+  t: Texts<'nodes'>
 ): Node[] {
   // outputs are deletable only while another one remains (removeOpNode
   // enforces the same rule — the doc must always keep at least one output)
@@ -269,13 +277,13 @@ function buildNodes(
     if (n.kind === EXTERNAL_KIND) {
       if (externalNodeRunning[n.id]) {
         badge = '⟳';
-        badgeTitle = 'External tool running — expect seconds to minutes';
+        badgeTitle = t.externalRunning;
       } else if (externalNodeErrors[n.id]) {
         badge = '⚠';
         badgeTitle = externalNodeErrors[n.id];
       } else if (externalNodeNeedsConfirm[n.id]) {
         badge = '●';
-        badgeTitle = 'Confirm to run this external command (see the Inspector)';
+        badgeTitle = t.externalConfirm;
       }
     }
     // In-engine ML denoise (denoise v2, stage 1): same priority ordering as
@@ -283,13 +291,13 @@ function buildNodes(
     if (n.kind === DENOISE_KIND) {
       if (denoiseNodeRunning[n.id]) {
         badge = '⟳';
-        badgeTitle = 'Denoise running — expect seconds to minutes';
+        badgeTitle = t.denoiseRunning;
       } else if (denoiseNodeErrors[n.id]) {
         badge = '⚠';
         badgeTitle = denoiseNodeErrors[n.id];
       } else if (denoiseNodeNeedsConsent[n.id]) {
         badge = '●';
-        badgeTitle = 'Download the denoise model to run this node (see the Inspector)';
+        badgeTitle = t.denoiseConsent;
       }
     }
     // LUT import node (docs/brief-bank/lut-import-node.md): same badge
@@ -298,14 +306,14 @@ function buildNodes(
     // the zero-input ImageSourceNode).
     if (n.kind === LUT_KIND && lutNodeMissing[n.id]) {
       badge = '⚠';
-      badgeTitle = 'referenced .cube not found';
+      badgeTitle = t.lutMissing;
     }
     return {
       id: n.id,
       type:
         n.kind === 'input' ? 'input' : n.kind === 'output' ? 'output' : n.kind === BLEND_KIND ? 'blend' : n.kind === IMAGE_KIND ? 'image' : n.kind === REROUTE_KIND ? 'reroute' : 'op',
       data: {
-        label: nodeLabel(n, fileName),
+        label: nodeName(n, fileName),
         // Round-11 fix pack item 4: nodeThumbs is buildPlan-derived (nodeSteps
         // only covers nodes reachable from the resolved output) — a
         // disconnected image node never gets one. Fall back to its own
@@ -321,7 +329,7 @@ function buildNodes(
         // carrying `link` — the graph is the review surface for auditing
         // what an AI wrote, so a linked node's shared-look identity must be
         // visible without opening the Inspector.
-        linkLabel: n.kind === DEVELOP_KIND && n.link ? `共通ルック: ${n.link.look}` : undefined,
+        linkedLook: n.kind === DEVELOP_KIND ? n.link?.look : undefined,
       },
       position: n.position,
       sourcePosition: 'right',
@@ -354,7 +362,7 @@ function keepMeasured(next: Node[], prev: Node[]): Node[] {
   const byId = new Map(prev.map((n) => [n.id, n]));
   return next.map((n) => {
     const old = byId.get(n.id);
-    const same = old?.measured && old.type === n.type && old.data.label === n.data.label && old.data.linkLabel === n.data.linkLabel;
+    const same = old?.measured && old.type === n.type && old.data.label === n.data.label && old.data.linkedLook === n.data.linkedLook;
     return same ? { ...n, measured: old.measured } : n;
   });
 }
@@ -379,6 +387,7 @@ function SelectionFrameReset({ empty }: { empty: boolean }) {
  * input — the store validates and rejects wirings that break the DAG.
  */
 export function NodeEditorPanel() {
+  const t = useText('nodes');
   const fileName = useAppStore((s) => s.fileName);
   const imagePath = useAppStore((s) => s.imagePath);
   // Item 1's fitView trigger reads this too — see the doc comment below on
@@ -449,7 +458,8 @@ export function NodeEditorPanel() {
       denoiseNodeNeedsConsent,
       denoiseNodeErrors,
       denoiseNodeRunning,
-      lutNodeMissing
+      lutNodeMissing,
+      t
     )
   );
   // Suppressed while a drag is in flight: the store's node position is still
@@ -476,7 +486,8 @@ export function NodeEditorPanel() {
           denoiseNodeNeedsConsent,
           denoiseNodeErrors,
           denoiseNodeRunning,
-          lutNodeMissing
+          lutNodeMissing,
+          t
         ),
         prev
       )
@@ -495,6 +506,7 @@ export function NodeEditorPanel() {
     denoiseNodeErrors,
     denoiseNodeRunning,
     lutNodeMissing,
+    t,
     resyncTick,
   ]);
 
@@ -567,7 +579,13 @@ export function NodeEditorPanel() {
     target: e.target,
     targetHandle: e.targetHandle,
     selected: selection.edgeIds.includes(e.id),
+    ariaLabel: t.a11yWire(e.source, e.target),
   }));
+
+  const ariaLabelConfig = useMemo(
+    () => ({ 'node.a11yDescription.keyboardDisabled': t.a11yNode, 'edge.a11yDescription.default': t.a11yEdge }),
+    [t]
+  );
 
   // The one way a selection change reaches the store from React Flow.
   const commitSelection = useCallback((sel: NodeSelection) => {
@@ -788,7 +806,7 @@ export function NodeEditorPanel() {
     <div className="node-editor" ref={editorRef} onPointerDownCapture={onPointerDownCapture} onClickCapture={onClickCapture}>
       {graphBroken && (
         <div className="node-editor-banner" data-testid="broken-banner">
-          input → output path is broken — preview shows the unedited image (pass-through)
+          {t.broken}
         </div>
       )}
       {connectNotice && (
@@ -810,6 +828,7 @@ export function NodeEditorPanel() {
         panActivationKeyCode={null} // Space fits the preview (App.tsx)
         onInit={onInit}
         proOptions={{ hideAttribution: true }}
+        ariaLabelConfig={ariaLabelConfig}
         deleteKeyCode={['Backspace', 'Delete']}
         onNodeClick={onNodeClick}
         onNodesChange={onNodesChange}
@@ -831,22 +850,22 @@ export function NodeEditorPanel() {
           siblings inside .node-editor's stacking context. */}
       <div className="node-editor-footer">
         <div className="node-editor-hint" data-testid="node-editor-hint">
-          Drag to select · Right-drag to pan
+          {t.hint}
         </div>
         <div className="node-editor-controls">
           <Button
             onClick={fitToSelection}
             data-testid="node-editor-fit"
-            tip={selection.nodeIds.length > 0 ? 'Fit the selected nodes in view (F)' : 'Fit the whole graph in view (F)'}
+            tip={selection.nodeIds.length > 0 ? t.fitSelectionTip : t.fitAllTip}
           >
-            {selection.nodeIds.length > 0 ? 'Fit selection' : 'Fit all'}
+            {selection.nodeIds.length > 0 ? t.fitSelection : t.fitAll}
           </Button>
           <Button
             onClick={onArrange}
             data-testid="node-editor-arrange"
-            tip="Arrange nodes left-to-right (⌘Z to undo)"
+            tip={t.arrangeTip}
           >
-            Arrange
+            {t.arrange}
           </Button>
         </div>
       </div>

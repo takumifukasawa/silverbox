@@ -1,6 +1,7 @@
 import { BezierEdge, EdgeLabelRenderer, getBezierPath, useStore, type EdgeProps } from '@xyflow/react';
 import { useAppStore } from '../store/appStore';
 import { IconButton } from './kit';
+import { useText } from '../i18n';
 import { REROUTE_NODE_SIZE } from './nodeAutoLayout';
 import { selectOnly } from './nodeSelection';
 import { setNodeSelection, useNodeSelection } from './nodeSelectionStore';
@@ -17,6 +18,7 @@ export function insertRerouteAt(edgeId: string, at: { x: number; y: number }): v
 }
 
 function RerouteButton({ edgeId, x, y }: { edgeId: string; x: number; y: number }) {
+  const t = useText('nodes');
   // Scaled back to its normal size at any zoom.
   const zoom = useStore((s) => s.transform[2]);
   return (
@@ -26,7 +28,7 @@ function RerouteButton({ edgeId, x, y }: { edgeId: string; x: number; y: number 
         style={{ transform: `translate(${x}px, ${y}px) scale(${1 / zoom}) translate(-50%, -50%) translateY(${-BUTTON_OFFSET}px)` }}
       >
         <IconButton
-          label="Add a reroute point (or double-click the wire)"
+          label={t.addReroute}
           data-testid="add-reroute"
           onClick={() => insertRerouteAt(edgeId, { x, y })}
         >

@@ -14,6 +14,7 @@ import {
   spotAnchorToOutput,
 } from '../engine/graph/anchorSpace';
 import { ParamRow, type NumberChange, type ParamDef } from './kit';
+import { useText } from '../i18n';
 import { areaPath, openPath } from './outlinePath';
 import type { ViewportState } from './useCanvasViewport';
 
@@ -81,6 +82,7 @@ export function releaseFieldFocus() {
  * same for equal spots anywhere in the frame and does not change by moving one.
  */
 export function SpotOverlay({ node, view, canvasWidth, canvasHeight, geometry, orientedWidth, orientedHeight }: Props) {
+  const t = useText('canvas');
   const updateSpot = useAppStore((s) => s.updateSpot);
   const selectedSpotIndex = useAppStore((s) => s.selectedSpotIndex);
   const setSelectedSpotIndex = useAppStore((s) => s.setSelectedSpotIndex);
@@ -240,7 +242,7 @@ export function SpotOverlay({ node, view, canvasWidth, canvasHeight, geometry, o
   };
 
   const sliderValue = isEditingSelection ? selectedOutSpot!.radius : spotBrushRadius;
-  const sliderLabel = isEditingSelection ? 'Spot radius' : 'Brush radius';
+  const sliderLabel = isEditingSelection ? t.spotRadius : t.brushRadius;
 
   const pct = (v: number) => `${v * 100}%`;
 
