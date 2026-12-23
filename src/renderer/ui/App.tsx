@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useState } from 'react';
 import { Toolbar } from './Toolbar';
 import { CanvasView } from './CanvasView';
 import { Filmstrip } from './Filmstrip';
@@ -11,7 +11,7 @@ import { SidecarDiffDialog } from './SidecarDiffDialog';
 import { useAppStore } from '../store/appStore';
 import { useNodeSelection } from './nodeSelectionStore';
 import { isTextEntry } from './textEntry';
-import { controlOwnsKey } from './kit';
+import { controlOwnsKey, installModalKeys, modalBlocksShortcut } from './kit';
 import { PROJECT_MANIFEST_NAME } from '../../../shared/ipc';
 
 // Re-exported for back-compat — isTextEntry used to be defined here; it moved
@@ -61,6 +61,9 @@ async function openPathSmart(path: string): Promise<void> {
 export function App() {
   const [dropActive, setDropActive] = useState(false);
 
+  // a layout effect: before every other keydown listener on window (kit/modal.ts)
+  useLayoutEffect(installModalKeys, []);
+
   useEffect(() => {
     window.__openImageByPath = (path, opts) => useAppStore.getState().openImageByPath(path, opts);
     window.__openFolderByPath = (path: string) => useAppStore.getState().openFolder(path).then(() => undefined);
@@ -70,6 +73,8 @@ export function App() {
       // a key the focused control uses (a number field's arrows, a checkbox's letters, …) acts
       // once, there; kit/keys.ts lists which
       if (controlOwnsKey(ev)) return;
+      // the focus is in an open dialog: the photo and the graph behind it stay as they are
+      if (modalBlocksShortcut(ev)) return;
       const cmd = ev.metaKey || ev.ctrlKey;
       if (cmd && !ev.altKey && !ev.shiftKey && ev.key === 'o') {
         ev.preventDefault();
@@ -212,15 +217,6 @@ export function App() {
         if (isTextEntry(ev.target)) return;
         ev.preventDefault();
         useAppStore.getState().resetAllEdits();
-      }
-      if (ev.key === 'Escape' && useAppStore.getState().exportDialogOpen) {
-        useAppStore.getState().setExportDialogOpen(false);
-      }
-      if (ev.key === 'Escape' && useAppStore.getState().settingsDialogOpen) {
-        useAppStore.getState().setSettingsDialogOpen(false);
-      }
-      if (ev.key === 'Escape' && useAppStore.getState().sidecarDiffDialog) {
-        useAppStore.getState().closeSidecarDiff();
       }
       if (ev.key === 'Escape' && useAppStore.getState().maskDrawMode !== null) {
         // draw-to-create masks (UX pack B §1): Escape cancels cleanly — no
@@ -436,17 +432,19 @@ export function App() {
   useEffect(() => {
     let depth = 0;
     const hasFiles = (ev: DragEvent) => [...(ev.dataTransfer?.types ?? [])].includes('Files');
+    // the store opens nothing during a batch export: do not offer the drop either
+    const batchRunning = () => useAppStore.getState().batchExport?.running === true;
 
     const onDragEnter = (ev: DragEvent) => {
       if (!hasFiles(ev)) return;
       ev.preventDefault();
       depth++;
-      setDropActive(true);
+      setDropActive(!batchRunning());
     };
     const onDragOver = (ev: DragEvent) => {
       if (!hasFiles(ev)) return;
       ev.preventDefault();
-      if (ev.dataTransfer) ev.dataTransfer.dropEffect = 'copy';
+      if (ev.dataTransfer) ev.dataTransfer.dropEffect = batchRunning() ? 'none' : 'copy';
     };
     const onDragLeave = (ev: DragEvent) => {
       if (!hasFiles(ev)) return;
