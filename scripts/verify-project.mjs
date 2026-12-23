@@ -231,6 +231,8 @@ try {
     void window.__openProjectByPath(dir);
   }, secondProjectDir);
   await page.waitForFunction((p) => window.__debug?.projectState().dir === p, secondProjectDir, { timeout: 15_000 });
+  // the project changes before its first photo starts opening: until then the previous photo is still 'ready'
+  await page.waitForFunction((p) => window.__debug?.folderState().currentPath === p, secondArw, { timeout: 120_000 });
   await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', null, { timeout: 120_000 });
   const proj6 = await projectState();
   check('active project switched to the second project dir', proj6.dir === secondProjectDir, proj6);

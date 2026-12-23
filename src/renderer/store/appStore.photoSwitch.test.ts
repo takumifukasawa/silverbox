@@ -101,8 +101,8 @@ const sharedLooks = new Map<string, string>();
 };
 
 // imported after the stubs: the module reads window.silverbox when it loads
-const { useAppStore } = await import('./appStore');
-const { isExternalConfirmed } = await import('../engine/graph/externalNodeRunner');
+const { externalCommandDocKey, useAppStore } = await import('./appStore');
+const { confirmExternalCommand, isExternalConfirmed } = await import('../engine/graph/externalNodeRunner');
 
 const A = '/photos/a.jpg';
 const B = '/photos/b.jpg';
@@ -638,6 +638,14 @@ describe('profile status and shared looks when an action is cut short', () => {
     useAppStore.setState({ renderer: null });
     await b.finish();
     expect([A, B].map((p) => isExternalConfirmed(p, 'tool {in} {out}'))).toEqual([true, false]);
+  });
+
+  it('a command confirmed for the loading photo does not run for the graph still open', async () => {
+    confirmExternalCommand(B, 'only-b');
+    const b = await openHeld(B);
+    expect(isExternalConfirmed(externalCommandDocKey(st()), 'only-b')).toBe(false);
+    await b.finish();
+    expect(isExternalConfirmed(externalCommandDocKey(st()), 'only-b')).toBe(true);
   });
 });
 

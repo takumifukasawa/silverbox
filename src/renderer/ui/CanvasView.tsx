@@ -7,6 +7,7 @@ import {
   notePreviewRendererFailed,
   openingPreviewRevocationLog,
   releaseOpeningPreviewUrl,
+  externalCommandDocKey,
   useAppStore,
 } from '../store/appStore';
 import { getThumbnail, plainThumbnailUrlFor, thumbnailRevocationLog } from '../engine/thumbnail/thumbnailCache';
@@ -1101,14 +1102,14 @@ export function CanvasView() {
         // External-tool hook node (task #41): the worker only knows WHAT to
         // run (readback + hash + debounce — see GraphRenderer.checkExternalNodes);
         // externalNodeRunner.ts owns the confirm gate + the actual IPC call.
-        // docKey (imagePath — falls back to 'unsaved' for a never-saved doc)
+        // The document's key (appStore.ts's externalCommandDocKey)
         // is read FRESH from the store at request time, not closed over here,
         // since this handler is registered once per canvas mount.
         client.setExternalRunRequestHandler((req) => {
           const s = useAppStore.getState();
           void handleExternalRunRequest(
             req,
-            s.imagePath ?? 'unsaved',
+            externalCommandDocKey(s),
             client,
             (nodeId, command) => useAppStore.getState().setExternalNodeNeedsConfirm(nodeId, command),
             (nodeId, ok, error) => {

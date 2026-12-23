@@ -2212,6 +2212,16 @@ function documentPhoto(state: AppState): DocumentPhoto | null {
   };
 }
 
+/**
+ * Under which photo an external command is confirmed, and looked up before it
+ * runs: the one whose graph holds the node. While another photo loads,
+ * `imagePath` names that one, and its confirmation must not run a command of
+ * the graph still open (nor the other way round).
+ */
+export function externalCommandDocKey(state: AppState): string {
+  return documentPhoto(state)?.imagePath ?? 'unsaved';
+}
+
 /** Counts document replacements (openImageByPath's success commit), so that A → B → A is not mistaken for "still the same A". */
 let documentGeneration = 0;
 
@@ -6685,9 +6695,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
     const { renderer, externalNodeNeedsConfirm } = get();
     const command = externalNodeNeedsConfirm[nodeId] ?? pendingExternalRequest(nodeId)?.command;
     if (!renderer || !command) return;
-    // The photo whose graph holds the node: while another one loads,
-    // `imagePath` names that one, which must ask for its own command itself.
-    const docKey = documentPhoto(get())?.imagePath ?? 'unsaved';
+    const docKey = externalCommandDocKey(get());
     set((s) => ({ externalNodeNeedsConfirm: { ...s.externalNodeNeedsConfirm, [nodeId]: undefined as unknown as string } }));
     confirmAndRetry(
       nodeId,
