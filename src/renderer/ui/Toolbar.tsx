@@ -13,6 +13,7 @@ import { LUT_KIND } from '../engine/graph/lutNode';
 import { LOCALTONE_KIND } from '../engine/graph/localToneNode';
 import { PresetsMenu } from './PresetsMenu';
 import { SharedLookMenu } from './SharedLookMenu';
+import { SnapshotsMenu } from './SnapshotsMenu';
 import { keepInWindow } from './keepInWindow';
 import { addKindLabel } from './labels';
 import { useText } from '../i18n';
@@ -579,6 +580,7 @@ export function Toolbar() {
       </span>
       <PresetsMenu />
       <SharedLookMenu />
+      <SnapshotsMenu />
       <Button
         onClick={toggleMaskOverlay}
         // Round-7 fix: mirrors 'O' (App.tsx) — always clickable to turn OFF

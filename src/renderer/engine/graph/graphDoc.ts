@@ -32,6 +32,7 @@ import {
   type CustomShaderParams,
 } from './customShaderNode';
 import { DEFAULT_WB_MODEL, type WbModel } from '../color/whiteBalance';
+import { DEHAZE_NEUTRAL_ADAPTATION, openPhotoDehazeAdaptation } from '../color/dehazeAdaptation';
 import { sanitizeCurvePoints } from '../color/toneCurve';
 import {
   cpuMaskShape,
@@ -1657,6 +1658,14 @@ export interface CompileContext {
    */
   wbColorMatrixCorrection?: readonly number[] | null;
   /**
+   * This photo's dehaze strength multiplier (color/dehazeAdaptation.ts). A
+   * function, called only when a Develop node has dehaze ≠ 0, so a photo
+   * nobody dehazes is never measured. Omitted = the open photo's when `wb`
+   * says the caller plans the open photo, otherwise the neutral 1 (validation,
+   * filmstrip thumbnails).
+   */
+  dehazeAdaptation?: () => number;
+  /**
    * LUT import node (docs/brief-bank/lut-import-node.md): parsed .cube
    * tables, keyed by the SAME raw (as-authored) `lut.path` string a 'lut'
    * node carries — resolved OUTSIDE buildPlan (file IO + parsing, see
@@ -1892,7 +1901,15 @@ export function buildPlan(doc: GraphDoc, ctx?: CompileContext): RenderPlan {
               : ctx?.wbColorMatrixCorrection
                 ? bakeWbCorrectedLattice(ctx?.cameraModel, profileForModel(ctx?.cameraModel), ctx.wbColorMatrixCorrection)
                 : profileForModel(ctx?.cameraModel);
-        const compiled = compileDevelop(params, wbGains, renderScale, lattice, profileDomain(source));
+        const dehazeAdaptation =
+          params.effects.dehaze === 0
+            ? DEHAZE_NEUTRAL_ADAPTATION
+            : ctx?.dehazeAdaptation
+              ? ctx.dehazeAdaptation()
+              : ctx?.wb
+                ? openPhotoDehazeAdaptation()
+                : DEHAZE_NEUTRAL_ADAPTATION;
+        const compiled = compileDevelop(params, wbGains, renderScale, lattice, profileDomain(source), dehazeAdaptation);
         if (compiled.passes.length === 0) {
           index = src; // untouched Develop = bit-exact pass-through
         } else {

@@ -234,3 +234,87 @@ export function moveTopToRedo(state: UndoStackState, settled: UndoEntry): UndoSt
 export function moveTopToUndo(state: UndoStackState, entry: UndoEntry): UndoStackState {
   return { undo: [...state.undo, entry], redo: state.redo.slice(1) };
 }
+
+/**
+ * The entries that only change the OPEN photo's in-memory state. Every other
+ * kind rewrites files or the playlist, so it cannot be applied by a state
+ * patch alone.
+ */
+export type MemoryUndoEntry = GraphUndoEntry | RatingUndoEntry | FlagUndoEntry | ArrangeUndoEntry;
+
+export function isMemoryEntry(entry: UndoEntry): entry is MemoryUndoEntry {
+  switch (entry.kind) {
+    case 'photo-edit':
+    case 'preset-apply':
+    case 'develop-reset':
+    case 'reset-all':
+    case 'rating':
+    case 'flag':
+    case 'arrange':
+      return true;
+    default:
+      return false;
+  }
+}
+
+/** The part of the store a memory step reads and writes. */
+export interface MemoryStepState {
+  imagePath: string | null;
+  graph: GraphDoc;
+  sidecarRating: number;
+  sidecarFlag: PhotoFlag | null;
+  selectedNodeId: string | null;
+  selectedSpotIndex: number | null;
+  graphDirty: boolean;
+  undoStack: UndoStackState;
+}
+
+const withPositions = (graph: GraphDoc, positions: Record<string, { x: number; y: number }>): GraphDoc => ({
+  ...graph,
+  nodes: graph.nodes.map((n) => (positions[n.id] ? { ...n, position: positions[n.id]! } : n)),
+});
+
+/**
+ * One undo or redo step as a state patch, or null when the next entry is not
+ * a memory entry of the open photo. A patch rather than a store write, so a
+ * history jump can fold many steps into one update (one render, one autosave).
+ */
+export function stepEntryInMemory(s: MemoryStepState, direction: 'undo' | 'redo'): Partial<MemoryStepState> | null {
+  const undoing = direction === 'undo';
+  const entry = undoing ? peekUndo(s.undoStack) : peekRedo(s.undoStack);
+  if (!entry || !isMemoryEntry(entry) || entry.target !== s.imagePath) return null;
+  // undo() fills `after` in before an entry can reach the redo stack
+  if (!undoing && entry.after === undefined) return null;
+  // Undoing captures `after` from the current state: strict LIFO means nothing
+  // else touched this photo since (see the file doc comment).
+  const move = (settled: UndoEntry): UndoStackState =>
+    undoing ? moveTopToRedo(s.undoStack, settled) : moveTopToUndo(s.undoStack, entry);
+  switch (entry.kind) {
+    case 'rating':
+      return {
+        sidecarRating: undoing ? entry.before : entry.after!,
+        graphDirty: true,
+        undoStack: move({ ...entry, after: s.sidecarRating }),
+      };
+    case 'flag':
+      return {
+        sidecarFlag: undoing ? entry.before : (entry.after ?? null),
+        graphDirty: true,
+        undoStack: move({ ...entry, after: s.sidecarFlag }),
+      };
+    case 'arrange':
+      return { graph: withPositions(s.graph, undoing ? entry.before : entry.after!), graphDirty: true, undoStack: move(entry) };
+    default: {
+      const graph = undoing ? entry.before : entry.after!;
+      return {
+        graph,
+        graphDirty: true,
+        selectedNodeId: graph.nodes.some((n) => n.id === s.selectedNodeId) ? s.selectedNodeId : null,
+        // a different graph can change or shorten a spots node's list, so a
+        // stale index would point at the wrong spot or past the end
+        selectedSpotIndex: null,
+        undoStack: move({ ...entry, after: s.graph }),
+      };
+    }
+  }
+}

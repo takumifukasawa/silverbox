@@ -1,4 +1,4 @@
-/** The toolbar's Presets and Shared look menus, and the node editor's port add menu. */
+/** The toolbar's Presets, Shared look and Snapshots menus, and the node editor's port add menu. */
 const en = {
   presets: 'Presets',
   presetsTip: 'Save/apply a whole-look develop preset (a JSON file under presets/, git-shareable)',
@@ -52,6 +52,22 @@ const en = {
   publishTarget: (look: string) => `Publish this photo's adjustments into "${look}":`,
   publishConfirm: 'Publish',
 
+  snapshots: 'Snapshots',
+  snapshotsTip: 'Named states of this photo: save the whole edit and go back to it later',
+  snapshotList: 'Snapshots of this photo',
+  noSnapshots: 'No snapshots saved',
+  snapshotApplyTip: 'Replace the current edit with this snapshot (one undo entry)',
+  snapshotRename: 'Rename…',
+  snapshotDelete: 'Delete…',
+  snapshotName: 'Snapshot name',
+  snapshotsChanged: 'the snapshot list changed — select the snapshot again',
+  snapshotRenameTitle: 'Rename snapshot',
+  snapshotRenameField: 'Name',
+  snapshotRenameConfirm: 'Rename',
+  snapshotDeleteTitle: 'Delete snapshot',
+  snapshotDeleteConfirm: (name: string) => `Delete "${name}"? Undo cannot bring it back.`,
+  cancel: 'Cancel',
+
   portAddMenu: 'Add a connected node',
 };
 
@@ -104,6 +120,22 @@ const ja: typeof en = {
   publishTitle: '共通ルックに反映',
   publishTarget: (look) => `この写真の調整から「${look}」に反映する項目:`,
   publishConfirm: '反映',
+
+  snapshots: 'スナップショット',
+  snapshotsTip: 'この写真の編集全体を名前を付けて保存し、後からその状態に戻せます',
+  snapshotList: 'この写真のスナップショット',
+  noSnapshots: '保存したスナップショットはありません',
+  snapshotApplyTip: '現在の編集を、選択したスナップショットに置き換えます（取り消しは 1 回）',
+  snapshotRename: '名前を変更…',
+  snapshotDelete: '削除…',
+  snapshotName: 'スナップショット名',
+  snapshotsChanged: 'スナップショットの一覧が変わりました。もう一度選択してください',
+  snapshotRenameTitle: 'スナップショットの名前を変更',
+  snapshotRenameField: '名前',
+  snapshotRenameConfirm: '変更',
+  snapshotDeleteTitle: 'スナップショットを削除',
+  snapshotDeleteConfirm: (name) => `「${name}」を削除しますか？削除は取り消せません。`,
+  cancel: 'キャンセル',
 
   portAddMenu: '接続したノードを追加',
 };

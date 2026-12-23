@@ -15,6 +15,7 @@ import type { PreparedImage } from '../decoder/decodeWorker';
 import type { GraphDoc } from '../graph/graphDoc';
 import type { CustomShaderArtifact } from '../graph/customShaderNode';
 import type { CubeLut } from '../color/lutCube';
+import { setOpenPhotoForDehaze } from '../color/dehazeAdaptation';
 import type { DenoiseRunResult, ExportColorSpace, ExternalToolResult } from '../../../../shared/ipc';
 import type { HistogramData, RendererStats, ScopeSamples } from './graphRenderer';
 import type {
@@ -244,6 +245,7 @@ export class RenderWorkerClient {
 
   setImage(image: PreparedImage): void {
     this.hasImage = true;
+    setOpenPhotoForDehaze(image);
     this.gen++;
     const msg: RenderWorkerCommand = { type: 'image', gen: this.gen, image };
     getWorker().postMessage(msg);

@@ -1,7 +1,7 @@
 /**
  * Snapshots verify, store and format only (docs/spec/features-next-3.md W2a;
- * docs/sidecar-spec.md §3.4). There is no snapshot UI yet, so the store
- * actions are called through window.__storeForVerify. "Pixels" are PNG
+ * docs/sidecar-spec.md §3.4). The menu is verify-snapshots-ui.mjs's; here the
+ * store actions are called through window.__storeForVerify. "Pixels" are PNG
  * exports of the open photo, compared byte for byte after decoding.
  *
  *  1. Save → edit (tone, crop, mask) → apply: the pixels are the saved ones;

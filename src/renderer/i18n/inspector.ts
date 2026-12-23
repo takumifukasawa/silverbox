@@ -348,6 +348,13 @@ const en = {
   reroute: 'Reroute',
   rerouteHint: 'Passes its input on unchanged.',
   otherOutput: 'Output: sRGB-encoded display.',
+
+  history: 'History',
+  historyStart: 'Start',
+  historyStartTip: 'Before the oldest entry',
+  /** What an entry changed, when that is several photos. */
+  historyPhotos: (n: number) => `${n} photos`,
+  historyRowTip: (label: string, about: string) => `${label} (${about})`,
 };
 
 const kindsJa = labels.ja.kinds;
@@ -591,6 +598,12 @@ const ja: typeof en = {
   reroute: '中継点',
   rerouteHint: '入力をそのまま次へ渡します。',
   otherOutput: '出力: sRGB で表示します。',
+
+  history: '履歴',
+  historyStart: '最初の状態',
+  historyStartTip: '一番古い履歴より前の状態です',
+  historyPhotos: (n) => `${n} 枚`,
+  historyRowTip: (label, about) => `${label}（${about}）`,
 };
 
 export const inspector = { en, ja };

@@ -36,6 +36,9 @@ import {
   peekRedo,
   peekUndo,
   pushUndoEntry,
+  isMemoryEntry,
+  stepEntryInMemory,
+  type MemoryStepState,
   type ArrangeUndoEntry,
   type FlagUndoEntry,
   type GraphEntryKind,
@@ -1952,9 +1955,19 @@ interface AppState {
    * and the entry stays on the stack untouched (not silently skipped, not
    * applied blind). A no-op with an empty stack.
    */
-  undo(): Promise<void>;
+  undo(jumpToken?: symbol): Promise<void>;
   /** Redo — symmetric with `undo()` above (same jump/block semantics, reversed direction). */
-  redo(): Promise<void>;
+  redo(jumpToken?: symbol): Promise<void>;
+  /**
+   * History panel (docs/spec/features-next-3.md W3): move the timeline to
+   * just after the entry with `seq` (undo or redo side), or before the first
+   * entry with null. Same result as pressing undo()/redo() that many times;
+   * consecutive steps on the open photo are one state update, so only the
+   * final state is rendered and autosaved. Stops at a blocked entry.
+   */
+  jumpToHistory(seq: number | null): Promise<void>;
+  /** True while jumpToHistory runs; undo() and redo() are ignored meanwhile. */
+  historyJumping: boolean;
   /** `<userData>/settings.json`, loaded at boot; DEFAULT_SETTINGS until that IPC round-trip resolves. */
   settings: Settings;
   /** Merge `partial` into the persisted settings via IPC; updates local state with the sanitized result. */
@@ -1984,6 +1997,8 @@ interface AppState {
 // actions without a guard in each. The batch's own opens pass the token
 // through openImageByPath's `batchToken` option.
 let batchExportToken: symbol | null = null;
+/** Passed by jumpToHistory to undo()/redo(), which ignore every other caller while it runs. */
+const HISTORY_JUMP = Symbol('history-jump');
 /** How many times startBatchExport checks the destination folders before giving up on a selection that keeps moving to other folders. */
 const BATCH_DESTINATION_CHECKS = 3;
 /**
@@ -4697,6 +4712,31 @@ export const useAppStore = create<AppState>((rawSet, get) => {
   };
 
   /**
+   * Apply up to `limit` consecutive memory entries of the open photo in ONE
+   * state update; returns how many. The caller opens the photo first.
+   */
+  const applyMemorySteps = (direction: 'undo' | 'redo', limit: number): number => {
+    let state: MemoryStepState = get();
+    let patch: Partial<MemoryStepState> = {};
+    let applied = 0;
+    for (; applied < limit; applied++) {
+      const step = stepEntryInMemory(state, direction);
+      if (!step) break;
+      patch = { ...patch, ...step };
+      state = { ...state, ...step };
+    }
+    if (applied === 0) return 0;
+    set(patch);
+    if (patch.graph) {
+      // the graph may hold shader sources whose artifacts are stale
+      shaderEpoch++;
+      revalidateShaders(get().graph);
+      ensureProfileLattice();
+    }
+    return applied;
+  };
+
+  /**
    * True when the open document is `photoPath`'s, in this look file. The
    * photo path alone is not enough: right after a project switch the old
    * project's document is still open, and both can list the same photo.
@@ -7327,54 +7367,25 @@ export const useAppStore = create<AppState>((rawSet, get) => {
     }));
   },
 
-  async undo() {
-    if (batchExportBlocks()) return;
+  async undo(jumpToken) {
+    if (batchExportBlocks() || (get().historyJumping && jumpToken !== HISTORY_JUMP)) return;
     const entry = peekUndo(get().undoStack);
     if (!entry) return;
     switch (entry.kind) {
       case 'photo-edit':
       case 'preset-apply':
       case 'develop-reset':
-      case 'reset-all': {
+      case 'reset-all':
+      case 'rating':
+      case 'flag':
+      case 'arrange': {
+        // arrange too: a later entry of another photo, undone first, can have
+        // left this entry's photo closed
         if (!(await ensurePhotoOpenForUndo(entry.target))) {
           blockUndoRedo('undo', entry.label, entry.target);
           return;
         }
-        // Current graph == this entry's `after` (LIFO invariant — see
-        // undoStack.ts's file doc comment): nothing else could have touched
-        // this same photo without ITSELF being a later, still-undone entry.
-        const after = get().graph;
-        set((s) => ({
-          graph: entry.before,
-          graphDirty: true,
-          selectedNodeId: entry.before.nodes.some((n) => n.id === s.selectedNodeId) ? s.selectedNodeId : null,
-          // a jump (or just a different graph) can change/shorten any spots
-          // node's list — a stale index would point at the wrong spot or past the end
-          selectedSpotIndex: null,
-          undoStack: moveTopToRedo(s.undoStack, { ...entry, after }),
-        }));
-        // a jump may restore shader sources whose artifacts are stale
-        shaderEpoch++;
-        revalidateShaders(get().graph);
-        ensureProfileLattice();
-        return;
-      }
-      case 'rating': {
-        if (!(await ensurePhotoOpenForUndo(entry.target))) {
-          blockUndoRedo('undo', entry.label, entry.target);
-          return;
-        }
-        const after = get().sidecarRating;
-        set((s) => ({ sidecarRating: entry.before, graphDirty: true, undoStack: moveTopToRedo(s.undoStack, { ...entry, after }) }));
-        return;
-      }
-      case 'flag': {
-        if (!(await ensurePhotoOpenForUndo(entry.target))) {
-          blockUndoRedo('undo', entry.label, entry.target);
-          return;
-        }
-        const after = get().sidecarFlag;
-        set((s) => ({ sidecarFlag: entry.before, graphDirty: true, undoStack: moveTopToRedo(s.undoStack, { ...entry, after }) }));
+        applyMemorySteps('undo', 1);
         return;
       }
       case 'sync': {
@@ -7395,28 +7406,6 @@ export const useAppStore = create<AppState>((rawSet, get) => {
         if (openPath && entry.targets.includes(openPath)) {
           await get().openImageByPath(openPath, { keepFolderContext: true });
         }
-        return;
-      }
-      case 'arrange': {
-        // "Jump semantics don't apply — arrange is always on the OPEN
-        // photo's doc" (node-editor-ux.md): still runs through the same
-        // ensurePhotoOpenForUndo/blockUndoRedo machinery as every other
-        // single-photo entry for the (rare) case a LATER entry for a
-        // DIFFERENT photo was undone first and this Arrange entry's photo
-        // is consequently not the one currently open — it's a no-op whenever
-        // that photo already is.
-        if (!(await ensurePhotoOpenForUndo(entry.target))) {
-          blockUndoRedo('undo', entry.label, entry.target);
-          return;
-        }
-        set((s) => ({
-          graph: {
-            ...s.graph,
-            nodes: s.graph.nodes.map((n) => (entry.before[n.id] ? { ...n, position: entry.before[n.id]! } : n)),
-          },
-          graphDirty: true,
-          undoStack: moveTopToRedo(s.undoStack, entry),
-        }));
         return;
       }
       case 'remove-photos': {
@@ -7516,49 +7505,24 @@ export const useAppStore = create<AppState>((rawSet, get) => {
     }
   },
 
-  async redo() {
-    if (batchExportBlocks()) return;
+  async redo(jumpToken) {
+    if (batchExportBlocks() || (get().historyJumping && jumpToken !== HISTORY_JUMP)) return;
     const entry = peekRedo(get().undoStack);
     if (!entry) return;
     switch (entry.kind) {
       case 'photo-edit':
       case 'preset-apply':
       case 'develop-reset':
-      case 'reset-all': {
+      case 'reset-all':
+      case 'rating':
+      case 'flag':
+      case 'arrange': {
         if (entry.after === undefined) return; // defensive: undo() always populates `after` before an entry reaches the redo stack
         if (!(await ensurePhotoOpenForUndo(entry.target))) {
           blockUndoRedo('redo', entry.label, entry.target);
           return;
         }
-        const after = entry.after;
-        set((s) => ({
-          graph: after,
-          graphDirty: true,
-          selectedNodeId: after.nodes.some((n) => n.id === s.selectedNodeId) ? s.selectedNodeId : null,
-          selectedSpotIndex: null,
-          undoStack: moveTopToUndo(s.undoStack, entry),
-        }));
-        shaderEpoch++;
-        revalidateShaders(get().graph);
-        ensureProfileLattice();
-        return;
-      }
-      case 'rating': {
-        if (entry.after === undefined) return;
-        if (!(await ensurePhotoOpenForUndo(entry.target))) {
-          blockUndoRedo('redo', entry.label, entry.target);
-          return;
-        }
-        set((s) => ({ sidecarRating: entry.after!, graphDirty: true, undoStack: moveTopToUndo(s.undoStack, entry) }));
-        return;
-      }
-      case 'flag': {
-        if (entry.after === undefined) return;
-        if (!(await ensurePhotoOpenForUndo(entry.target))) {
-          blockUndoRedo('redo', entry.label, entry.target);
-          return;
-        }
-        set((s) => ({ sidecarFlag: entry.after ?? null, graphDirty: true, undoStack: moveTopToUndo(s.undoStack, entry) }));
+        applyMemorySteps('redo', 1);
         return;
       }
       case 'sync': {
@@ -7573,23 +7537,6 @@ export const useAppStore = create<AppState>((rawSet, get) => {
         if (openPath && entry.targets.includes(openPath)) {
           await get().openImageByPath(openPath, { keepFolderContext: true });
         }
-        return;
-      }
-      case 'arrange': {
-        if (entry.after === undefined) return; // defensive: arrangeNodes always populates `after` eagerly (both sides known synchronously at push time, like a sync entry)
-        if (!(await ensurePhotoOpenForUndo(entry.target))) {
-          blockUndoRedo('redo', entry.label, entry.target);
-          return;
-        }
-        const after = entry.after;
-        set((s) => ({
-          graph: {
-            ...s.graph,
-            nodes: s.graph.nodes.map((n) => (after[n.id] ? { ...n, position: after[n.id]! } : n)),
-          },
-          graphDirty: true,
-          undoStack: moveTopToUndo(s.undoStack, entry),
-        }));
         return;
       }
       case 'remove-photos': {
@@ -7705,6 +7652,47 @@ export const useAppStore = create<AppState>((rawSet, get) => {
         await get().refreshPlaylistStatus();
         return;
       }
+    }
+  },
+
+  historyJumping: false,
+
+  async jumpToHistory(seq) {
+    if (batchExportBlocks() || get().historyJumping) return;
+    const { undo, redo } = get().undoStack;
+    const index = seq === null ? -1 : [...undo, ...redo].findIndex((e) => e.seq === seq);
+    if (seq !== null && index < 0) return;
+    const steps = index + 1 - undo.length;
+    if (steps === 0) return;
+    const direction = steps < 0 ? 'undo' : 'redo';
+    /** The entries to pass, in the order they apply. */
+    const plan = steps < 0 ? undo.slice(index + 1).reverse() : redo.slice(0, steps);
+    const top = () => (direction === 'undo' ? peekUndo(get().undoStack) : peekRedo(get().undoStack));
+    set({ historyJumping: true });
+    try {
+      let done = 0;
+      while (done < plan.length) {
+        const entry = top();
+        // an edit made while a photo was opening changes the timeline: stop there
+        if (!entry || entry.seq !== plan[done]!.seq) break;
+        if (isMemoryEntry(entry)) {
+          if (!(await ensurePhotoOpenForUndo(entry.target))) {
+            blockUndoRedo(direction, entry.label, entry.target);
+            break;
+          }
+          if (top()?.seq !== entry.seq) continue; // the open itself changed the timeline: recheck
+          const applied = applyMemorySteps(direction, plan.length - done);
+          if (applied === 0) break;
+          done += applied;
+        } else {
+          // these rewrite files or the playlist, one entry at a time
+          await get()[direction](HISTORY_JUMP);
+          if (top()?.seq === entry.seq) break; // blocked; the notice says why
+          done++;
+        }
+      }
+    } finally {
+      set({ historyJumping: false });
     }
   },
 

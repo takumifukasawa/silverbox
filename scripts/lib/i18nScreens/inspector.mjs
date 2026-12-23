@@ -80,12 +80,32 @@ const REGION_CURVE = {
   parametric: { highlights: -100, lights: 40, darks: -40, shadows: 100, shadowSplit: 15, midtoneSplit: 50, highlightSplit: 85 },
 };
 
+/** The History section over this timeline, opened (it starts closed) and closed again. */
+const history = (name, undoStack, ja) => {
+  const toggle = (c) => c.page.locator('.inspector-section', { has: c.page.locator('.history-list') }).locator('.inspector-section-header').click();
+  return screen(`history, ${name}`, { select: null, state: { undoStack } }, ja, {
+    same: [/^Label \d/, /^b\.JPG$/], // an undo label stays in the language it was made in (docs/spec/i18n.md)
+    after: async (c) => {
+      await c.page.locator('.inspector-section-header').last().click();
+      await c.byId('history-list').waitFor({ timeout: 5_000 });
+    },
+    before: toggle,
+  });
+};
+const entry = (seq, rest) => ({ seq, at: 0, kind: 'rating', label: `Label ${seq}`, target: '/b.JPG', before: 0, after: 1, ...rest });
+
 /** Names every language writes in Latin letters. */
 const DEVELOP_SAME = [/^HSL$/, /^RGB$/];
 const LUT_SAME = [/^LUT$/, /^sRGB$/, /^Rec\.709$/];
 
 export const screens = [
-  screen('nothing selected', { select: null }, ['ノードを選択すると、ここで編集できます。']),
+  screen('nothing selected', { select: null }, ['ノードを選択すると、ここで編集できます。', '履歴']),
+  history('empty', { undo: [], redo: [] }, ['履歴', '最初の状態', '一番古い履歴より前の状態です']),
+  history(
+    'entries of another photo and of several, one undone',
+    { undo: [entry(1), entry(2, { kind: 'sync', targets: ['/a.JPG', '/b.JPG'], before: {}, after: {} })], redo: [entry(3)] },
+    ['最初の状態', '2 枚', 'Label 1（b.JPG）', 'Label 2（2 枚）', 'Label 3（b.JPG）']
+  ),
 
   screen(
     'develop',
