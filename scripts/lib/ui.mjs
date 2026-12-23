@@ -74,6 +74,26 @@ export async function dragNumber(page, locator, dx, { steps = 8 } = {}) {
   await page.mouse.up();
 }
 
+/**
+ * One drag through several `values` of a ranged, linear field: press, a stop at each value's
+ * position, release. The press is away from the value line, so the field follows the pointer.
+ */
+export async function dragNumberThrough(page, locator, values) {
+  const field = numberField(locator);
+  await field.scrollIntoViewIfNeeded();
+  const box = await field.boundingBox();
+  if (!box) throw new Error('dragNumberThrough: the number field is not visible');
+  const [value, min, max] = await field
+    .locator('[role="spinbutton"], [role="slider"]')
+    .evaluate((el) => ['now', 'min', 'max'].map((k) => Number(el.getAttribute(`aria-value${k}`))));
+  const xAt = (v) => box.x + ((v - min) / (max - min)) * box.width;
+  const y = box.y + box.height / 2;
+  await page.mouse.move(value > (min + max) / 2 ? box.x + box.width * 0.25 : box.x + box.width * 0.75, y);
+  await page.mouse.down();
+  for (const v of values) await page.mouse.move(xAt(v), y);
+  await page.mouse.up();
+}
+
 const toggle = (locator) => resolve(locator, TOGGLE);
 
 export async function isChecked(locator) {

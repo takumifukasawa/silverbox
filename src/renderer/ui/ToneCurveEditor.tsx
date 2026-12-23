@@ -8,10 +8,16 @@ import {
   type DevelopParams,
 } from '../engine/graph/developNode';
 import { curveEvaluator } from '../engine/color/toneCurve';
+import { Button, Segmented } from './kit';
 
 const CHANNELS = ['rgb', 'r', 'g', 'b'] as const;
 type Channel = (typeof CHANNELS)[number];
-const CHANNEL_COLOR: Record<Channel, string> = { rgb: '#e6e6e6', r: '#e57373', g: '#7fc97f', b: '#6ea8e5' };
+const CHANNEL_COLOR: Record<Channel, string> = {
+  rgb: 'var(--vn-text)',
+  r: 'var(--sb-channel-r)',
+  g: 'var(--sb-channel-g)',
+  b: 'var(--sb-channel-b)',
+};
 const HIT_PX = 10;
 const MIN_GAP = 1;
 const CURVE_SAMPLES = 128;
@@ -137,25 +143,22 @@ export function ToneCurveEditor({ nodeId, params }: { nodeId: string; params: De
   return (
     <div className="tonecurve">
       <div className="tonecurve-toolbar">
-        {CHANNELS.map((ch) => (
-          <button
-            key={ch}
-            className={`tonecurve-tab${ch === channel ? ' active' : ''}`}
-            style={{ color: CHANNEL_COLOR[ch] }}
-            data-testid={`curve-tab-${ch}`}
-            onClick={() => setChannel(ch)}
-          >
-            {ch.toUpperCase()}
-            {!isIdentityCurve(params.toneCurve[ch]) && <span className="tonecurve-dot">●</span>}
-          </button>
-        ))}
-        <button
-          className="tonecurve-reset"
-          data-testid="curve-reset"
-          onClick={() => commit(identityCurvePoints(), ++dragSession)}
-        >
+        {/* `data-channel` colours the tab, `data-edited` puts a dot on a channel that is not the identity */}
+        <Segmented
+          aria-label="Curve channel"
+          items={CHANNELS.map((ch) => ({
+            id: ch,
+            label: ch.toUpperCase(),
+            'data-testid': `curve-tab-${ch}`,
+            'data-channel': ch,
+            'data-edited': isIdentityCurve(params.toneCurve[ch]) ? undefined : 'true',
+          }))}
+          value={channel}
+          onChange={(id) => setChannel(id as Channel)}
+        />
+        <Button data-testid="curve-reset" onClick={() => commit(identityCurvePoints(), ++dragSession)}>
           Reset
-        </button>
+        </Button>
       </div>
       <svg
         ref={svgRef}
@@ -171,11 +174,11 @@ export function ToneCurveEditor({ nodeId, params }: { nodeId: string; params: De
       >
         {[0.25, 0.5, 0.75].map((f) => (
           <g key={f}>
-            <line x1={f * CURVE_MAX} y1="0" x2={f * CURVE_MAX} y2={CURVE_MAX} stroke="#2e2e2e" />
-            <line x1="0" y1={f * CURVE_MAX} x2={CURVE_MAX} y2={f * CURVE_MAX} stroke="#2e2e2e" />
+            <line x1={f * CURVE_MAX} y1="0" x2={f * CURVE_MAX} y2={CURVE_MAX} stroke="var(--vn-control)" />
+            <line x1="0" y1={f * CURVE_MAX} x2={CURVE_MAX} y2={f * CURVE_MAX} stroke="var(--vn-control)" />
           </g>
         ))}
-        <line x1="0" y1={CURVE_MAX} x2={CURVE_MAX} y2="0" stroke="#3d3d3d" strokeDasharray="6 6" />
+        <line x1="0" y1={CURVE_MAX} x2={CURVE_MAX} y2="0" stroke="var(--vn-border)" strokeDasharray="6 6" />
         <polyline points={path} fill="none" stroke={CHANNEL_COLOR[channel]} strokeWidth="1.6" vectorEffect="non-scaling-stroke" />
         {points.map((p, i) => (
           <circle
@@ -184,7 +187,7 @@ export function ToneCurveEditor({ nodeId, params }: { nodeId: string; params: De
             cy={CURVE_MAX - p[1]}
             r="5"
             fill={CHANNEL_COLOR[channel]}
-            stroke="#141414"
+            stroke="var(--vn-panel)"
           />
         ))}
       </svg>

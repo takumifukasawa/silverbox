@@ -50,4 +50,9 @@
   --sb-reject: #e06c75;
   --sb-rating: #f0d060;
   --sb-inspect: #c299f0;
+
+  /* ---- data: the RGB channels (the tone curve's lines and tabs) ---- */
+  --sb-channel-r: #e57373;
+  --sb-channel-g: #7fc97f;
+  --sb-channel-b: #6ea8e5;
 }

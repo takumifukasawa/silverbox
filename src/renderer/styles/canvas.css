@@ -1039,32 +1039,20 @@
   top: 10px;
   right: 10px;
   padding: 4px;
-  background: rgba(20, 20, 20, 0.72);
-  border: 1px solid #333;
-  border-radius: 4px;
+  background: var(--sb-overlay-badge-bg);
+  border-radius: var(--vn-radius);
   pointer-events: none;
 }
 
 .scope-mode-row {
-  display: flex;
-  gap: 4px;
   margin-bottom: 4px;
   pointer-events: auto;
 }
 
-.scope-mode-row button {
-  padding: 2px 6px;
-  font-size: 11px;
-  font-weight: 600;
-  background: #2a2a2a;
-  border: 1px solid #444;
-  color: #999;
-}
-
-.scope-mode-row button.active {
-  background: #454545;
-  border-color: #666;
-  color: #ddd;
+/* four choices share the plot's width */
+.scope-mode-row .vn-seg-item {
+  flex: 1 1 auto;
+  padding-inline: 4px;
 }
 
 .histogram-clip-row {
@@ -1074,13 +1062,12 @@
 }
 
 .histogram-clip {
-  color: #555;
-  font-size: 11px;
-  font-variant-numeric: tabular-nums;
+  color: var(--vn-text-inert);
+  font-size: var(--vn-font-size);
 }
 
 .histogram-clip.lit {
-  color: #e5c07b;
+  color: var(--vn-warning);
 }
 
 

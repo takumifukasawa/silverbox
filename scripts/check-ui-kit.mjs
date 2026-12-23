@@ -14,7 +14,20 @@ import { checkFiles, listFiles } from './lib/uiKitCheck.mjs';
  * Only surfaces that are not parts (a handle on the photo, a curve point) and data / computed
  * colours belong here (docs/design/silverbox.md).
  */
-export const EXCEPTIONS = [];
+export const EXCEPTIONS = [
+  {
+    file: 'src/renderer/ui/HistogramPanel.tsx',
+    kind: 'colors',
+    match: /fillCurve\(|fillStyle|strokeStyle|const colors =/,
+    reason: 'data colours of the histogram and scopes, painted on a 2D canvas (it cannot read CSS variables)',
+  },
+  {
+    file: 'src/renderer/styles/inspector.css',
+    kind: 'colors',
+    match: /radial-gradient\(circle, #808080|conic-gradient\(from 90deg/,
+    reason: 'the grading wheel: a hue circle over a neutral centre, the colours the drag picks',
+  },
+];
 
 /**
  * Counts left on the screens that have not moved to the kit yet (T02-T06 of
@@ -22,20 +35,16 @@ export const EXCEPTIONS = [];
  * entries without conflicts; delete a line when its file reaches 0 everywhere. Never raise one.
  */
 export const PENDING = {
-  'src/renderer/styles/canvas.css': { elements: 0, imports: 0, colors: 121 },
+  'src/renderer/styles/canvas.css': { elements: 0, imports: 0, colors: 111 },
   'src/renderer/styles/dialogs.css': { elements: 0, imports: 0, colors: 18 },
   'src/renderer/styles/filmstrip.css': { elements: 0, imports: 0, colors: 28 },
-  'src/renderer/styles/inspector.css': { elements: 0, imports: 0, colors: 91 },
   'src/renderer/styles/node-editor.css': { elements: 0, imports: 0, colors: 39 },
   'src/renderer/styles/toolbar.css': { elements: 0, imports: 0, colors: 38 },
   'src/renderer/ui/CanvasView.tsx': { elements: 5, imports: 0, colors: 2 },
-  'src/renderer/ui/ColorWheel.tsx': { elements: 1, imports: 0, colors: 0 },
   'src/renderer/ui/CropOverlay.tsx': { elements: 7, imports: 0, colors: 4 },
   'src/renderer/ui/ExportDialog.tsx': { elements: 11, imports: 0, colors: 0 },
   'src/renderer/ui/FamilyScopeDialog.tsx': { elements: 3, imports: 0, colors: 0 },
   'src/renderer/ui/Filmstrip.tsx': { elements: 7, imports: 0, colors: 0 },
-  'src/renderer/ui/HistogramPanel.tsx': { elements: 1, imports: 0, colors: 14 },
-  'src/renderer/ui/InspectorPanel.tsx': { elements: 59, imports: 0, colors: 3 },
   'src/renderer/ui/MaskShapePreview.tsx': { elements: 0, imports: 0, colors: 2 },
   'src/renderer/ui/NodeEditorPanel.tsx': { elements: 3, imports: 0, colors: 0 },
   'src/renderer/ui/PanelSplitters.tsx': { elements: 1, imports: 0, colors: 0 },
@@ -45,7 +54,6 @@ export const PENDING = {
   'src/renderer/ui/SharedLookMenu.tsx': { elements: 7, imports: 0, colors: 0 },
   'src/renderer/ui/SidecarDiffDialog.tsx': { elements: 4, imports: 0, colors: 0 },
   'src/renderer/ui/SpotOverlay.tsx': { elements: 1, imports: 0, colors: 0 },
-  'src/renderer/ui/ToneCurveEditor.tsx': { elements: 2, imports: 0, colors: 8 },
   'src/renderer/ui/Toolbar.tsx': { elements: 37, imports: 0, colors: 5 },
 };
 
