@@ -29,7 +29,8 @@ import {
   LENS_PROFILE_MAX_KNOTS,
   type LensProfile,
 } from '../lens/sonyLensProfile';
-import { WGSL_SRGB_TO_WORK, WGSL_WORK_TO_P3, WGSL_WORK_TO_SRGB, WGSL_WORKING_LUMA, WORKING_LUMA } from '../color/workingSpace';
+import { WGSL_ADOBERGB_ENCODE } from '../color/adobeRgb';
+import { WGSL_SRGB_TO_WORK, WGSL_WORK_TO_ADOBERGB, WGSL_WORK_TO_P3, WGSL_WORK_TO_SRGB, WGSL_WORKING_LUMA, WORKING_LUMA } from '../color/workingSpace';
 import { buildLutStripPixels, type CubeLut3D } from '../color/lutCube';
 import { WGSL_SRGB_DECODE, WGSL_SRGB_ENCODE } from '../graph/wgslCommon';
 import { WGSL_BLEND_MODES } from '../graph/blendModes';
@@ -103,28 +104,28 @@ fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
 `;
 
 // The EXIT: convert the linear Rec.2020 working color to linear display
-// primaries (WORK_TO_SRGB or, for the export-only P3 variant, WORK_TO_P3),
-// then apply the exact sRGB transfer curve — Display P3 shares sRGB's curve,
-// only the primaries matrix differs, so `matrixWgsl` is the sole parameter.
-// srgbEncode clamps to [0,1] first — that clamp IS the gamut clip (colors
+// primaries (WORK_TO_SRGB or, for the export-only variants, WORK_TO_P3 /
+// WORK_TO_ADOBERGB), then apply the transfer curve: the exact sRGB one, which
+// Display P3 shares, unless `curve` says otherwise (AdobeRGB's pure power).
+// The shader clamps to [0,1] first — that clamp IS the gamut clip (colors
 // outside the target gamut go negative after the matrix), and it belongs
 // here at the exit, not in the working chain. The sRGB instantiation below
 // (ENCODE_SHADER) is shared verbatim by the canvas present, the grayscale
 // view and the rgba8unorm readback used by stats/scopes/export, so all of
-// those exits stay in lockstep; the P3 instantiation (ENCODE_SHADER_P3) is
-// used ONLY by the export path (renderToPixels), never by the preview.
+// those exits stay in lockstep; the P3 and AdobeRGB instantiations are used
+// ONLY by the export path (renderToPixels), never by the preview.
 // All targets match the image size, so pos.xy maps 1:1 in every pass.
-function buildEncodeShader(matrixWgsl: string): string {
+function buildEncodeShader(matrixWgsl: string, curve = { wgsl: WGSL_SRGB_ENCODE, fn: 'srgbEncode' }): string {
   return /* wgsl */ `
 @group(0) @binding(0) var src: texture_2d<f32>;
 ${FULLSCREEN_VS}
-${WGSL_SRGB_ENCODE}
+${curve.wgsl}
 
 @fragment
 fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {
   let t = textureLoad(src, vec2i(pos.xy), 0);
   let s = clamp(${matrixWgsl} * t.rgb, vec3f(0.0), vec3f(1.0));
-  return vec4f(srgbEncode(s), 1.0);
+  return vec4f(${curve.fn}(s), 1.0);
 }
 `;
 }
@@ -132,6 +133,20 @@ fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {
 const ENCODE_SHADER = buildEncodeShader(WGSL_WORK_TO_SRGB);
 /** Export-only color-space variant (registered under shader id 'encode/p3'); the preview never uses this. */
 const ENCODE_SHADER_P3 = buildEncodeShader(WGSL_WORK_TO_P3);
+/** Export-only, like the P3 variant ('encode/adobergb'); main tags the file with assets/AdobeCompat-v2.icc. */
+const ENCODE_SHADER_ADOBERGB = buildEncodeShader(WGSL_WORK_TO_ADOBERGB, { wgsl: WGSL_ADOBERGB_ENCODE, fn: 'adobeRgbEncode' });
+
+/** The encode shader an export in `colorSpace` ends with, 8- and 16-bit alike. */
+export function exportEncodeShader(colorSpace: ExportColorSpace): string {
+  switch (colorSpace) {
+    case 'srgb':
+      return ENCODE_SHADER;
+    case 'p3':
+      return ENCODE_SHADER_P3;
+    case 'adobergb':
+      return ENCODE_SHADER_ADOBERGB;
+  }
+}
 
 // --- External-tool hook node (denoise v1, task #41) --------------------------
 //
@@ -2292,16 +2307,16 @@ export class GraphRenderer {
 
   /**
    * Export-only encode pipeline for `colorSpace`, compiled once per id and
-   * cached under it ('encode/srgb' | 'encode/p3') — used ONLY by
+   * cached under it ('encode/srgb' | 'encode/p3' | 'encode/adobergb') — used ONLY by
    * renderToPixels. The preview/readback paths (render, withEncodedPixels and
    * everything built on it) keep using the fixed `readbackEncodePipeline` /
    * canvas pipelines untouched, so this cache can never affect their output.
    */
   private exportEncodePipeline(colorSpace: ExportColorSpace): GPURenderPipeline {
-    const shaderId = colorSpace === 'p3' ? 'encode/p3' : 'encode/srgb';
+    const shaderId = `encode/${colorSpace}`;
     let pipeline = this.exportEncodePipelines.get(shaderId);
     if (!pipeline) {
-      const module = this.device.createShaderModule({ code: colorSpace === 'p3' ? ENCODE_SHADER_P3 : ENCODE_SHADER });
+      const module = this.device.createShaderModule({ code: exportEncodeShader(colorSpace) });
       void assertShaderCompiles(module, shaderId);
       pipeline = this.device.createRenderPipeline({
         layout: 'auto',
@@ -2315,17 +2330,17 @@ export class GraphRenderer {
 
   /**
    * 16-bit export encode pipeline (renderToPixels16): the very same
-   * ENCODE_SHADER / ENCODE_SHADER_P3 strings as exportEncodePipeline — same
-   * matrix, same clamp (the gamut clip), same exact sRGB curve — compiled for
+   * exportEncodeShader strings as exportEncodePipeline — same matrix, same
+   * clamp (the gamut clip), same exact curve — compiled for
    * an rgba16float target instead of rgba8unorm, so the 16-bit exit never
    * passes through 8 bits. Separate cache so exportEncodePipelineCacheSize and
    * the 8-bit pipelines stay exactly as they were.
    */
   private exportEncode16Pipeline(colorSpace: ExportColorSpace): GPURenderPipeline {
-    const shaderId = colorSpace === 'p3' ? 'encode16/p3' : 'encode16/srgb';
+    const shaderId = `encode16/${colorSpace}`;
     let pipeline = this.exportEncode16Pipelines.get(shaderId);
     if (!pipeline) {
-      const module = this.device.createShaderModule({ code: colorSpace === 'p3' ? ENCODE_SHADER_P3 : ENCODE_SHADER });
+      const module = this.device.createShaderModule({ code: exportEncodeShader(colorSpace) });
       void assertShaderCompiles(module, shaderId);
       pipeline = this.device.createRenderPipeline({
         layout: 'auto',
@@ -3077,7 +3092,7 @@ export class GraphRenderer {
    * Run the chain over an arbitrary image (e.g. the full-resolution decode
    * for export) and return tightly-packed RGBA8 pixels display-encoded in
    * `colorSpace` (default 'srgb'; the canvas preview always stays sRGB —
-   * only this export path selects the P3 variant). Independent of the
+   * only this export path selects the P3 or AdobeRGB variant). Independent of the
    * preview state; all GPU resources are transient.
    */
   async renderToPixels(

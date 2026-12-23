@@ -25,6 +25,7 @@ import {
   type ExportColorSpace,
   type ExportMetadataPolicy,
   type ExportSharpen,
+  isExportColorSpace,
   isExportSharpen,
 } from '../../shared/ipc';
 import { isExportFormat, type ExportFormat } from '../../shared/exportFormat';
@@ -70,7 +71,8 @@ export const CLI_USAGE = `Usage: silverbox-render [options] <image.arw|jpg|look.
   --quality <1-100>     JPEG quality (default 90; unused by png and tiff)
   --max-dim <px>        cap the long edge, preserving aspect (default: none)
   --metadata <policy>   all|minimal|none (default all)
-  --colorspace <space>  srgb|p3 (default srgb)
+  --colorspace <space>  srgb|p3|adobergb (default srgb). adobergb is Adobe
+                        RGB (1998) compatible
   --sharpen <strength>  none|low|standard|high output sharpening, applied
                         after --max-dim's resize (default none: the file is
                         byte-identical to one written without the flag)
@@ -329,7 +331,6 @@ export interface CliParsedArgs {
 }
 
 const METADATA_VALUES: ExportMetadataPolicy[] = ['all', 'minimal', 'none'];
-const COLORSPACE_VALUES: ExportColorSpace[] = ['srgb', 'p3'];
 
 /** `--threshold`'s default when `--check` is given without one — see CLI_USAGE. */
 const DEFAULT_DELTAE_THRESHOLD = 1.0;
@@ -467,8 +468,8 @@ export function parseCliArgs(argv: string[]): CliParsedArgs | { error: string } 
       }
       case '--colorspace': {
         const v = argv[++i];
-        if (!COLORSPACE_VALUES.includes(v as ExportColorSpace)) return { error: '--colorspace must be srgb|p3' };
-        opts.colorSpace = v as ExportColorSpace;
+        if (!isExportColorSpace(v)) return { error: '--colorspace must be srgb|p3|adobergb' };
+        opts.colorSpace = v;
         break;
       }
       case '--sharpen': {

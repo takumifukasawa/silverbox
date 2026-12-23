@@ -363,6 +363,17 @@ used for the export. **Builds before output sharpening dropped every unknown
 loses its per-output sharpening (it then exports unsharpened unless the
 dialog or CLI asks for it).
 
+**Output's `export.colorSpaceExt`** (docs/spec/features-next-3.md §A1): the
+stored form of the `adobergb` color space override ("Adobe RGB (1998)
+compatible"). `colorSpace` itself is written only for `'srgb'` and `'p3'`,
+because a build before this feature refuses to open a look with any other
+value there; it keeps `colorSpaceExt`, ignores it, and exports with the
+dialog's or CLI's color space. When both keys are present `colorSpace` wins
+(an older build set it later) and `colorSpaceExt: 'adobergb'` is dropped on
+the next save. A hand-written `colorSpace: 'adobergb'` is accepted and saved
+as `colorSpaceExt`; an unknown `colorSpaceExt` value round-trips verbatim and
+has no effect. Additive, no schema version bump.
+
 **`reroute`** (docs/spec/features-next.md D5/D6): `{ id, type: "reroute",
 position }` and nothing else. It takes one input and may feed any number of
 inputs, including a blend's `mask` port; a chain of reroutes is as
