@@ -42,7 +42,9 @@
  * factor is sampled at a per-pixel position, which a position-independent
  * LUT fundamentally cannot represent. Detected explicitly (`step.srcMask !==
  * undefined`) and bypassed to its 'a' input (the masked adjustment is
- * skipped entirely), per the brief.
+ * skipped entirely), per the brief. An UNmasked blend bakes whatever blend
+ * mode it carries (blendModes.ts) — the mode is part of cpuEvalPlan's inline
+ * blend, so no special case is needed here.
  */
 import {
   buildPlan,

@@ -5,6 +5,7 @@
  * in git. Node positions live here for that reason.
  */
 import { BLEND_KIND, BLEND_PARAM_DEFS, CUSTOM_KIND, OPS, isOpKind, packBlendUniform, type OpKind } from './ops';
+import { blendModeRgb } from './blendModes';
 import { compileDevelop, defaultDevelopParams, profileDomain, profileSource, type DevelopParams, type PassSpec } from './developNode';
 import { profileForModel, PROFILE_LATTICE_N } from '../color/profileFit';
 import { sanitizeBaseTone } from '../color/baseTone';
@@ -118,6 +119,15 @@ export interface GraphNode {
    * this look different in an older build"), not a data-loss risk.
    */
   disabled?: boolean;
+  /**
+   * Blend mode (docs/spec/features-next-2.md §E); only rendered on kind
+   * 'blend'. Absent = 'normal' — 'normal' and '' are never written. Typed
+   * `unknown` on purpose: whatever a file holds here — a mode this build
+   * does not know, a non-string, the key on a non-blend node — renders as
+   * normal but round-trips verbatim on save. Read it for rendering through
+   * nodeBlendMode(). Additive to schemaVersion 4 (no bump).
+   */
+  blendMode?: unknown;
   /** Display name; only meaningful for kind 'output' (default 'main' — see outputName()). */
   name?: string;
   /**
@@ -219,6 +229,15 @@ export type AddableKind =
   | typeof LUT_KIND
   | typeof LOCALTONE_KIND
   | 'output';
+
+/**
+ * The blend mode a node renders with: its `blendMode` when that is a string
+ * on a blend node, else undefined (= normal). An unknown string passes
+ * through here and blendModeCode maps it to normal.
+ */
+export function nodeBlendMode(node: GraphNode): string | undefined {
+  return node.kind === BLEND_KIND && typeof node.blendMode === 'string' ? node.blendMode : undefined;
+}
 
 /** Output node's display name, defaulting the unset/blank case to 'main' (spec §6). */
 export function outputName(node: GraphNode): string {
@@ -775,6 +794,7 @@ const KNOWN_NODE_KEYS = new Set([
   'lut',
   'localtone',
   'disabled',
+  'blendMode',
   'name',
   'export',
   'link',
@@ -863,6 +883,7 @@ export function serializeGraphDoc(
           ...(n.lut ? { lut: n.lut } : {}),
           ...(n.localtone ? { localtone: n.localtone } : {}),
           ...(n.disabled ? { disabled: true } : {}),
+          ...(n.blendMode !== undefined && n.blendMode !== 'normal' && n.blendMode !== '' ? { blendMode: n.blendMode } : {}),
           ...(n.name !== undefined ? { name: n.name } : {}),
           ...(n.export ? { export: n.export } : {}),
           ...(n.link ? { link: n.link } : {}),
@@ -987,6 +1008,11 @@ export function parseGraphDoc(text: string, srcDims?: { width: number; height: n
     // garbage) → absent, so serializeGraphDoc's own `n.disabled ? … : {}`
     // omission rule sees exactly one of those two states.
     n.disabled = n.disabled ? true : undefined;
+    // Blend mode (additive to schemaVersion 4, §E): 'normal' and '' fold to
+    // absent; anything else is kept verbatim — an unknown string, a
+    // non-string, or the key on a non-blend node all render as normal
+    // (nodeBlendMode/blendModeCode) but survive the next save.
+    if (n.blendMode === 'normal' || n.blendMode === '') n.blendMode = undefined;
     if (n.kind === DEVELOP_KIND) {
       // fill missing sections/keys with identity defaults; reject bad numbers
       n.develop = mergeDevelopParams(n.develop);
@@ -1544,7 +1570,7 @@ export function buildPlan(doc: GraphDoc, ctx?: CompileContext): RenderPlan {
       const maskNode = emask ? byId.get(emask.source) : undefined;
       const srcMaskResolved = emask ? resolve(emask.source) : undefined;
       const srcMask = maskNode?.disabled ? undefined : srcMaskResolved;
-      const uniform = packBlendUniform(node.params ?? {});
+      const uniform = packBlendUniform(node.params ?? {}, nodeBlendMode(node));
       if (node.disabled || uniform[0] === 0) {
         // Bypassed, or amount 0 = pure input a — identity, no step (mix(a,b,mask*0)=a regardless of the mask)
         index = srcA;
@@ -1898,7 +1924,10 @@ export function cpuEvalPlan(plan: RenderPlan, px: Rgb, x: number, y: number, wid
       // strength); exactly today's mix(a,b,amount) otherwise.
       const t =
         step.srcMask !== undefined ? Math.min(Math.max(at(step.srcMask)[0] * step.uniform[0], 0), 1) : step.uniform[0];
-      outputs.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]);
+      // Non-normal blend mode (uniform.y, blendModes.ts): mix toward the
+      // W3C blend result instead of toward b — same as the WGSL blend pass.
+      const r = step.uniform[1] > 0.5 ? blendModeRgb(a, b, Math.round(step.uniform[1])) : b;
+      outputs.push([a[0] + (r[0] - a[0]) * t, a[1] + (r[1] - a[1]) * t, a[2] + (r[2] - a[2]) * t]);
     }
   }
   return at(plan.output);

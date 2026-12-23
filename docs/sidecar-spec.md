@@ -215,7 +215,7 @@ every reader needs to orient themselves.
 | `Develop` | The sectioned "basic develop" node (exposure, white balance, tone curve, color, HSL, B&W conversion, grading, detail, grain, profile…) — most everyday edits live here. | `developNode.ts` |
 | `exposure`, `whitebalance`, `contrast`, `tonecurve`, `saturation`, `vibrance`, `brightness` | Single-purpose op nodes — the node-editor's building blocks, each a matched WGSL+CPU pair. | `ops.ts` |
 | `custom` | User-authored WGSL fragment shader with a typed GUI param list. | `customShaderNode.ts` |
-| `blend` | Two-input compositor (`a`/`b` ports) with an optional `mask` port; `amount` mixes a→b. | `ops.ts` (`BLEND_KIND`) |
+| `blend` | Two-input compositor (`a`/`b` ports) with an optional `mask` port; `amount` mixes a→b, optionally through a `blendMode` (below). | `ops.ts` (`BLEND_KIND`), `blendModes.ts` |
 | `mask` | Analytic mask shapes (radial/linear), coordinates stored in **anchor space** (§4.3). | `maskNode.ts` |
 | `spots` | Non-destructive clone-circle list (spot removal), also anchor-space. | `spotsNode.ts` |
 | `image` | Reference to another image file on disk (composite/mask-by-file). | `imageNode.ts` |
@@ -257,6 +257,21 @@ changed formula ships under a new id. Additive, no schema version bump —
 but NOT round-trip-safe through an older build: its Develop sanitize only
 keeps keys it knows, so it renders the photo without the base tone and drops
 the key if it saves.
+
+**Blend's `blendMode`** (docs/spec/features-next-2.md §E): a string on a
+`blend` node — one of `'normal'` (default, never written), `'multiply'`,
+`'screen'`, `'overlay'`, `'soft-light'`, `'hard-light'`, `'darken'`,
+`'lighten'`, `'color'`, `'luminosity'` (`blendModes.ts`). `a` is the
+backdrop, `b` the source. `normal` is the plain linear `mix(a, b, t)`; every
+other mode clamps both inputs to 0–1 in the working space, sRGB-encodes
+them, applies the W3C Compositing and Blending Level 1 formula (`color` and
+`luminosity` with the pipeline's own luma weights), decodes back to linear
+and mixes `mix(a, result, t)` (`t` = `amount`, or mask × `amount`). An
+unrecognized string, a non-string value, or the key on a non-`blend` node
+renders as `normal` and is written back unchanged on save; only `'normal'`
+and `''` are dropped. Additive, no schema version
+bump: an older build round-trips the key verbatim (unknown-field
+passthrough) but renders the blend as `normal`.
 
 ### 4.2 Edges and ports
 
