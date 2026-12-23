@@ -192,6 +192,14 @@ describe('diffLook', () => {
     expect(diffLook(a, b)).toContain('dev: effects.vignette 0 → -30');
   });
 
+  it('grainRoughness change', () => {
+    const devB = defaultDevelopParams();
+    devB.effects.grainRoughness = 80;
+    const a = doc(chain(devNode('dev')), chainEdges);
+    const b = doc(chain(devNode('dev', { effects: devB.effects })), chainEdges);
+    expect(diffLook(a, b)).toContain('dev: effects.grainRoughness +50 → +80');
+  });
+
   it('input geometry (crop/angle) + lens change', () => {
     const a = doc(chain(devNode('dev')), chainEdges);
     const bNodes = chain(devNode('dev'));
