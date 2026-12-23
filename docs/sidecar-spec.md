@@ -752,11 +752,16 @@ and `silverbox-render --look-hash` call the same function.
 
 Given a look document (in memory, or a look file read with `parseGraphDoc`):
 
-1. Write it with `serializeGraphDoc` — the look file's own writer. For a
-   file the app saved itself this changes nothing in the graph; for a
-   hand-written or older file it fills in the defaults the reader adds,
-   migrates schema versions 2 and 3, and puts the keys in the writer's
-   order.
+1. Write it with `serializeGraphDoc` — the look file's own writer — read
+   that back with `parseGraphDoc` and write it once more. For a file the
+   app saved itself this changes nothing in the graph; for a hand-written
+   or older file it fills in the defaults the reader adds, migrates schema
+   versions 2 and 3, and puts the keys in the writer's order. The read-back
+   is what makes an in-memory document agree with the file it saves to
+   where the reader normalizes what the writer wrote: an output whose name
+   was cleared is written as `"name": ""` and read back without a name, so
+   it hashes as an unnamed output. The written text is at the current
+   schema version, so the read-back needs no photo dimensions.
 2. From the result keep only `schemaVersion` and `graph`, as the object
    `{ "schemaVersion": …, "graph": … }` in that order. Timestamps, `rating`,
    `flag`, `photo`, `fingerprint`, `source` and unknown wrapper keys are
@@ -773,6 +778,22 @@ applied — before the DCP/Adobe Color refresh's one-time tone-curve swap,
 which those runs never save — and in every case before external and denoise
 nodes are replaced by their results. For a look file the app saved, the hash
 of the in-memory document and of the file are the same (step 1).
+
+Two cases where the same look file and the same pixels carry different
+hashes, kept on purpose:
+
+- **The DCP / Adobe Color tone-curve swap before it is saved.** Opening a
+  photo whose profile is a DCP with its own tone curve (or Adobe Color)
+  flattens or swaps the Develop node's master curve as one undoable edit.
+  The batch export and the CLI hash the document from before that swap (they
+  never save it). A single export hashes the open document, which after the
+  swap differs from the look file until the swap is saved (at once with
+  autosave on; with autosave off, at the next save). After the save the
+  file, `--look-hash`, a single export and a batch export agree again.
+- **A CLI render of a look file left at the as-shot white balance
+  (`temp: 0`).** The CLI renders such a file as it is written and hashes
+  that, while the app fills in the photo's as-shot value when it opens the
+  photo, and `--look-hash` refuses the file (below).
 
 The §10 example's look hash is:
 
@@ -804,7 +825,7 @@ photo:
   on a `Develop` node or a `whitebalance` node), which the app replaces with
   the photo's own as-shot value when it opens the photo. (A CLI render of
   such a look file directly keeps the placeholder, so its export carries the
-  hash of the file as written.)
+  hash of the file as written — see the second case above.)
 
 A linked look (§4.5) whose shared look changed since the file was written is
 forked or re-materialized when the photo opens; the export then carries the

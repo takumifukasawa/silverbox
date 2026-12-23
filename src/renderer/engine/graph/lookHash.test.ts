@@ -73,6 +73,25 @@ describe('lookHash', () => {
     expect(await lookHash(parseGraphDoc(text, { width: 4552, height: 3028 }).graph)).toBe(await lookHash(doc));
   });
 
+  it('an emptied output name: the in-memory document and the file it saves agree (review finding 4)', async () => {
+    const doc = lookDoc(0.4);
+    doc.nodes.find((n) => n.id === 'out')!.name = ''; // the Inspector's name field cleared by the user
+    const text = serializeGraphDoc(doc, null, '2026-01-01T00:00:00.000Z');
+    expect(await lookHash(doc)).toBe(await hashOfFile(text));
+    expect(await lookHash(doc)).toBe(await lookHash(parseGraphDoc(text, { width: 4552, height: 3028 }).graph));
+    // and the same as never having named it
+    const unnamed = lookDoc(0.4);
+    delete unnamed.nodes.find((n) => n.id === 'out')!.name;
+    expect(await lookHash(doc)).toBe(await lookHash(unnamed));
+  });
+
+  it('a v4 document needs no photo dimensions: the normalization pass is the same with and without them', () => {
+    const doc = lookDoc(0.2);
+    const text = serializeGraphDoc(doc, null, null);
+    expect(lookHashPayload(parseGraphDoc(text).graph)).toBe(lookHashPayload(parseGraphDoc(text, { width: 3000, height: 2000 }).graph));
+    expect(lookHashPayload(parseGraphDoc(text, { width: 2000, height: 3000 }).graph)).toBe(lookHashPayload(doc));
+  });
+
   it('ignores the wrapper: timestamps, rating, flag, photo, fingerprint, source and unknown wrapper keys', async () => {
     const doc = lookDoc();
     const a = serializeGraphDoc(doc, null, null);

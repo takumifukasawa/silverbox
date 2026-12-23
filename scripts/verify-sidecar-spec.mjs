@@ -353,9 +353,11 @@ check('fingerprint is 64 lowercase hex characters', /^[0-9a-f]{64}$/.test(docRec
 console.log('verify-sidecar-spec (§11 look hash of the §10 example):');
 const docHash = /<!--\s*spec-example:\s*look-hash\s*-->\s*\n`([0-9a-f]{64})`/m.exec(specText)?.[1] ?? null;
 check('found the §11 look hash (spec-example: look-hash)', docHash !== null, docHash);
-// §11.1 written out by hand: the writer, then schemaVersion + graph only,
-// no indentation, SHA-256 of the UTF-8 bytes as lowercase hex.
-const written = JSON.parse(serializeGraphDoc(parseGraphDoc(lookText).graph, null, null));
+// §11.1 written out by hand: the writer, read back and written once more,
+// then schemaVersion + graph only, no indentation, SHA-256 of the UTF-8
+// bytes as lowercase hex.
+const roundTripped = parseGraphDoc(serializeGraphDoc(parseGraphDoc(lookText).graph, null, null)).graph;
+const written = JSON.parse(serializeGraphDoc(roundTripped, null, null));
 const byProcedure = createHash('sha256')
   .update(JSON.stringify({ schemaVersion: written.schemaVersion, graph: written.graph }), 'utf8')
   .digest('hex');
