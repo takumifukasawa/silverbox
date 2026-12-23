@@ -44,3 +44,8 @@
 - 症状: `npm run verify:ms4` が「autosave persists the arranged positions」の前の `waitForFunction(!graphDirty)` で timeout する。`npm run verify` の中では通る。
 - 原因: 直接回すと `scripts/run-verify.mjs` の隔離（テスト画像のハードリンク、空の userData、空の project）が無く、手元の設定や前に残った sidecar の影響を受ける。同じコードを隔離して回すと 23 件すべて通る。
 - 対処 / 再発したら: コードを疑う前に、`SILVERBOX_TEST_ARW` / `SILVERBOX_TEST_JPG` / `SILVERBOX_USER_DATA` / `SILVERBOX_TEST_PROJECT` に一時フォルダのパスを渡して回し直す（渡し方は `run-verify.mjs` の `setupIsolation`）。
+
+## 2026-12-23 userData を分けても、プリセットの検査は利用者の本物のライブラリに書く
+- 症状: 一時フォルダを `SILVERBOX_USER_DATA` に渡して verify を回したのに、`~/Silverbox/Library` に検査用のプリセットができた。残ったファイルのせいで `verify-presets` も落ちた。
+- 原因: ライブラリの場所は userData ではなく `settings.json` の `libraryDir`（既定は `~/Silverbox/Library`）で決まる。空の userData を渡すと既定の場所になる。単独で回したときに自分で `libraryDir` を用意するスクリプトも、`SILVERBOX_USER_DATA` が渡されていると用意しない。
+- 対処 / 再発したら: verify を自作のスクリプトから回すときは、`scripts/lib/testProject.mjs` の `seedLibraryDir(<userData>)` を先に呼ぶ（`run-verify.mjs` と同じ）。回した後に `~/Silverbox/Library` の更新日時が変わっていないことも見る。

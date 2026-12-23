@@ -379,6 +379,16 @@ try {
     anchorRadiusBeforeNoSelSlider,
     anchorRadiusAfterNoSelSlider,
   });
+  // The bar sits inside the canvas viewport, whose own double-click fits the view.
+  await page.locator('[data-testid="view-100"]').click();
+  await page.locator('[data-testid="spot-radius-slider"] [role="slider"], [data-testid="spot-radius-slider"] [role="spinbutton"]').first().dblclick();
+  const viewAfterReset = await page.evaluate(() => window.__debug.canvasView());
+  check('double-clicking the radius field resets it without fitting the zoomed view', viewAfterReset.mode !== 'fit' && Math.abs((await spotState()).brushRadius - 0.015) < 1e-6, {
+    mode: viewAfterReset.mode,
+    brushRadius: (await spotState()).brushRadius,
+  });
+  await page.locator('[data-testid="view-fit"]').click();
+  await setSpotRadius(0.05);
 
   // ---------------------------------------------------------------------
   console.log('verify-spots (round-13 fix pack item 1: wheel ALWAYS resizes the brush, even with a spot selected — LR rule):');

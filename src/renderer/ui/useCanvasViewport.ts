@@ -223,7 +223,11 @@ export function useCanvasViewport(
     };
 
     // double-click resets to fit (UI spec §3); 1:1 stays on the 100% button
-    const onDblClick = () => {
+    // — except on the crop / spot bars, where a double-click resets the field
+    // under it (checked on the target for the same reason as onPointerDown).
+    const onDblClick = (ev: MouseEvent) => {
+      const target = ev.target as HTMLElement | null;
+      if (target?.closest('.crop-controls, .spot-controls')) return;
       fit();
     };
 
