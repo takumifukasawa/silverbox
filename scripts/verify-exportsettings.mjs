@@ -30,7 +30,9 @@
  *     and a button that removes it (one undo entry, every other key kept),
  *     "All outputs" lists the values per output, and the files the Export
  *     button writes match them. Sharpen as a default, a preset value and an
- *     Inspector override; warnings of a single export shown in full.
+ *     Inspector override; warnings of a single export shown in full. An
+ *     undo that removes the chosen output leaves a target that exports;
+ *     while an export runs, Esc, undo and save do nothing.
  *
  * Isolation: points Electron's userData dir at a fresh temp directory via
  * SILVERBOX_USER_DATA (see testUserData handling in src/main/index.ts;
@@ -944,7 +946,7 @@ try {
       await page.waitForFunction(() => window.__debug.exportState().status !== 'working', { timeout: 300_000 });
     };
     const equalFiles = (a, b) => existsSync(a) && existsSync(b) && readFileSync(a).equals(readFileSync(b));
-    const outFiles = ['all', 'all-main', 'all-web', 'ref-main', 'ref-main-none', 'web', 'ref-web', 'web-default', 'ref-web-default', 'warn', 'warn-all', 'warn-all-main', 'warn-all-web', 'clean'];
+    const outFiles = ['all', 'all-main', 'all-web', 'ref-main', 'ref-main-none', 'web', 'ref-web', 'web-default', 'ref-web-default', 'warn', 'warn-all', 'warn-all-main', 'warn-all-web', 'clean', 'orphan', 'orphan-main', 'orphan-web'];
     for (const n of outFiles) if (existsSync(artifact(n))) unlinkSync(artifact(n));
 
     await ui('add-node-button').click();
@@ -1142,6 +1144,48 @@ try {
     await pressExport(artifact('clean'));
     check('the next export without a warning clears the list', (await ui('export-warnings').count()) === 0, await warningTexts());
     await closeDialog();
+
+    // --- the chosen output disappears under the open dialog ---
+    await page.evaluate(() => window.__storeForVerify.getState().duplicateOutput());
+    const copyId = await page.evaluate(() => window.__storeForVerify.getState().activeOutputId);
+    await openDialog();
+    check('the dialog starts at the new copy', (await ui('export-output-target').inputValue()) === copyId && copyId !== 'out' && copyId !== webId, copyId);
+    await page.keyboard.press('Meta+z');
+    await page.waitForFunction((id) => !window.__debug.graphState().nodes.some((n) => n.id === id), copyId, { timeout: 5_000 });
+    const shown = await ui('export-output-target').inputValue();
+    await ui('export-maxdim').fill('640');
+    const orphanState = await pressExport(artifact('orphan')).catch((err) => String(err));
+    check('undoing the chosen output: the row shows one that exists, and Export writes a file', ['out', webId].includes(shown) && orphanState.status === 'idle' && existsSync(artifact('orphan')), { shown, orphanState });
+
+    // --- the keyboard while an export runs ---
+    await page.evaluate(() => window.__debug.updateSettings({ autosaveSidecar: false }));
+    await page.evaluate(() => window.__debug.updateNodeParam('dev', 'basic.ev', 0.61));
+    const running = () =>
+      page.evaluate(() => {
+        const s = window.__storeForVerify.getState();
+        return { status: s.exportStatus, dialog: document.querySelector('[data-testid="export-dialog"]') !== null, undo: s.undoStack.undo.length, dirty: s.graphDirty };
+      });
+    const beforeKeys = await running();
+    await ui('export-output-target').selectOption('all');
+    await ui('export-maxdim').fill('');
+    await ui('export-run-button').click(); // the save dialog still answers with the last path
+    await page.waitForFunction(() => window.__debug.exportState().status === 'working', null, { timeout: 10_000 });
+    for (const key of ['Escape', 'Meta+z', 'Meta+s']) await page.keyboard.press(key);
+    await page.waitForTimeout(200);
+    const duringKeys = await running();
+    check('during an export Esc, ⌘Z and ⌘S do nothing', duringKeys.status === 'working' && same(duringKeys, { ...beforeKeys, status: 'working' }), { beforeKeys, duringKeys });
+    await page.waitForFunction(() => window.__debug.exportState().status !== 'working', null, { timeout: 300_000 });
+    if ((await ui('export-dialog').count()) === 1) {
+      await page.keyboard.press('Meta+s');
+      await page.waitForFunction(() => !window.__debug.graphDirty(), null, { timeout: 10_000 }).catch(() => {});
+      await page.keyboard.press('Meta+z');
+      await page.waitForFunction((n) => window.__storeForVerify.getState().undoStack.undo.length === n, beforeKeys.undo - 1, { timeout: 5_000 }).catch(() => {});
+      const afterKeys = await running();
+      check('after it ⌘S and ⌘Z act again', afterKeys.undo === beforeKeys.undo - 1, afterKeys);
+      await page.keyboard.press('Escape');
+    }
+    check('…and Esc closes the dialog', (await ui('export-dialog').count()) === 0, null);
+    await page.evaluate(() => window.__debug.updateSettings({ autosaveSidecar: true }));
   }
 
   check('no page errors across the exportsettings checks', pageErrors.length === 0, pageErrors);

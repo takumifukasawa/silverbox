@@ -471,7 +471,9 @@ try {
     if (made) {
       const refDst = visible(v, refCircle(v, made.dx, made.dy, made.radius));
       const refSrc = visible(v, refCircle(v, made.sx, made.sy, made.radius));
-      const d = [farthest(refDst, ring), farthest(refDst, live.dst), farthest(refSrc, live.src)];
+      // both ways: a missing part of the circle, and any line that is not part of it
+      const both = (ref, line) => Math.max(farthest(ref, line), farthest(visible(v, line), ref));
+      const d = [both(refDst, ring), both(refDst, live.dst), both(refSrc, live.src)];
       check(`${name}: brush cursor, live destination and live source are the stored circles (${d.map(f2).join(' / ')} px)`, near(d[0]) && d[1] <= 0.6 && d[2] <= 0.6, d);
       check(`${name}: the source lies under the pointer`, gap(await at(made.sx, made.sy), p1) <= 1, made);
     }

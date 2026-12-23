@@ -111,13 +111,10 @@ function ExportWarnings({ warnings }: { warnings: string[] }) {
  * Export dialog (UX pack B §4): the quality/long-edge/metadata/color-space/
  * preset controls used to crowd the persistent toolbar (Toolbar.tsx's old
  * ExportControls) — they now live here, opened by the toolbar's "Export…"
- * button (or ⌘E, see App.tsx). Two things this dialog adds over the old
- * inline controls:
- *  - an output-target selector: export one named output, or "All outputs"
- *    (every output node, one file each, suffixed with its name — see
- *    appStore.ts's exportSelectedOutputs/suffixExportPath);
- *  - an autosaveSidecar checkbox in the footer, so the setting the user
- *    could previously only reach via settings.json is discoverable here.
+ * button (or ⌘E, see App.tsx). What this dialog adds over the old inline
+ * controls is an output-target selector: export one named output, or "All
+ * outputs" (every output node, one file each, suffixed with its name — see
+ * appStore.ts's exportSelectedOutputs/suffixExportPath).
  *
  * Persistence is unchanged: quality/maxDim/metadata/colorSpace/sharpen/presets
  * still live in settings.export / settings.exportPresets, same seed-once-from-
@@ -164,7 +161,9 @@ function SingleExportDialog({ form }: { form: ExportForm }) {
 
   const outputs = graph.nodes.filter((n) => n.kind === 'output');
   const defaultTarget = (activeOutputId && outputs.some((n) => n.id === activeOutputId) ? activeOutputId : outputs[0]?.id) ?? '';
-  const [target, setTarget] = useState(defaultTarget);
+  const [chosen, setTarget] = useState(defaultTarget);
+  // an undo behind the open dialog can remove the chosen output, or leave one where "all" was chosen
+  const target = (chosen === 'all' ? outputs.length > 1 : outputs.some((n) => n.id === chosen)) ? chosen : defaultTarget;
 
   const exporting = exportStatus === 'working';
   const { defaults } = form;
@@ -193,8 +192,8 @@ function SingleExportDialog({ form }: { form: ExportForm }) {
       testId="export-dialog"
       className="export-dialog"
       onBackdropClick={() => !exporting && setOpen(false)}
-      onEscape={() => setOpen(false)}
-      editsDocument
+      onEscape={() => !exporting && setOpen(false)}
+      editsDocument={!exporting}
       footer={
         <>
           <Button onClick={() => setOpen(false)} disabled={exporting} data-testid="export-close-button">

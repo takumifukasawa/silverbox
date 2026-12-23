@@ -53,9 +53,6 @@ const PERSPECTIVE_DEFS: { axis: keyof GeometryPerspective; def: ParamDef }[] = [
   { axis: 'horizontal', def: { label: 'Horizontal', min: -100, max: 100, step: 1, default: 0 } },
 ];
 
-/** The number field's step keys (vernia-ui README, "Keys"). */
-const STEP_KEYS: ReadonlySet<string> = new Set(['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End']);
-
 /** A quarter turn: counter-clockwise, or its mirror image. */
 function RotateIcon({ clockwise = false }: { clockwise?: boolean }) {
   return (
@@ -293,12 +290,6 @@ export function CropOverlay({ view, canvasWidth, canvasHeight, setViewFree, onBa
     key: string;
     last: GeometryParams | null;
   } | null>(null);
-  /**
-   * Whether the input being handled is a key step or a ◂ ▸ button. The kit
-   * reports any non-drag change to exactly the default as a reset, so a step
-   * onto 0 needs this to stay part of its run.
-   */
-  const steppingRef = useRef(false);
   const cropRectRef = useRef<HTMLDivElement>(null);
   const barRef = useRef<HTMLDivElement>(null);
 
@@ -507,9 +498,13 @@ export function CropOverlay({ view, canvasWidth, canvasHeight, setViewFree, onBa
    * that's fine — reversibility is only promised for the drag gesture, which
    * reseeds from a fixed drag-start rect. With perspective the seed is the
    * same (the current rect); only the fit differs.
+   *
+   * Undo: a drag or a run of key steps is one entry; a typed value and a
+   * reset are each their own.
    */
-  const onAngleChange = (value: number) => {
-    angleSessionRef.current ??= Date.now();
+  const onAngleChange = (value: number, how: NumberChange) => {
+    if (how === 'type' || how === 'reset') angleSessionRef.current = null;
+    else angleSessionRef.current ??= Date.now();
     if (angleDragRef.current) angleDragRef.current.wrote = true;
     const { crop: nextCrop } = hasPerspective
       ? fitPerspectiveCrop({ start: frameAt(angle, perspective), crop0: crop, next: frameAt(value, perspective) })
@@ -520,7 +515,8 @@ export function CropOverlay({ view, canvasWidth, canvasHeight, setViewFree, onBa
           angle0: angle,
           angle: value,
         });
-    setGeometry({ crop: nextCrop, angle: value, orientation, perspective }, `geometry:${angleSessionRef.current}`);
+    const key = angleSessionRef.current === null ? null : `geometry:${angleSessionRef.current}`;
+    setGeometry({ crop: nextCrop, angle: value, orientation, perspective }, key);
   };
 
   // Escape puts the angle back by itself, but each step of the drag may have
@@ -536,8 +532,7 @@ export function CropOverlay({ view, canvasWidth, canvasHeight, setViewFree, onBa
   const currentGeometry = () => useAppStore.getState().graph.nodes.find((n) => n.kind === 'input')?.geometry ?? null;
 
   /** Vertical / Horizontal: keep the subject under the crop's centre and shrink to the largest void-free size (perspective.ts). */
-  const onPerspectiveChange = (axis: keyof GeometryPerspective, value: number, change: NumberChange) => {
-    const how = change === 'reset' && steppingRef.current ? 'step' : change;
+  const onPerspectiveChange = (axis: keyof GeometryPerspective, value: number, how: NumberChange) => {
     let edit = perspectiveEditRef.current;
     if (how === 'type' || how === 'reset') {
       edit = null;
@@ -866,7 +861,7 @@ export function CropOverlay({ view, canvasWidth, canvasHeight, setViewFree, onBa
                 angleDragRef.current = { start: geometry, wrote: false };
               }}
               onDragEnd={endAngleDrag}
-              onChange={(v) => onAngleChange(0 - v)}
+              onChange={(v, how) => onAngleChange(0 - v, how)}
             />
           </div>
           <div className="crop-controls-group">
@@ -916,15 +911,7 @@ export function CropOverlay({ view, canvasWidth, canvasHeight, setViewFree, onBa
             ⌥ = resize from center
           </span>
         </div>
-        <div
-          className="crop-controls-row crop-perspective-row"
-          onKeyDownCapture={(ev) => {
-            steppingRef.current = STEP_KEYS.has(ev.key);
-          }}
-          onClickCapture={(ev) => {
-            steppingRef.current = (ev.target as Element).closest('.vn-num-step') !== null;
-          }}
-        >
+        <div className="crop-controls-row crop-perspective-row">
           {PERSPECTIVE_DEFS.map(({ axis, def }) => (
             <ParamRow
               key={axis}

@@ -271,6 +271,9 @@ try {
   check('a start without saveFirst does not run', noStart.started === false && noStart.precondition.kind === 'needs-save-confirmation', noStart);
   check('and writes nothing', readdirSync(outDir).length === 1, readdirSync(outDir));
 
+  // Opening a photo new to the playlist refreshes the list in the background: wait for all of them.
+  await page.waitForFunction(() => window.__storeForVerify.getState().folderEntries.length === 7, null, { timeout: 30_000 });
+
   // A10 baseline: selected node, active output, undo depth, list and selection.
   await S((id) => window.__storeForVerify.getState().selectNode(id), await devId());
   const outId = await S(() => window.__debug.graphState().nodes.find((n) => n.kind === 'output').id);

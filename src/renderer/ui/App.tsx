@@ -75,6 +75,8 @@ export function App() {
       if (controlOwnsKey(ev)) return;
       // the focus is in an open dialog: the photo and the graph behind it stay as they are
       if (modalBlocksShortcut(ev)) return;
+      // an Escape that ends an input-method composition belongs to the text field
+      if (ev.key === 'Escape' && ev.isComposing) return;
       const cmd = ev.metaKey || ev.ctrlKey;
       if (cmd && !ev.altKey && !ev.shiftKey && ev.key === 'o') {
         ev.preventDefault();

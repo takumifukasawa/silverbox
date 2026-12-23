@@ -32,7 +32,7 @@ import { fileURLToPath } from 'node:url';
 import { existsSync, readFileSync, unlinkSync } from 'node:fs';
 import { _electron as electron } from 'playwright';
 import { ensureTestProjectEnv, lookPathFor } from './lib/testProject.mjs';
-import { dragNumberThrough, setNumber } from './lib/ui.mjs';
+import { dragNumberThrough, focusNumber, numberField, setNumber } from './lib/ui.mjs';
 import { anchorToUvRef, perspectiveFrameRef, radialFalloffRef, srgbDecodeRef, uvToAnchorRef } from './lib/perspectiveRef.mjs';
 
 // never steal focus while the suite runs (see testMode in src/main/index.ts)
@@ -341,20 +341,42 @@ try {
   const pastBeforeSlider = await historyPast();
   const slider = page.locator('[data-testid="spot-radius-slider"]');
   await slider.scrollIntoViewIfNeeded();
-  // Three ticks of ONE slider session (mirrors CropOverlay's angle-slider
-  // coalescing pattern) should land as exactly one undo entry.
-  await setSpotRadius(0.09);
-  await setSpotRadius(0.1);
-  await setSpotRadius(0.11);
+  // One drag through three values lands as exactly one undo entry.
+  await dragNumberThrough(page, slider, [9, 10, 11]);
   const anchorRadiusAfterSlider = (await spotsState(spotsNodeId)).spots[0].radius;
   check('slider tick moved spots[0].radius (anchor space, identity geometry ⇒ equals the output-space slider value)', Math.abs(anchorRadiusAfterSlider - 0.11) < 0.005, {
     before: anchorRadiusBeforeSlider,
     after: anchorRadiusAfterSlider,
   });
-  check('three slider ticks in one session coalesce into ONE undo entry', (await historyPast()) === pastBeforeSlider + 1, {
+  check('one drag through three values is ONE undo entry', (await historyPast()) === pastBeforeSlider + 1, {
     before: pastBeforeSlider,
     after: await historyPast(),
   });
+  {
+    const radius = async () => (await spotsState(spotsNodeId)).spots[0].radius;
+    const near = (a, b) => Math.abs(a - b) < 1e-9;
+    const dragged = await radius();
+    // before the undos: an undo clears the spot selection
+    const past1 = await historyPast();
+    await focusNumber(slider);
+    for (let i = 0; i < 3; i++) await page.keyboard.press('ArrowUp');
+    check('a run of three arrow keys is one undo entry of three steps', (await historyPast()) === past1 + 1 && near(await radius(), Math.round(dragged * 1000 + 3) / 1000), { past1, past: await historyPast(), radius: await radius() });
+    const past0 = await historyPast();
+    await setSpotRadius(0.09);
+    await setSpotRadius(0.1);
+    await page.waitForTimeout(600); // vernia-ui ignores a double-click within 500 ms of the last drag
+    await numberField(slider).dblclick();
+    const reset = await radius();
+    check('two typed values and a reset are three undo entries', (await historyPast()) === past0 + 3 && !near(reset, 0.1), { past0, past: await historyPast(), reset });
+    await page.evaluate(() => window.__debug.undo());
+    const afterOne = await radius();
+    await page.evaluate(() => window.__debug.undo());
+    const afterTwo = await radius();
+    check('undo steps back through them one by one', near(afterOne, 0.1) && near(afterTwo, 0.09), { afterOne, afterTwo });
+    await page.evaluate(() => window.__debug.undo());
+    await page.evaluate(() => window.__debug.undo());
+    check('…and the dragged value is back after undoing them all', near(await radius(), dragged), await radius());
+  }
   const brushRadiusAfterSlider = (await spotState()).brushRadius;
   check('brushRadius (next-spot size) is untouched while the slider edits a selection', brushRadiusAfterSlider === brushRadiusBeforeSlider, {
     brushRadiusBeforeSlider,

@@ -81,7 +81,7 @@ G0 の結果（2026-12-23、Electron 43.1.0 の main、sharp 0.35.3）:
 - ハッシュは `src/renderer/engine/graph/lookHash.ts` の `lookHash` 1 つで求める（1 枚の書き出し・一括・CLI・`--look-hash`）。手順と、ハッシュに表れないもの（H3）は `docs/sidecar-spec.md` §11 に書いた。一括と CLI は写真を開いて look を当てた直後の文書を使い、DCP / Adobe Color の読み込みで起きるトーンカーブの差し替えの前に取る。
 - `--look-hash` は写真を開かずにファイルだけから求める。ハッシュが写真によって変わる look はエラーにする: マスクやスポットの位置の変換に写真の寸法が要る schemaVersion 4 より前の look と、ホワイトバランスが撮影時の値の仮置き（`temp: 0`）のままの look（アプリは開くときに写真の値で埋める）。
 - XMP の名前空間は `urn:silverbox:xmp:reproduction:1`（接頭辞 `silverbox`）、プロパティは `silverbox:Reproduction`。JSON は `{"appVersion","lookHash","baselineExposureEV"}` の順。JPEG と PNG は独自の XMP パケット、TIFF はカメラの情報と同じパケットに入る。`minimal` と `none` のファイルは以前とバイト単位で同じ。
-- 埋め込みに失敗したときは、カメラの情報を残したまま再現情報だけを外して書き直し、警告を出す（CLI の `warnings`、一括の写真ごとの警告）。アプリの 1 枚の書き出しには警告を出す場所がまだ無く、ログに出るだけ。
+- 埋め込みに失敗したときは、カメラの情報を残したまま再現情報だけを外して書き直し、警告を出す（CLI の `warnings`、一括の写真ごとの警告）。アプリの 1 枚の書き出しは、書き出しのダイアログに警告を全文で出す。
 - TIFF の解像度を 72 ppi にした（sharp の既定は 1 px/mm で、25.4 ppi と表示されていた）。`xres = 72 / 25.4` px/mm と `resolutionUnit: 'inch'` で、ファイルには 72/1 が入る（sips と tiffinfo で 72）。
 
 ## 範囲外

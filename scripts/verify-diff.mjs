@@ -48,7 +48,13 @@ const ARW_PATH = process.env.SILVERBOX_TEST_ARW ?? 'test-assets/test.ARW';
 // CLI's own --diff sidecarA/sidecarB fixtures, below) are unrelated: they're
 // arbitrary files passed directly as CLI args, never resolved against any
 // project, so they stay untouched.
+const ownUserData = !process.env.SILVERBOX_USER_DATA;
 ensureTestProjectEnv();
+// This script writes settings.json (autosave off): never the user's own.
+if (ownUserData) {
+  process.env.SILVERBOX_USER_DATA = mkdtempSync(join(tmpdir(), 'silverbox-diff-userdata-'));
+  seedLibraryDir(process.env.SILVERBOX_USER_DATA);
+}
 const SIDECAR = lookPathFor(ARW_PATH);
 
 if (process.env.SILVERBOX_SKIP_BUILD !== '1') {
@@ -113,6 +119,10 @@ try {
   }, ARW_PATH);
   await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', { timeout: 120_000 });
   await page.waitForFunction(() => window.__debug.histogramState() !== null, { timeout: 15_000 });
+
+  // The unsaved edits below must stay unsaved until the external write is noticed: with autosave
+  // on, a slow machine saves them after 1 s, over that write, and no conflict is ever reported.
+  await page.evaluate(() => window.__debug.updateSettings({ autosaveSidecar: false }));
 
   const setDev = (value) => page.evaluate((v) => window.__debug.updateNodeParam('dev', 'basic.ev', v), value);
   const devEv = () =>
@@ -225,12 +235,7 @@ if (existsSync(SIDECAR)) unlinkSync(SIDECAR);
 console.log('verify-diff (6. CLI --diff: human output, --json NDJSON, dims-changed, bad usage):');
 
 const workDir = mkdtempSync(join(tmpdir(), 'silverbox-diff-verify-'));
-const ownUserData = !process.env.SILVERBOX_USER_DATA;
-const userDataDir = process.env.SILVERBOX_USER_DATA ?? mkdtempSync(join(tmpdir(), 'silverbox-diff-userdata-'));
-// The visible library (docs/brief-bank/linked-looks-stage-e.md) — see
-// verify-cli.mjs's own identical comment: an isolated libraryDir keeps a
-// standalone run off the real ~/Silverbox/Library.
-if (ownUserData) seedLibraryDir(userDataDir);
+const userDataDir = process.env.SILVERBOX_USER_DATA;
 
 function link(name, src = ARW_PATH) {
   const dst = join(workDir, name);

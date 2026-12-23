@@ -11,7 +11,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { _electron as electron } from 'playwright';
 import { ensureTestProjectEnv, readLook, rmLook, writeLookFixture } from './lib/testProject.mjs';
-import { NUMBER_FIELD, focusNumber, readNumberText } from './lib/ui.mjs';
+import { NUMBER_FIELD, focusNumber, numberField, readNumberText } from './lib/ui.mjs';
 
 // never steal focus while the suite runs (see testMode in src/main/index.ts)
 process.env.SILVERBOX_TEST = '1';
@@ -121,10 +121,8 @@ try {
     await basicSection.locator(NUMBER_FIELD).count()
   );
 
-  // a focused number field steps by 1 % of its range on ↑; Alt (Option) + ↑ is
-  // a tenth of that, which for Exposure (±5 EV) is its 0.01 step
   await focusNumber(slider);
-  await page.keyboard.press('Alt+ArrowUp');
+  await page.keyboard.press('ArrowUp');
   const evAfterKey = await page.evaluate(
     () => window.__debug.graphState().nodes.find((n) => n.id === 'dev')?.develop?.basic?.ev
   );
@@ -134,6 +132,47 @@ try {
     (await readNumberText(basicSection.locator('.param-row').nth(2))) === '0.01',
     await readNumberText(basicSection.locator('.param-row').nth(2))
   );
+
+  // One press and one click on ▸ / ◂ = the row's own step (docs/spec/vernia-ui.md, common 3),
+  // whatever 1 % of the range is: more than the step (Contrast) or less than half of it (Radius).
+  const develop = (path) =>
+    page.evaluate(
+      (p) => p.split('.').reduce((o, k) => o?.[k], window.__debug.graphState().nodes.find((n) => n.id === 'dev')?.develop),
+      path
+    );
+  for (const [label, path, start, step] of [
+    ['Contrast', 'basic.contrast', 0, 1],
+    ['Radius', 'detail.sharpen.radius', 1, 0.1],
+    ['Grain Size', 'effects.grainSize', 1.5, 0.1],
+  ]) {
+    await page.evaluate(([p, v]) => window.__debug.updateNodeParam('dev', p, v), [path, start]);
+    const row = page.locator('.param-row').filter({ has: page.getByText(label, { exact: true }) }).first();
+    const got = [];
+    await focusNumber(row);
+    for (const key of ['ArrowUp', 'ArrowDown', 'ArrowDown']) {
+      await page.keyboard.press(key);
+      got.push(await develop(path));
+    }
+    await numberField(row).hover();
+    for (const side of ['inc', 'inc', 'dec']) {
+      await row.locator(`.vn-num-step[data-side="${side}"]`).click();
+      got.push(await develop(path));
+    }
+    const want = [1, 0, -1, 0, 1, 0].map((n) => start + n * step);
+    check(`${label}: ↑ ↓ and ▸ ◂ move by ${step}`, got.every((v, i) => Math.abs(v - want[i]) < 1e-9), { got, want });
+    await page.evaluate(([p, v]) => window.__debug.updateNodeParam('dev', p, v), [path, start]);
+  }
+  {
+    // the log row: one press was a thousandth of its length (1/1000 of ln(50000 / 2000))
+    await page.evaluate(() => window.__debug.updateNodeParam('dev', 'basic.temp', 5500));
+    await focusNumber(basicSection.locator('.param-row').nth(0));
+    await page.keyboard.press('ArrowUp');
+    const up = await develop('basic.temp');
+    await page.keyboard.press('ArrowDown');
+    const down = await develop('basic.temp');
+    const pos = (v) => (1000 * Math.log(v / 2000)) / Math.log(25);
+    check('Temp: ↑ ↓ move by one thousandth of the row', Math.round(pos(up)) === Math.round(pos(5500)) + 1 && Math.round(pos(down)) === Math.round(pos(5500)), { up, down });
+  }
 
   console.log('verify-ms4 (item 1, round-12 fix pack — fitView reframes on image switch):');
   // "開くRAWによってはノードが何も表示されない？" — a look whose nodes sit at

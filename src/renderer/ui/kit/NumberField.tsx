@@ -10,6 +10,8 @@
  *   double-click, or Backspace / Delete while focused), `type` (text committed with Enter or
  *   blur) or `step` (↑ ↓, PageUp / PageDown, Home / End, the ◂ ▸ buttons). ParamRow keeps typed
  *   and reset values as they are and puts the others on its step grid.
+ * - One press of ↑ ↓ or one click on ◂ ▸ moves by `step`, not by vernia-ui's 1 % of the range; Shift
+ *   and PageUp / PageDown stay ten times that 1 % (paramRowModel.ts `steppedValue`).
  * - `track` draws a colour ramp along the range instead of the accent bar; `scale: 'log'` lays
  *   the range out logarithmically (0 < min < max).
  * - Opening the text entry and leaving it without typing changes nothing: vernia-ui commits the shown
@@ -18,9 +20,9 @@
  *   the selected graph node (a focused number input never did).
  * - `precision` defaults to the decimals of `step`, `snap` to ten key steps.
  */
-import { useRef } from 'react';
+import { useRef, type KeyboardEvent } from 'react';
 import { clampValue, NumberField as VnNumberField, stepSize, tidy, type DragEnd, type NumberSpec } from 'vernia-ui';
-import { decimalsOf, type NumberChange } from './paramRowModel';
+import { decimalsOf, steppedValue, type NumberChange, type StepSize } from './paramRowModel';
 
 export type { NumberChange };
 
@@ -28,7 +30,7 @@ export type NumberFieldProps = {
   /** Accessible name. */
   label: string;
   value: number;
-  /** Value change per dragged pixel when there is no range; the grid ParamRow rounds to. */
+  /** One key step or ◂ ▸ click, and the value change per dragged pixel when there is no range; the grid ParamRow rounds to. */
   step: number;
   /** Both given: the range is drawn as a bar inside the field and values are clamped to it. */
   min?: number;
@@ -70,6 +72,17 @@ export function numberSpec(
   return { ...base, snap: p.snap ?? tidy(stepSize(base) * 10) };
 }
 
+const ARROW_KEYS: ReadonlySet<string> = new Set(['ArrowUp', 'ArrowDown']);
+const LONG_STEP_KEYS: ReadonlySet<string> = new Set(['PageUp', 'PageDown', 'Home', 'End']);
+
+/** What a keydown on the focused field steps by (Shift before Alt, as in vernia-ui); null = no step. */
+function keyStep(ev: KeyboardEvent): StepSize | null {
+  if (ev.target instanceof HTMLInputElement) return null; // typing
+  if (LONG_STEP_KEYS.has(ev.key)) return 'coarse';
+  if (!ARROW_KEYS.has(ev.key)) return null;
+  return ev.shiftKey ? 'coarse' : ev.altKey ? 'fine' : 'step';
+}
+
 export function NumberField(p: NumberFieldProps) {
   const root = useRef<HTMLSpanElement>(null);
   const dragging = useRef(false);
@@ -77,6 +90,8 @@ export function NumberField(p: NumberFieldProps) {
   const edited = useRef(false);
   /** Inside a double-click's event, where vernia-ui resets. */
   const doubleClick = useRef(false);
+  /** Inside the event of a step key or a ◂ ▸ button: its size. */
+  const stepping = useRef<StepSize | null>(null);
   const spec = numberSpec(p);
   return (
     <span
@@ -89,6 +104,18 @@ export function NumberField(p: NumberFieldProps) {
       }}
       onInputCapture={() => {
         edited.current = true;
+      }}
+      onKeyDownCapture={(ev) => {
+        stepping.current = keyStep(ev);
+      }}
+      onKeyDown={() => {
+        stepping.current = null;
+      }}
+      onClickCapture={(ev) => {
+        stepping.current = (ev.target as Element).closest('.vn-num-step') ? 'step' : null;
+      }}
+      onClick={() => {
+        stepping.current = null;
       }}
       onDoubleClickCapture={() => {
         doubleClick.current = true;
@@ -111,7 +138,11 @@ export function NumberField(p: NumberFieldProps) {
           // double-click that closes the entry resets instead
           const typing = !doubleClick.current && !!root.current?.querySelector('[data-typing]');
           if (typing && !edited.current) return;
-          // a reset is the one non-drag change to exactly the (clamped) default
+          if (stepping.current && !dragging.current) {
+            p.onChange(steppedValue(p, p.value, v, stepping.current), 'step');
+            return;
+          }
+          // a reset is the one other non-drag change to exactly the (clamped) default
           const how: NumberChange = dragging.current
             ? 'drag'
             : p.defaultValue !== undefined && v === clampValue(spec, p.defaultValue)

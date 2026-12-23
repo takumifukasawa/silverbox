@@ -13,7 +13,7 @@ import {
   outputRadiusToAnchor,
   spotAnchorToOutput,
 } from '../engine/graph/anchorSpace';
-import { ParamRow, type ParamDef } from './kit';
+import { ParamRow, type NumberChange, type ParamDef } from './kit';
 import { areaPath, openPath } from './outlinePath';
 import type { ViewportState } from './useCanvasViewport';
 
@@ -222,15 +222,17 @@ export function SpotOverlay({ node, view, canvasWidth, canvasHeight, geometry, o
   const selectedOutSpot = selectedSpotIndex !== null ? outSpots[selectedSpotIndex] : undefined;
   const isEditingSelection = !!node && !!selectedSpot && !!selectedOutSpot;
 
-  const handleSliderChange = (outputRadius: number) => {
+  // a drag or a run of key steps is one undo entry; a typed value and a reset are each their own
+  const handleSliderChange = (outputRadius: number, how: NumberChange) => {
     if (isEditingSelection && node && selectedSpotIndex !== null) {
-      sliderSessionRef.current ??= Date.now();
+      if (how === 'type' || how === 'reset') sliderSessionRef.current = null;
+      else sliderSessionRef.current ??= Date.now();
       const anchorRadius = outputRadiusToAnchor(outputRadius, geometry, ow, oh);
       updateSpot(
         node.id,
         selectedSpotIndex,
         { radius: anchorRadius },
-        `spot-radius:${node.id}:${selectedSpotIndex}:${sliderSessionRef.current}`
+        sliderSessionRef.current === null ? null : `spot-radius:${node.id}:${selectedSpotIndex}:${sliderSessionRef.current}`
       );
     } else {
       setSpotBrushRadius(outputRadius);
@@ -367,7 +369,7 @@ export function SpotOverlay({ node, view, canvasWidth, canvasHeight, geometry, o
               sliderSessionRef.current = null;
             }}
             // v / 100 without its float noise (11.3 / 100)
-            onChange={(v) => handleSliderChange(Number((v / 100).toFixed(12)))}
+            onChange={(v, how) => handleSliderChange(Number((v / 100).toFixed(12)), how)}
           />
         </div>
       </div>
