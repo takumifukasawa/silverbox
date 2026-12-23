@@ -188,9 +188,29 @@ describe('blendMode persistence', () => {
     expect(serializeGraphDoc(once.graph, null, null)).toContain('"blendMode": "vivid-light"');
   });
 
-  it('a non-string value folds to absent (normal)', () => {
+  it('an empty string is not written', () => {
+    expect(serializeGraphDoc(blendDoc(0.5, ''), null, null)).not.toContain('blendMode');
+  });
+
+  it('a non-string value renders as normal and is kept verbatim on save', () => {
     const text = serializeGraphDoc(blendDoc(0.5), null, null).replace('"type": "blend",', '"type": "blend", "blendMode": 3,');
-    expect(blendOf(parseGraphDoc(text).graph).blendMode).toBeUndefined();
+    const parsed = parseGraphDoc(text).graph;
+    expect(blendOf(parsed).blendMode).toBe(3);
+    const step = buildPlan(parsed).steps.find((s) => s.type === 'blend')!;
+    expect(step.type === 'blend' && step.uniform).toEqual([0.5, 0, 0, 0]);
+    expect(serializeGraphDoc(parsed, null, null)).toContain('"blendMode": 3');
+  });
+
+  it('blendMode on a non-blend node is ignored for rendering and kept verbatim on save', () => {
+    const doc = blendDoc(0.5);
+    const before = buildPlan(doc);
+    const text = serializeGraphDoc(doc, null, null).replace('"type": "exposure",', '"type": "exposure", "blendMode": "multiply",');
+    const parsed = parseGraphDoc(text).graph;
+    expect(parsed.nodes.find((n) => n.id === 'exp')!.blendMode).toBe('multiply');
+    const step = buildPlan(parsed).steps.find((s) => s.type === 'blend')!;
+    expect(step.type === 'blend' && step.uniform).toEqual([0.5, 0, 0, 0]);
+    expect(buildPlan(parsed).steps.length).toBe(before.steps.length);
+    expect(serializeGraphDoc(parsed, null, null)).toContain('"blendMode": "multiply"');
   });
 });
 

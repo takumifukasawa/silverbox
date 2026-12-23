@@ -109,6 +109,12 @@ function boolPush(out: string[], label: string, a: boolean, b: boolean): void {
   out.push(`${label} ${fmtBool(a)} → ${fmtBool(b)}`);
 }
 
+/** Stored blend mode as diff text: absent/'' = 'normal'; a non-string (kept verbatim by the parser) as its JSON. */
+function fmtBlendMode(v: unknown): string {
+  if (v === undefined || v === '') return 'normal';
+  return typeof v === 'string' ? v : JSON.stringify(v);
+}
+
 function strPush(out: string[], label: string, a: string, b: string): void {
   if (a === b) return;
   out.push(`${label} ${JSON.stringify(a)} → ${JSON.stringify(b)}`);
@@ -441,7 +447,7 @@ function diffNodeParams(out: string[], id: string, a: GraphNode, b: GraphNode): 
       return;
     case BLEND_KIND:
       diffParamDefs(out, id, BLEND_PARAM_DEFS, a.params ?? {}, b.params ?? {});
-      strPush(out, `${id}: blendMode`, a.blendMode ?? 'normal', b.blendMode ?? 'normal');
+      strPush(out, `${id}: blendMode`, fmtBlendMode(a.blendMode), fmtBlendMode(b.blendMode));
       return;
     default:
       if (isOpKind(a.kind)) diffParamDefs(out, id, OPS[a.kind].params, a.params ?? {}, b.params ?? {});

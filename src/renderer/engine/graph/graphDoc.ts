@@ -120,13 +120,14 @@ export interface GraphNode {
    */
   disabled?: boolean;
   /**
-   * Blend mode (docs/spec/features-next-2.md §E); only meaningful for kind
-   * 'blend'. Absent = 'normal' — serialized only when set to something else.
-   * Kept as a plain string, not narrowed to blendModes.ts's BLEND_MODES: a
-   * mode this build does not know (a newer build's) renders as normal but
-   * round-trips verbatim on save. Additive to schemaVersion 4 (no bump).
+   * Blend mode (docs/spec/features-next-2.md §E); only rendered on kind
+   * 'blend'. Absent = 'normal' — 'normal' and '' are never written. Typed
+   * `unknown` on purpose: whatever a file holds here — a mode this build
+   * does not know, a non-string, the key on a non-blend node — renders as
+   * normal but round-trips verbatim on save. Read it for rendering through
+   * nodeBlendMode(). Additive to schemaVersion 4 (no bump).
    */
-  blendMode?: string;
+  blendMode?: unknown;
   /** Display name; only meaningful for kind 'output' (default 'main' — see outputName()). */
   name?: string;
   /**
@@ -228,6 +229,15 @@ export type AddableKind =
   | typeof LUT_KIND
   | typeof LOCALTONE_KIND
   | 'output';
+
+/**
+ * The blend mode a node renders with: its `blendMode` when that is a string
+ * on a blend node, else undefined (= normal). An unknown string passes
+ * through here and blendModeCode maps it to normal.
+ */
+export function nodeBlendMode(node: GraphNode): string | undefined {
+  return node.kind === BLEND_KIND && typeof node.blendMode === 'string' ? node.blendMode : undefined;
+}
 
 /** Output node's display name, defaulting the unset/blank case to 'main' (spec §6). */
 export function outputName(node: GraphNode): string {
@@ -873,7 +883,7 @@ export function serializeGraphDoc(
           ...(n.lut ? { lut: n.lut } : {}),
           ...(n.localtone ? { localtone: n.localtone } : {}),
           ...(n.disabled ? { disabled: true } : {}),
-          ...(n.blendMode !== undefined && n.blendMode !== 'normal' ? { blendMode: n.blendMode } : {}),
+          ...(n.blendMode !== undefined && n.blendMode !== 'normal' && n.blendMode !== '' ? { blendMode: n.blendMode } : {}),
           ...(n.name !== undefined ? { name: n.name } : {}),
           ...(n.export ? { export: n.export } : {}),
           ...(n.link ? { link: n.link } : {}),
@@ -998,14 +1008,11 @@ export function parseGraphDoc(text: string, srcDims?: { width: number; height: n
     // garbage) → absent, so serializeGraphDoc's own `n.disabled ? … : {}`
     // omission rule sees exactly one of those two states.
     n.disabled = n.disabled ? true : undefined;
-    // Blend mode (additive to schemaVersion 4, §E): any non-empty string other
-    // than 'normal' is kept as-is — including one this build does not know,
-    // which renders as normal (blendModeCode) but survives the next save.
-    // Non-strings/'normal'/'' fold to absent. Only a blend node carries it.
-    n.blendMode =
-      n.kind === BLEND_KIND && typeof n.blendMode === 'string' && n.blendMode !== '' && n.blendMode !== 'normal'
-        ? n.blendMode
-        : undefined;
+    // Blend mode (additive to schemaVersion 4, §E): 'normal' and '' fold to
+    // absent; anything else is kept verbatim — an unknown string, a
+    // non-string, or the key on a non-blend node all render as normal
+    // (nodeBlendMode/blendModeCode) but survive the next save.
+    if (n.blendMode === 'normal' || n.blendMode === '') n.blendMode = undefined;
     if (n.kind === DEVELOP_KIND) {
       // fill missing sections/keys with identity defaults; reject bad numbers
       n.develop = mergeDevelopParams(n.develop);
@@ -1563,7 +1570,7 @@ export function buildPlan(doc: GraphDoc, ctx?: CompileContext): RenderPlan {
       const maskNode = emask ? byId.get(emask.source) : undefined;
       const srcMaskResolved = emask ? resolve(emask.source) : undefined;
       const srcMask = maskNode?.disabled ? undefined : srcMaskResolved;
-      const uniform = packBlendUniform(node.params ?? {}, node.blendMode);
+      const uniform = packBlendUniform(node.params ?? {}, nodeBlendMode(node));
       if (node.disabled || uniform[0] === 0) {
         // Bypassed, or amount 0 = pure input a — identity, no step (mix(a,b,mask*0)=a regardless of the mask)
         index = srcA;

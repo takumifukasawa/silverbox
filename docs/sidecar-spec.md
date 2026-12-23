@@ -267,8 +267,9 @@ other mode clamps both inputs to 0–1 in the working space, sRGB-encodes
 them, applies the W3C Compositing and Blending Level 1 formula (`color` and
 `luminosity` with the pipeline's own luma weights), decodes back to linear
 and mixes `mix(a, result, t)` (`t` = `amount`, or mask × `amount`). An
-unrecognized string renders as `normal` and is written back unchanged on
-save; a non-string value sanitizes to absent. Additive, no schema version
+unrecognized string, a non-string value, or the key on a non-`blend` node
+renders as `normal` and is written back unchanged on save; only `'normal'`
+and `''` are dropped. Additive, no schema version
 bump: an older build round-trips the key verbatim (unknown-field
 passthrough) but renders the blend as `normal`.
 
