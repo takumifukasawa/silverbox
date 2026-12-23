@@ -1,6 +1,6 @@
 /**
- * Section: the Inspector's collapsible section (UI spec §5), open by default; a click on the
- * header toggles it. `badge` (linked-looks-stage-b.md semantic 4) sits right of the title, e.g.
+ * Section: the Inspector's collapsible section (UI spec §5), open unless `defaultOpen` is false;
+ * a click on the header toggles it. `badge` (linked-looks-stage-b.md semantic 4) sits right of the title, e.g.
  * the fork indicator and its revert button of a develop family forked off a linked look; clicks
  * on it do not toggle the section. The classes (`inspector-section*`) are the ones the verify
  * scripts and inspector.css use.
@@ -11,10 +11,11 @@ export type SectionProps = {
   title: string;
   children: ReactNode;
   badge?: ReactNode;
+  defaultOpen?: boolean;
 };
 
-export function Section({ title, children, badge }: SectionProps) {
-  const [open, setOpen] = useState(true);
+export function Section({ title, children, badge, defaultOpen = true }: SectionProps) {
+  const [open, setOpen] = useState(defaultOpen);
   return (
     <div className="inspector-section">
       <div className="inspector-section-header" aria-expanded={open} onClick={() => setOpen((o) => !o)}>

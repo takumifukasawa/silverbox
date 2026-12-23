@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { HistoryPanel } from './HistoryPanel';
 import { useAppStore } from '../store/appStore';
 import { isDevelopFamily, isKnownFamilyId, type PresetFamilyId } from '../engine/graph/presetFamilies';
 import { parsePresetFile } from '../engine/graph/presetDoc';
@@ -1811,6 +1812,8 @@ export function InspectorPanel() {
   return (
     <div className="inspector">
       <NodeContent node={node} />
+      {/* about the whole session, not the selected node: below it, whatever it is */}
+      <HistoryPanel />
     </div>
   );
 }
