@@ -353,7 +353,7 @@ const en = {
   historyStart: 'Start',
   historyStartTip: 'Before the oldest entry',
   /** What an entry changed, when that is several photos. */
-  historyPhotos: (n: number) => `${n} photos`,
+  historyPhotos: (n: number) => (n === 1 ? '1 photo' : `${n} photos`),
   historyRowTip: (label: string, about: string) => `${label} (${about})`,
 };
 
