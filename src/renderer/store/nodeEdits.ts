@@ -331,6 +331,20 @@ function rerouteCarriesMask(g: GraphDoc, rerouteId: string): boolean {
   return consumers.length > 0 && consumers.every((e) => e.targetHandle === 'mask');
 }
 
+/**
+ * The 'a' source of a blend that the mask reroute `rerouteId` feeds. With
+ * several blends, one whose 'a' does not itself depend on the reroute: a mask
+ * reading that color would close a loop.
+ */
+function maskRerouteColor(g: GraphDoc, rerouteId: string): string | undefined {
+  const dependents = new Set([rerouteId]);
+  // A Set visits what is added while it is iterated.
+  for (const id of dependents) for (const e of g.edges) if (e.source === id) dependents.add(e.target);
+  return edgesThroughReroute(g, rerouteId)
+    .map((e) => edgeInto(g, e.target, 'a')?.source)
+    .find((source) => source !== undefined && !dependents.has(source));
+}
+
 // --- Reroute ---------------------------------------------------------------
 
 export type InsertRerouteResult = { graph: GraphDoc; nodeId: string } | { error: string };
@@ -366,7 +380,8 @@ export type AddAtPortResult = { graph: GraphDoc; nodeId: string } | { error: str
  *   before, so the chain stays connected; with nothing there before, a
  *   blend port falls back to the blend's other color input. On a 'mask'
  *   port the new node's input is the blend's 'a' source (the color the mask
- *   is evaluated against, as in a local adjustment), never the old mask.
+ *   is evaluated against, as in a local adjustment), never the old mask. The
+ *   input of a reroute that carries a mask is such a port too.
  *
  * Fails, changing nothing, when the kind is not offered for the port
  * (addableKindsForPort) or the result does not render (graphError).
@@ -396,6 +411,8 @@ export function addNodeAtPort(
     if (old) scratch = { ...scratch, edges: scratch.edges.filter((e) => e.id !== old.id) };
     let source: string | undefined;
     if (port.handle === 'mask') source = edgeInto(g, port.nodeId, 'a')?.source;
+    else if (g.nodes.some((n) => n.id === port.nodeId && n.kind === REROUTE_KIND) && rerouteCarriesMask(g, port.nodeId))
+      source = maskRerouteColor(g, port.nodeId);
     else if (old) source = old.source;
     else if (port.handle === 'a') source = edgeInto(g, port.nodeId, 'b')?.source;
     else if (port.handle === 'b') source = edgeInto(g, port.nodeId, 'a')?.source;

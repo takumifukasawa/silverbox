@@ -402,4 +402,43 @@ describe('reroute (spec D5)', () => {
     expect(addableKindsForPort(g, { nodeId: r3, side: 'target' })).toEqual(ADDABLE_KINDS.filter((k) => k !== 'output'));
     expect(addableKindsForPort(g, { nodeId: r3, side: 'source' })).toEqual(ADDABLE_KINDS.filter((k) => k !== IMAGE_KIND));
   });
+
+  it('a mask added at the input of a reroute reads the blend\'s a color, like one added at the mask port', () => {
+    const g = routed();
+    // both reroutes of the chain m1 -> r1 -> r2 -> bl:mask
+    const masks = g.nodes.filter((n) => n.kind === REROUTE_KIND && g.edges.every((e) => e.target !== n.id || e.source !== 'x3'));
+    expect(masks.length).toBe(2);
+    for (const r of masks) {
+      const old = g.edges.find((e) => e.target === r.id)!.source;
+      const res = addNodeAtPort(g, MASK_KIND, { nodeId: r.id, side: 'target' }, { x: 0, y: 0 }, AS_SHOT);
+      if ('error' in res) throw new Error(res.error);
+      const w = wiring(res.graph);
+      expect(w).toEqual(expect.arrayContaining([`x2->${res.nodeId}:`, `${res.nodeId}->${r.id}:`]));
+      expect(w).not.toContain(`${old}->${r.id}:`);
+      expect(w).not.toContain(`${old}->${res.nodeId}:`);
+      expectWellFormed(res.graph);
+    }
+  });
+
+  it('a mask reroute feeding two chained blends reads the first blend\'s a color, never a loop', () => {
+    // in -> bl1(a, b) -> bl2(a, b) -> out; m -> r -> both mask ports
+    const at = (id: string, kind: GraphNode['kind']) => node(id, kind, kind === MASK_KIND ? { mask: defaultMaskParams() } : {});
+    const edges = [
+      edge('e1', 'in', 'm'),
+      edge('e2', 'm', 'r'),
+      edge('e3', 'in', 'bl1', 'a'),
+      edge('e4', 'in', 'bl1', 'b'),
+      edge('e5', 'r', 'bl1', 'mask'),
+      edge('e6', 'bl1', 'bl2', 'a'),
+      edge('e7', 'bl1', 'bl2', 'b'),
+      edge('e8', 'r', 'bl2', 'mask'),
+      edge('e9', 'bl2', 'out'),
+    ];
+    const nodes = [at('in', 'input'), at('m', MASK_KIND), at('r', REROUTE_KIND), at('bl1', BLEND_KIND), at('bl2', BLEND_KIND), at('out', 'output')];
+    for (const order of [edges, [...edges].reverse()]) {
+      const res = addNodeAtPort({ ...defaultGraphDoc(), nodes, edges: order }, MASK_KIND, { nodeId: 'r', side: 'target' }, { x: 0, y: 0 }, AS_SHOT);
+      if ('error' in res) throw new Error(res.error);
+      expect(wiring(res.graph)).toContain(`in->${res.nodeId}:`);
+    }
+  });
 });
