@@ -117,6 +117,15 @@ describe('lookHash', () => {
     expect(await lookHash(parseGraphDoc(JSON.stringify(withExtra)).graph)).toBe(h);
   });
 
+  it('a linked look (develop `link`) hashes the same from the file and in memory; the link is part of the hash', async () => {
+    const doc = lookDoc(0.2);
+    const dev = doc.nodes.find((n) => n.id === 'dev')!;
+    dev.link = { look: 'shared-look', follows: ['basic-tone', 'wb'], materializedFrom: 'f'.repeat(64) };
+    const text = serializeGraphDoc(doc, null, null);
+    expect(await hashOfFile(text)).toBe(await lookHash(doc));
+    expect(await lookHash(doc)).not.toBe(await lookHash(lookDoc(0.2)));
+  });
+
   it('one slider changes the hash', async () => {
     expect(await lookHash(lookDoc(0.5))).not.toBe(await lookHash(lookDoc(0.6)));
   });
