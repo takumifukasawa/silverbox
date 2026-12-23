@@ -3,12 +3,14 @@
 <!-- 最終更新は絶対日付で。session-handoff が更新し、session-catchup が最初に読む。
      長期タスクの機械可読な進行状態は .harness/state/ に置き、ここには人間向けの要約だけ書く。 -->
 
-最終更新: 2026-11-26
+最終更新: 2026-12-23
 
 ## いま何をしているか（1〜3 行）
 
 2026-11-26: 「開いたときに当てるプリセット」（決定 0004、LR の raw defaults 相当）を main で実装し、手触り確認も OK。**次は残りの未確定事項の優先順位付け**（ユーザーの判断待ち）。
 それ以前: 2026-11-24 に `wip/localtone-stage1` を main へマージ済み（localtone、ベーストーン 6 種、ルーペ、パネルのリサイズ）。
+
+2026-12-10: `refactor/store-split` で横断レビューを実施。設定保存の競合を修正（store 分割の本体は未着手）。2026-12-23 に harness を 2.15.0 へ更新。結果と対応順は [architecture-audit.md](architecture-audit.md)。
 
 ## 状態
 
@@ -20,12 +22,13 @@
 | パネルのリサイズ・ノード欄の折りたたみ | main 済み・手触り OK。サイズは settings.json の `panelLayout` に保存 | `src/renderer/ui/PanelSplitters.tsx`、`npm run verify:panels` |
 | localtone stage 1e-r（LLF ベースの局所トーン） | main 済み | `npm run verify:localtone` |
 | base-match（LR デフォルト描画への自動一致） | 打ち止め（方針 B: 自前のニュートラル既定＋ベーストーン） | `docs/research/lr-base-gap.md` |
-| agent-harness | 導入済み | `bash .harness/bin/harness doctor` / `check` |
+| agent-harness | 2.15.0。公開リポジトリへの push は `.githooks/pre-push` が検査する | `bash .harness/bin/harness doctor` / `check` |
 
 ## NEXT（依存順。順序制約があれば明記）
 
-1. 下の「未確定事項」から次の 1 本を選ぶ（ユーザーの判断待ち）。「開いたときに当てるプリセット」は 2026-11-26 に完了（決定 0004）。
-2. 保留: LR のパラメトリックトーンカーブ（範囲別スライダー）。ユーザーが欲しいと言うまで着手しない。
+1. **ランタイム依存と IPC を優先**。レビューの P1 に沿って Electron・sharp の更新検証、IPC 境界の強化、manifest 保存競合の再現・修正を進める。
+2. **store 分割計画を確認**。[store-split の active plan](plans/active/store-split.md) は準備段階。分割と保存挙動の修正は別差分で進める。
+3. **保留**。 LR のパラメトリックトーンカーブ（範囲別スライダー）。ユーザーが欲しいと言うまで着手しない。
 
 ## 比較結果（2026-10-05、判断材料）
 

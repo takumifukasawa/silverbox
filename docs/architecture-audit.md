@@ -93,3 +93,30 @@ per era, not only ms1-era).
 - cpuEvalPlan divergence — the 1/255 parity checks make drift loud.
 - The Develop node's per-node (not per-section) CPU-mirror granularity —
   costs LUT-export precision only, already documented there.
+
+## 2026-12-10 横断レビュー
+
+対象は `refactor/store-split` の `ed55e5f` と作業ツリー。main、preload、shared、renderer の UI・store・engine、検証・配布経路を境界単位でレビューした。以下は修正前に再現した項目とコードから確認できたリスク。実行時の再現が必要なものはその旨を記載した。
+
+| 優先度 | 所見と根拠 | 対応と受け入れ条件 |
+|---|---|---|
+| P1・修正済み | `src/main/settings.ts` の並行した初回更新で片方が失われ、書き込み失敗時も未保存の設定がキャッシュに出ていた | 初期化を共有し、更新を直列化。最初の並行更新で両方を保持し、書き込み失敗後も最後に保存した値を読み出せることを unit test で確認 |
+| P1 | `appStore.ts` の manifest 保存は単一の debounce をプロジェクト間で共有する。切り替えが先に来ると前の playlist 編集が保存されない経路があり、既に発行した保存と Quick project 移行も競合しうる。書き込み Promise の失敗通知もない | ディレクトリ別の保存キューと flush を設ける。A→B 切り替え、Quick 移行、失敗・再試行を制御した遅延で再現する |
+| P1 | `main/index.ts` の IPC はファイル読み込みを任意パスに許し、外部プロセスの起動確認は renderer 側にある。preload は `sandbox: false` で、main window に明示的なナビゲーション制限と popup 拒否が見当たらない。CSP と context isolation は有効 | main が選択済みパスと実行許可を保持し、送信元 frame と入力サイズを検証する。読み込み、CLI、D&D、外部ツールの既存操作を回帰テストで固定し、未承認操作が main で拒否されることを確認する |
+| P1 | 2026-12-10 の `npm audit` は 33 package（critical 3、high 15、moderate 15）を報告。Electron 43.1.0 と sharp 0.35.3 は high。critical は Vitest、tinypool、cross-spawn の開発依存経路。Electron は devDependencies にあっても製品ランタイム | まず Electron と sharp を更新候補にし、macOS package と encode/decode を検証する。開発依存の更新は CI と verify runner を通してから取り込む。advisory と実際に到達するコードは個別に照合する |
+| P2 | `engine/gpu/renderClient.ts` の worker RPC は pending を reply で解決する。worker の異常終了時に保留を reject する経路が見当たらず、export 等が待ち続ける可能性がある。decode 側は既存 pending を reject するが worker は保持する | worker の終了・`messageerror`・同期送信エラーをテストし、保留から解放して再初期化またはエラー表示に到達させる |
+| P2 | `monacoSetup.ts` は WGSL 用の generic worker だけを指定するが、静的な package root import が初期 bundle に入る。生成物は renderer entry 9,465 kB、TS worker 約12 MB、CSS/HTML/JSON worker も出力される | WGSL editor を遅延ロードし、editor API の限定 import を評価する。起動時ロード量、初回 editor 表示、`verify:ms7` を前後で計測。生成サイズは確認済みで、起動への寄与は未計測 |
+| P2 | `graphRenderer.ts` は export 時に step ごとの全解像度 texture を作り、最後に CPU readback する。複雑なグラフでピーク VRAM と待ち時間が増える構造 | RAW サイズ・step 数別に export 時間とピーク GPU メモリを測定。生存区間が重ならない texture の再利用は参照画像の一致を条件に検討する |
+| P3 | `verify:serial` は `verify:lensprofile`、`verify:basecurve`、`verify:profilefit`、`verify:loupe`、`verify:panels` を含まず、並列 runner と対象がずれている。重複する手書き一覧と Monaco の未使用言語資産が整理候補 | runner の一覧を正本にして serial 実行モードを設け、既存利用者の移行後に旧一覧を削除する。通常依存の削除を判断する前に、動的 import・実行ファイル・packaging を確認する |
+
+進める順は **ランタイム依存・IPC の安全性 → manifest 保存の回帰テストと修正 → 既存 store-split 計画 → GPU worker の寿命管理 → Monaco と export の計測・最適化**。store 分割と保存挙動の変更は別差分にして、切り分け可能にする。
+
+試験の入口は `npm run test:unit`（Node の unit test）、`npm run verify`（Electron/WebGPU/packaging）、`npm run perf:probe`（編集と接続変更の負荷診断）。coverage の割合は未計測。次に追加する回帰ケースは並行 manifest 保存、worker 異常終了、main の IPC 許可、製品既定値での open→編集→保存→再読込→export。
+
+### パフォーマンス実測
+
+2026-12-10、検証で作った既存ビルドを使い、分離した userData とテスト RAW 1枚で `perf-probe.mjs` を実行した。露出スライダー300回の平均はバッチごとに 2.28〜3.56 ms。エッジの切断・再接続60サイクルはバッチ平均 92.90〜108.10 ms。両方で計測中の JS heap は約104 MB、live GPU buffer は1、texture は2で横ばいだった。接続変更の計測値は probe 全体の操作時間。GPU 時間の内訳、起動、全解像度 export は別途計測する。
+
+### 検証時の環境
+
+設定の回帰テスト2件はいずれも修正前に失敗し、修正後は unit test 420件と型検査が通った。隔離環境での Electron verify は fixture の hard link が `EPERM` になったため、許可を得て `harness check --full --jobs 3` を再実行した。runner の個別ログは `test-artifacts/logs/` に出る。

@@ -1,21 +1,25 @@
 # architecture — 境界と不変条件
 
-<!-- 目的: エージェントが「どこに何を置き、何に依存してよいか」をリポジトリだけから推論できるようにする。
-     実装の細部は縛らない。境界・依存の向き・データの検証点といった不変条件だけを書き、
-     可能な限り機械的に強制する（リンタ・構造テスト）。強制手段が無い不変条件は「未強制」と明記する。 -->
+## モジュールの地図
 
-## 全体の地図（ドメイン / パッケージの階層）
+| 境界 | 責務 |
+|---|---|
+| `src/main/` | Electron の lifecycle と IPC。ファイル・設定・キャッシュの永続化、sharp による書き出し、外部プロセス、ONNX 推論を担当する |
+| `src/preload/`、`shared/` | `contextBridge` で `SilverboxApi` を公開する。共有の IPC 型、設定、純粋ロジックを置く |
+| `src/renderer/ui/` → `src/renderer/store/` | React から Zustand の編集操作を呼ぶ。store が画像 open、undo、保存、watcher、CLI を調停する |
+| `src/renderer/engine/` | RAW/JPEG デコード、色変換、グラフの実行計画、WebGPU 描画。decode worker と render worker を使い分ける |
+| `scripts/`、`bin/` | 開発用検証と CLI 入口。CLI は Electron の非表示ウィンドウから同じ renderer を使う |
 
-## 依存の向き（許される辺だけを列挙する）
-
-例: `types → config → repository → service → runtime → ui`。横断的関心（認証・テレメトリ・フラグ）は provider インターフェース経由のみ。
+画像の open は main での読み込み、preload の IPC、decode worker、store のグラフ構築、render worker の順に進む。ファイル形式の契約は [sidecar-spec.md](sidecar-spec.md) を参照。
 
 ## 不変条件と強制手段
 
-| 不変条件 | 強制手段 | 状態 |
-|---|---|---|
-| 例: 外部入力は境界で必ず検証する | `.harness/checks.sh` の structural test | 強制済 / 未強制 |
+| 不変条件 | 強制手段 |
+|---|---|
+| preload・main・renderer で IPC 契約を共有する | TypeScript 型検査。実行時の送信元検証と payload 制限は個別実装 |
+| 新しい画像 open が古い open に優先する | `OpenSession` と unit test。GPU・ファイル書き込みへのキャンセル保証は個別実装 |
+| アプリ設定の更新は順に永続化し、成功した値をキャッシュする | main の設定更新キューと `settings.test.ts` |
+| sidecar と project manifest の置換は同一ファイルシステムで atomic rename する | 各 main handler。複数書き込み間の順序は呼び出し箇所ごとに要確認 |
+| store 分割後の slice 同士に直接依存を作らない | 作業ブランチの `scripts/check-store-slices.sh`。分割計画は [store-split](plans/active/store-split.md) |
 
-## 意図的に許している自由
-
-実装方法・ライブラリ選択など、上の不変条件を守る限り縛らないもの。
+設計リスクと対応順は [architecture-audit.md](architecture-audit.md) を参照。
