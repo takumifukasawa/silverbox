@@ -60,6 +60,16 @@ try {
     graph.nodes.map((n) => n.kind).join(',') === 'input,Develop,output' && graph.edges.length === 2,
     graph.nodes.map((n) => n.kind)
   );
+  // React Flow draws an edge only once both of its nodes are measured, a few
+  // frames after .app-layout is there; the check below decides either way.
+  await page
+    .waitForFunction(
+      () =>
+        document.querySelectorAll('.react-flow__node').length === 3 &&
+        document.querySelectorAll('.react-flow__edge').length === 2,
+      { timeout: 15_000 }
+    )
+    .catch(() => {});
   check(
     'React Flow renders 3 nodes and 2 edges',
     (await page.locator('.react-flow__node').count()) === 3 &&
