@@ -2280,7 +2280,9 @@ function flushPendingAutosave(state: AppState): Promise<void> {
     if (OpenSession.currentEpoch() !== epochAtCapture) return;
     if (useAppStore.getState().imagePath !== snapshot.imagePath) return;
     useAppStore.setState({
-      graphDirty: false,
+      // An edit made while the write was in flight is not in the file: the
+      // doc stays dirty for it (same rule as saveGraph).
+      graphDirty: useAppStore.getState().graph === snapshot.graph ? false : useAppStore.getState().graphDirty,
       sidecarCreatedAt: result.createdAt,
       sidecarFingerprint: result.fingerprint,
       sidecarPhotoAtOpen: result.photo,
@@ -8789,11 +8791,21 @@ export const useAppStore = create<AppState>((rawSet, get) => {
       // A3: autosave ON waits for the save, autosave OFF saves on the
       // user's "保存して書き出す" — the same awaited saveGraph either way,
       // then the doc must actually be clean before anything starts.
+      // saveGraph writes the graph as it is right now; an edit that lands
+      // while it writes is not in the file (saveGraph keeps the doc dirty
+      // for it), and the batch must not start over it.
+      const savedGraph = get().graph;
       try {
         await get().saveGraph();
       } catch (err) {
         const reason = `saving the open photo failed: ${err instanceof Error ? err.message : String(err)}`;
         return { started: false, precondition: { kind: 'cannot-save', reason } };
+      }
+      if (get().graph !== savedGraph) {
+        return {
+          started: false,
+          precondition: { kind: 'cannot-save', reason: 'the open photo was edited while it was being saved — try again' },
+        };
       }
       const after = get().batchExportPrecondition();
       if (after.kind !== 'ready') {
@@ -9885,8 +9897,10 @@ export const useAppStore = create<AppState>((rawSet, get) => {
     // disk, resolving whatever pending/malformed conflict was showing (see
     // AppState.sidecarHotReloadNotice's doc comment). The fs-watch echo of
     // THIS write will read back identical text and be ignored silently.
+    // An edit made while the write was in flight is not in the file, so the
+    // doc stays dirty for it — its own autosave (or the next ⌘S) writes it.
     set({
-      graphDirty: false,
+      graphDirty: get().graph === snapshot.graph ? false : get().graphDirty,
       sidecarCreatedAt: result.createdAt,
       sidecarFingerprint: result.fingerprint,
       sidecarPhotoAtOpen: result.photo,
