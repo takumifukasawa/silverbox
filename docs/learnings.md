@@ -35,7 +35,7 @@
 - 原因: React Flow は `input` / `select` / `textarea` / contenteditable と `.nokey` の中のキーだけを無視する。
 - 対処 / 再発したら: kit の NumberField と Checkbox / Switch の外側に `nokey` を付けている。kit に新しいフォーカスを取る部品を足すときも `nokey` を付け、`kit/keys.ts` にその部品のキーを足す。
 
-## 2026-12-23 verify-ms4 が Arrange の後の autosave 待ちで止まる
-- 症状: `npm run verify:ms4` が「autosave persists the arranged positions」の前の `waitForFunction(!graphDirty)` で timeout する。
-- 原因: 未調査。vernia-ui の作業の前のコミット（13e4c3d）をそのまま build しても同じ場所で止まるので、UI の変更とは関係しない。
-- 対処 / 再発したら: まず 13e4c3d でも再現するか確かめる。autosave の subscribe（appStore.ts の `lastAutosaveGraph`）が Arrange の後に timer を張っているかを見る。
+## 2026-12-23 verify を 1 本だけ直接回すと、全体の実行では通る検査が落ちる
+- 症状: `npm run verify:ms4` が「autosave persists the arranged positions」の前の `waitForFunction(!graphDirty)` で timeout する。`npm run verify` の中では通る。
+- 原因: 直接回すと `scripts/run-verify.mjs` の隔離（テスト画像のハードリンク、空の userData、空の project）が無く、手元の設定や前に残った sidecar の影響を受ける。同じコードを隔離して回すと 23 件すべて通る。
+- 対処 / 再発したら: コードを疑う前に、`SILVERBOX_TEST_ARW` / `SILVERBOX_TEST_JPG` / `SILVERBOX_USER_DATA` / `SILVERBOX_TEST_PROJECT` に一時フォルダのパスを渡して回し直す（渡し方は `run-verify.mjs` の `setupIsolation`）。
