@@ -595,8 +595,8 @@ project directory or a path to its own `project.silverbox`; a relative
 launch `cwd`, and a photo not on the project's playlist renders with the
 default look plus a stderr warning rather than being silently added). Full
 flag reference — presets, per-output export overrides, golden renders
-(`--check`/`--update`), and the sidecar visual diff (`--diff`) — lives in
-`CLI_USAGE`; do not duplicate it here.
+(`--check`/`--update`), the sidecar visual diff (`--diff`) and the look
+hash (`--look-hash`, §11) — lives in `CLI_USAGE`; do not duplicate it here.
 
 ---
 
@@ -738,3 +738,101 @@ stated `schemaVersion` values (`1` for the manifest, `4` for the look) match
 `PROJECT_SCHEMA_VERSION`/`SIDECAR_SCHEMA_VERSION` in the source, and that the
 fingerprint recipe in §7 matches a reference implementation on a fixed byte
 buffer.
+
+---
+
+## 11. Look hash and reproduction info in exported files
+
+Source of truth: `lookHash` / `lookHashPayload` / `lookHashOfFile` in
+`src/renderer/engine/graph/lookHash.ts` (docs/spec/features-next-2.md H).
+Every export path — the single export, the batch export, the CLI render —
+and `silverbox-render --look-hash` call the same function.
+
+### 11.1 The look hash
+
+Given a look document (in memory, or a look file read with `parseGraphDoc`):
+
+1. Write it with `serializeGraphDoc` — the look file's own writer. For a
+   file the app saved itself this changes nothing in the graph; for a
+   hand-written or older file it fills in the defaults the reader adds,
+   migrates schema versions 2 and 3, and puts the keys in the writer's
+   order.
+2. From the result keep only `schemaVersion` and `graph`, as the object
+   `{ "schemaVersion": …, "graph": … }` in that order. Timestamps, `rating`,
+   `flag`, `photo`, `fingerprint`, `source` and unknown wrapper keys are
+   dropped; unknown keys on nodes and edges stay (they are part of the
+   graph the file keeps).
+3. `JSON.stringify` it with no indentation (JavaScript's rules: non-ASCII
+   characters are written as they are, not as `\u` escapes).
+4. SHA-256 of the UTF-8 bytes, as 64 lowercase hex characters.
+
+The document hashed is the one the export starts from: for a single export
+the open document at that moment; for the batch export and the CLI the
+document right after the photo is opened and its look (or `--preset`) is
+applied — before the DCP/Adobe Color refresh's one-time tone-curve swap,
+which those runs never save — and in every case before external and denoise
+nodes are replaced by their results. For a look file the app saved, the hash
+of the in-memory document and of the file are the same (step 1).
+
+The §10 example's look hash is:
+
+<!-- spec-example: look-hash -->
+`014dcfa5b0c40b82a75357b0ef576132dfac3fcac907c3a55e167519767c5f37`
+
+(`npm run verify:sidecar-spec` recomputes it both with `lookHash.ts` and with
+the four steps above written out with `node:crypto`.)
+
+**What the hash does not cover.** It is a hash of the look file's graph, not
+of everything that shapes the pixels:
+
+- the contents of a DCP profile (only its path is in the graph);
+- the contents of files the look refers to (image nodes, LUT nodes);
+- the results of external commands (`external` nodes; only the command is
+  in the graph);
+- the denoise model (only the node's settings are in the graph);
+- the photo itself, the app version and `baselineExposureEV` — the last two
+  are recorded next to the hash (§11.2).
+
+**When the file alone does not determine it.** `--look-hash` reports an
+error instead of a hash for a look whose in-app document depends on the
+photo:
+
+- a look older than schemaVersion 4 whose mask/spot positions are converted
+  through its own non-identity geometry, which needs the photo's dimensions
+  (§4.3);
+- a look whose white balance is left at the as-shot placeholder (`temp: 0`
+  on a `Develop` node or a `whitebalance` node), which the app replaces with
+  the photo's own as-shot value when it opens the photo. (A CLI render of
+  such a look file directly keeps the placeholder, so its export carries the
+  hash of the file as written.)
+
+A linked look (§4.5) whose shared look changed since the file was written is
+forked or re-materialized when the photo opens; the export then carries the
+hash of the document after that, which matches the file once the app has
+saved it.
+
+### 11.2 Reproduction info in exported files
+
+Under metadata `all` (the default), every exported JPEG, PNG and TIFF
+carries one XMP property:
+
+- namespace URI `urn:silverbox:xmp:reproduction:1`, prefix `silverbox`;
+- property `silverbox:Reproduction`, whose text is one JSON object, at most
+  2,000 bytes of UTF-8, keys in this order:
+  `{"appVersion":"0.0.1","lookHash":"<64 hex>","baselineExposureEV":0.5}`.
+
+It never carries file paths, photo names, user names or output names. A
+JPEG or PNG gets it as its own XMP packet (its camera information stays in
+EXIF, unchanged); a TIFF gets it in the same packet as the camera
+information in the `tiff:`/`exif:` namespaces. Under `minimal` and `none`
+nothing is added — those files are byte-for-byte what they were before. If
+the info cannot be embedded (over the size limit, or the encoder throws),
+the file is written without it but with the camera metadata, and the export
+reports a warning (the CLI's `warnings`, the batch export's per-photo
+warnings; the app's single export has no place to show warnings yet and
+only logs it). The CLI's `--json` result carries the same object as
+`reproduction` whenever the file does.
+
+To check which look made a file: read the property (for example
+`exiftool -XMP-silverbox:all file.jpg`, or `sharp(file).metadata()`'s
+`xmp`), then run `silverbox-render --look-hash <look.json>` and compare.

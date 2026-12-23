@@ -12,6 +12,12 @@
  *     attached, never applied (S0, docs/decisions/0007): a P3 PNG's stored
  *     pixels equal the renderer's P3 encode, which this script recomputes
  *     independently from the sRGB PNG's in-gamut pixels.
+ *  3b. Reproduction info (docs/spec/features-next-2.md H, docs/sidecar-spec.md
+ *     §11): the 'all' JPEG's XMP carries {appVersion,lookHash,
+ *     baselineExposureEV}; lookHash equals an independent recomputation
+ *     from the app-saved look file with node:crypto alone (the documented
+ *     procedure); 'none' carries none; both outputs of an "All outputs"
+ *     export (virtual copies) carry the same hash.
  *  5. Export presets: saving one via the UI persists to settings.json;
  *     re-selecting it restores the toolbar controls.
  *  7c. Output sharpening (docs/spec/features-next-2.md F): 'none' and an
@@ -29,6 +35,7 @@
  * create and clean up their own.
  */
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, existsSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
@@ -65,6 +72,13 @@ const check = (name, cond, actual) => {
     console.log(`  FAIL  ${name}  (actual: ${JSON.stringify(actual)})`);
   }
 };
+
+/** The reproduction JSON (spec H) out of a file's XMP buffer, or null. */
+function reproductionOf(xmp) {
+  const m = /<silverbox:Reproduction>([^<]*)<\/silverbox:Reproduction>/.exec(xmp?.toString('utf8') ?? '');
+  if (!m) return null;
+  return JSON.parse(m[1].replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&'));
+}
 
 // --- S0 expectation helpers (independent of the app's color code) ---------
 const SRGB_PRIMARIES = [[0.64, 0.33], [0.3, 0.6], [0.15, 0.06]];
@@ -301,6 +315,25 @@ try {
     check("metadata=all EXIF carries the camera model ('ILCE-7CM2')", exifText.includes('ILCE-7CM2'), {
       snippet: exifText.slice(0, 200),
     });
+  }
+
+  // ---------------------------------------------------------------------
+  console.log('verify-exportsettings (3b. reproduction info, recomputed from the saved look):');
+  await page.waitForFunction(() => !window.__debug.graphDirty(), { timeout: 15_000 });
+  {
+    const allRepro = reproductionOf((await sharp(OUT_ALL).metadata()).xmp);
+    check('metadata=all: XMP carries the reproduction JSON', allRepro !== null, allRepro);
+    check('metadata=none: no reproduction info', reproductionOf(metaNone.xmp) === null, metaNone.xmp?.toString('utf8'));
+    // docs/sidecar-spec.md §11.1 by hand: the app wrote this file with
+    // serializeGraphDoc (step 1 is a no-op), so keep schemaVersion + graph,
+    // stringify without indentation, SHA-256 the UTF-8 bytes.
+    const saved = JSON.parse(readFileSync(SIDECAR, 'utf8'));
+    const recomputed = createHash('sha256').update(JSON.stringify({ schemaVersion: saved.schemaVersion, graph: saved.graph }), 'utf8').digest('hex');
+    check('lookHash equals the node:crypto recomputation from the saved look file', allRepro?.lookHash === recomputed, { allRepro, recomputed });
+    const baseline = await page.evaluate(() => window.__debug.settingsState().baselineExposureEV);
+    check('baselineExposureEV is the setting the photo was decoded with', allRepro?.baselineExposureEV === baseline, { allRepro, baseline });
+    const appVersion = JSON.parse(readFileSync(join(projectRoot, 'package.json'), 'utf8')).version;
+    check('appVersion is the app version', allRepro?.appVersion === appVersion, allRepro);
   }
 
   // ---------------------------------------------------------------------
@@ -633,6 +666,11 @@ try {
     mainIcc: !!metaMain.icc,
     webIcc: !!metaWeb.icc,
   });
+  {
+    const mainRepro = reproductionOf(metaMain.xmp);
+    const webRepro = reproductionOf(metaWeb.xmp);
+    check('both outputs carry the same lookHash (one document, spec H2)', !!mainRepro && mainRepro.lookHash === webRepro?.lookHash, { mainRepro, webRepro });
+  }
   const mainMean = (await rawMeanAndSample(OUT_ALL_MAIN)).mean;
   const webMean = (await rawMeanAndSample(OUT_ALL_WEB)).mean;
   check("the two outputs' pixels differ (second output bypasses Develop)", Math.abs(mainMean - webMean) > 0.01, {

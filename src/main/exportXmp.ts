@@ -9,11 +9,13 @@
  *
  * The builder is deliberately generic — a list of namespaced properties in,
  * one packet out — so other producers can add their own namespace to the
- * same packet (reproduction info, spec H, for JPEG/PNG/TIFF alike). Every
+ * same packet: the reproduction info (spec H, buildReproductionInfo below)
+ * rides in the TIFF's packet next to the camera properties, and is the
+ * whole packet of a JPEG/PNG (whose camera information is EXIF). Every
  * value is XML-escaped and stripped of characters XML 1.0 cannot carry; a
  * caller never builds XML by hand.
  */
-import type { ExportExifMeta, ExportMetadataPolicy } from '../../shared/ipc';
+import type { ExportExifMeta, ExportMetadataPolicy, ExportReproductionRequest, ReproductionInfo } from '../../shared/ipc';
 
 export interface XmpNamespace {
   prefix: string;
@@ -22,6 +24,17 @@ export interface XmpNamespace {
 
 export const XMP_NS_TIFF: XmpNamespace = { prefix: 'tiff', uri: 'http://ns.adobe.com/tiff/1.0/' };
 export const XMP_NS_EXIF: XmpNamespace = { prefix: 'exif', uri: 'http://ns.adobe.com/exif/1.0/' };
+/**
+ * Silverbox's own namespace for the reproduction info (spec H1;
+ * docs/sidecar-spec.md "Reproduction info in exported files"). A neutral
+ * URN — no host, account or path in it — versioned so a later change of
+ * the JSON's meaning can take a new URI.
+ */
+export const XMP_NS_REPRODUCTION: XmpNamespace = { prefix: 'silverbox', uri: 'urn:silverbox:xmp:reproduction:1' };
+/** The one property holding the reproduction JSON. */
+export const XMP_REPRODUCTION_PROPERTY = 'Reproduction';
+/** Spec H6: the JSON is at most this many UTF-8 bytes, or it is not embedded. */
+export const REPRODUCTION_JSON_MAX_BYTES = 2000;
 
 /** A simple text value, or an ordered array (`rdf:Seq`) such as exif:ISOSpeedRatings. */
 export type XmpValue = string | { seq: string[] };
@@ -136,4 +149,31 @@ export function cameraXmpProperties(meta: ExportExifMeta | undefined, policy: Ex
   if (meta.shutter && Number.isFinite(meta.shutter) && meta.shutter > 0) exif('ExposureTime', exposureTime(meta.shutter));
   if (meta.aperture && Number.isFinite(meta.aperture) && meta.aperture > 0) exif('FNumber', rational(meta.aperture, 10));
   return props;
+}
+
+/**
+ * The reproduction info (spec H1) from the renderer's request plus the app
+ * version, as the object and the exact JSON text to embed — or the reason it
+ * cannot be embedded: a malformed hash or baseline (never user data — a
+ * programming error upstream), or JSON over REPRODUCTION_JSON_MAX_BYTES.
+ * Keys in a fixed order, no indentation.
+ */
+export function buildReproductionInfo(
+  req: ExportReproductionRequest,
+  appVersion: string
+): { info: ReproductionInfo; json: string } | { error: string } {
+  if (typeof req.lookHash !== 'string' || !/^[0-9a-f]{64}$/.test(req.lookHash)) return { error: 'the look hash is not a SHA-256 hex digest' };
+  if (typeof req.baselineExposureEV !== 'number' || !Number.isFinite(req.baselineExposureEV)) {
+    return { error: 'baselineExposureEV is not a finite number' };
+  }
+  const info: ReproductionInfo = { appVersion: String(appVersion), lookHash: req.lookHash, baselineExposureEV: req.baselineExposureEV };
+  const json = JSON.stringify(info);
+  const bytes = new TextEncoder().encode(json).length;
+  if (bytes > REPRODUCTION_JSON_MAX_BYTES) return { error: `the JSON is ${bytes} bytes, over the ${REPRODUCTION_JSON_MAX_BYTES}-byte limit` };
+  return { info, json };
+}
+
+/** The reproduction JSON as the one XMP property carrying it. */
+export function reproductionXmpProperties(json: string): XmpProperty[] {
+  return [{ ns: XMP_NS_REPRODUCTION, name: XMP_REPRODUCTION_PROPERTY, value: json }];
 }
