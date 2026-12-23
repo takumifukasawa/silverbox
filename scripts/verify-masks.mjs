@@ -17,6 +17,13 @@
  *  8. Sidecar v3: save/reload; inline v2 fixture; unknown-key passthrough.
  *  9. Outputs: second named output wired differently; selector appears;
  *     switching changes readbackMean; export honors the selection.
+ * 11. Perspective (docs/spec/perspective.md item 9): with a non-zero
+ *     keystone the mask weight read back from the GPU (16-bit export of a
+ *     mask wired straight to the output, over a uniform image) matches the
+ *     stored anchor-space shape evaluated at each pixel centre by
+ *     scripts/lib/perspectiveRef.mjs within 2/255. The weight never depends
+ *     on the image, so the check holds whether or not the image itself is
+ *     perspective-resampled.
  */
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -25,6 +32,7 @@ import { mkdirSync, existsSync, readFileSync, statSync, writeFileSync, unlinkSyn
 import { _electron as electron } from 'playwright';
 import { ensureTestProjectEnv, lookPathFor } from './lib/testProject.mjs';
 import sharp from 'sharp';
+import { maskWeightRef, perspectiveFrameRef, srgbDecodeRef, uvToAnchorRef } from './lib/perspectiveRef.mjs';
 
 // never steal focus while the suite runs (see testMode in src/main/index.ts)
 process.env.SILVERBOX_TEST = '1';
@@ -811,6 +819,106 @@ try {
   );
   await page.keyboard.press('Escape');
   await page.mouse.up();
+
+  // ---------------------------------------------------------------------
+  console.log('verify-masks (11. perspective: GPU mask weight == stored anchor-space shape, within 2/255):');
+  {
+    const PERSP_TOLERANCE = 2 / 255;
+    const IMG = { width: 300, height: 200 };
+    await page.evaluate(() => window.__debug.addLocalAdjustment());
+    const gPersp = await graphState();
+    const perspMaskId = gPersp.nodes.filter((n) => n.kind === 'mask').at(-1).id;
+    // renderToPixels renders the FIRST output node in doc order
+    const firstOutId = gPersp.nodes.find((n) => n.kind === 'output').id;
+    await page.evaluate(([m, o]) => window.__debug.connectEdge(m, o), [perspMaskId, firstOutId]);
+    const geomOf = (p) => ({
+      crop: p.crop ?? { x: 0, y: 0, w: 1, h: 1 },
+      angle: p.angle ?? 0,
+      orientation: p.orientation ?? { quarterTurns: 0, flipH: false },
+      perspective: { vertical: p.v, horizontal: p.h },
+    });
+    const cases = [
+      {
+        name: 'radial, vertical + horizontal + angle + crop, feather 0.3',
+        geometry: geomOf({ v: 45, h: -30, angle: 6, crop: { x: 0.08, y: 0.1, w: 0.8, h: 0.75 } }),
+        shape: { type: 'radial', mode: 'add', cx: 0.45, cy: 0.55, radius: 0.25, feather: 0.3, invert: false },
+      },
+      {
+        name: 'linear inverted, horizontal only, feather 0.05',
+        geometry: geomOf({ v: 0, h: 70 }),
+        shape: { type: 'linear', mode: 'add', x0: 0.2, y0: 0.3, x1: 0.8, y1: 0.6, feather: 0.05, invert: true },
+      },
+      {
+        name: 'radial, 90° turn + flip + crop, feather 0 (pixels within 1 px of the edge excluded)',
+        geometry: geomOf({ v: -60, h: 25, angle: -3, crop: { x: 0.1, y: 0.05, w: 0.7, h: 0.85 }, orientation: { quarterTurns: 1, flipH: true } }),
+        shape: { type: 'radial', mode: 'add', cx: 0.6, cy: 0.4, radius: 0.2, feather: 0, invert: false },
+      },
+    ];
+    for (const c of cases) {
+      await page.evaluate((g) => window.__debug.setGeometry(g), c.geometry);
+      await setMaskShape(perspMaskId, c.shape);
+      const out = await page.evaluate(async ({ width, height }) => {
+        const data = new Float32Array(width * height * 4).fill(0.4);
+        for (let i = 3; i < data.length; i += 4) data[i] = 1;
+        const r = await window.__debug.exportPixelsForVerify({ bits: 16, colorSpace: 'srgb', image: { data, width, height } });
+        return { data: Array.from(r.data), width: r.width, height: r.height };
+      }, IMG);
+      const f = perspectiveFrameRef(c.geometry, IMG.width, IMG.height);
+      const { width: w, height: h } = out;
+      const expectedAt = (x, y) => {
+        const a = uvToAnchorRef(f, (x + 0.5) / w, (y + 0.5) / h);
+        return a ? maskWeightRef(f, c.shape, a[0], a[1]) : 0;
+      };
+      const hard = c.shape.feather === 0;
+      let maxErr = 0;
+      let worst = null;
+      let compared = 0;
+      let partial = 0;
+      let ones = 0;
+      for (let y = 0; y < h; y++) {
+        for (let x = 0; x < w; x++) {
+          const e = expectedAt(x, y);
+          if (hard) {
+            // feather 0: a pixel within 1 px of the edge may sit on either side
+            let edge = false;
+            for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+              if (Math.abs(expectedAt(x + dx, y + dy) - e) > 0.5) edge = true;
+            }
+            if (edge) continue;
+          }
+          const got = srgbDecodeRef(out.data[(y * w + x) * 3] / 65535);
+          const err = Math.abs(got - e);
+          compared++;
+          if (e > 0.02 && e < 0.98) partial++;
+          if (e > 0.98) ones++;
+          if (err > maxErr) {
+            maxErr = err;
+            worst = { x, y, got, expected: e };
+          }
+        }
+      }
+      check(`perspective mask: ${c.name} — max |GPU − reference| ≤ 2/255`, maxErr <= PERSP_TOLERANCE && compared > w * h * 0.8, {
+        maxErr255: maxErr * 255,
+        worst,
+        compared,
+        total: w * h,
+      });
+      check(`perspective mask: ${c.name} — the shape is inside the frame (has full-weight pixels${hard ? '' : ' and a feather band'})`, ones > 50 && (hard || partial > 50), {
+        ones,
+        partial,
+      });
+    }
+    const shaderErrs = await page.evaluate(() => window.__debug.shaderErrors());
+    check('no shader compile errors after the perspective mask pass', Object.keys(shaderErrs).length === 0, shaderErrs);
+    await page.evaluate(() =>
+      window.__debug.setGeometry({
+        crop: { x: 0, y: 0, w: 1, h: 1 },
+        angle: 0,
+        orientation: { quarterTurns: 0, flipH: false },
+        perspective: { vertical: 0, horizontal: 0 },
+      })
+    );
+  }
 
   check('no page errors across the masks-milestone checks', pageErrors.length === 0, pageErrors);
 } finally {
