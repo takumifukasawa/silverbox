@@ -40,12 +40,7 @@ export const EXCEPTIONS = [
  * docs/plans/active/vernia-ui.md). Each file is on its own line so parallel tasks lower their own
  * entries without conflicts; delete a line when its file reaches 0 everywhere. Never raise one.
  */
-export const PENDING = {
-  'src/renderer/styles/toolbar.css': { elements: 0, imports: 0, colors: 38 },
-  'src/renderer/ui/PresetsMenu.tsx': { elements: 11, imports: 0, colors: 0 },
-  'src/renderer/ui/SharedLookMenu.tsx': { elements: 7, imports: 0, colors: 0 },
-  'src/renderer/ui/Toolbar.tsx': { elements: 37, imports: 0, colors: 5 },
-};
+export const PENDING = {};
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const { failures } = checkFiles(root, listFiles(root), { exceptions: EXCEPTIONS, pending: PENDING });

@@ -330,6 +330,8 @@ try {
   await openPublishDialog();
   await confirmPublish();
   await waitFor(() => hasSharedLook(slug) && devOfShared(readSharedLook(slug)).basic.contrast === 33);
+  // The undo entry is pushed only after the look file is written, so the file alone is not enough to wait for.
+  await waitFor(async () => (await undoState()).undo.length > undoDepthBeforeCheck2);
   const undoDepthRightAfterPublish = (await undoState()).undo.length;
   check('publish pushed exactly one undo entry', undoDepthRightAfterPublish === undoDepthBeforeCheck2 + 1, { before: undoDepthBeforeCheck2, after: undoDepthRightAfterPublish });
   // Give the shared-looks watch's own debounce (~150ms) + a wide margin to

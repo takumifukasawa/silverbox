@@ -64,7 +64,7 @@ try {
   const compareState = () => page.evaluate(() => window.__debug.compareState());
   const mainMean = () => page.evaluate(() => window.__debug.readbackMean());
   const compareMean = () => page.evaluate(() => window.__debug.compareReadbackMean());
-  const isActive = (testid) => page.locator(`[data-testid="${testid}"]`).evaluate((el) => el.classList.contains('active'));
+  const isActive = (testid) => page.locator(`[data-testid="${testid}"]`).evaluate((el) => el.getAttribute('aria-pressed') === 'true');
 
   // -------------------------------------------------------------------
   console.log('verify-compare (1. toolbar toggle shows the compare pane, synced view transforms):');
@@ -263,7 +263,7 @@ try {
     crop: await isActive('crop-toggle'),
   });
   await page.locator('[data-testid="spots-toggle"]').click();
-  check('activating spots deactivates compare', (await page.locator('[data-testid="spots-toggle"]').evaluate((el) => el.classList.contains('active'))) && !(await compareState()).mode, {
+  check('activating spots deactivates compare', (await page.locator('[data-testid="spots-toggle"]').evaluate((el) => el.getAttribute('aria-pressed') === 'true')) && !(await compareState()).mode, {
     spots: await isActive('spots-toggle'),
     compareMode: (await compareState()).mode,
   });
