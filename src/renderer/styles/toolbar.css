@@ -17,7 +17,7 @@
   gap: 2px;
 }
 
-.toolbar .vn-icon-btn > svg {
+.toolbar :is(.vn-btn, .vn-icon-btn) > svg {
   width: 12px;
   height: 12px;
 }
@@ -114,7 +114,7 @@
 }
 
 /* ---- menus: the only surfaces here with a shadow. The 1 px ring keeps the edge visible over a
-   panel of the same grey. The filmstrip's menus use .add-node-menu-list too. ---- */
+   panel of the same grey. ---- */
 
 .add-node-menu-backdrop {
   position: fixed;

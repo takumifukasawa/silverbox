@@ -57,6 +57,7 @@ import { ColorWheel } from './ColorWheel';
 import { createDefaultCustomShaderParams } from '../engine/graph/customShaderNode';
 import { ShaderEditor } from './ShaderEditor';
 import { ToneCurveEditor } from './ToneCurveEditor';
+import { capitalized } from './labels';
 import { showAcrLookOption } from './profileSourceOptions';
 import { Button, Checkbox, IconButton, ParamField, ParamRow, Row, Section, Segmented, Select, TextField, type ParamDef } from './kit';
 
@@ -254,7 +255,7 @@ function HslSection({ node, params }: { node: GraphNode; params: DevelopParams }
           nodeId={node.id}
           def={{
             key: `hsl.${band}.${channel}`,
-            label: band,
+            label: capitalized(band),
             min: -100,
             max: 100,
             step: 1,
@@ -298,7 +299,7 @@ function BwSection({ node, params }: { node: GraphNode; params: DevelopParams })
             nodeId={node.id}
             def={{
               key: `bw.mix.${i}`,
-              label: band,
+              label: capitalized(band),
               min: -100,
               max: 100,
               step: 1,
@@ -369,7 +370,7 @@ function BaseToneSelect({ nodeId, profile }: { nodeId: string; profile: ProfileP
   };
   return (
     <>
-      <Row label="Base tone">
+      <Row label="Base Tone">
         <span className="base-tone-menu">
           <Button
             className="base-tone-button"
@@ -721,7 +722,7 @@ function CustomShaderInspector({ node }: { node: GraphNode }) {
 
   return (
     <>
-      <div className="inspector-title">customShader — {node.id}</div>
+      <div className="inspector-title">Custom Shader — {node.id}</div>
       <Section title="Parameters">
         {shader.params.map((p) => (
           <div key={p.name} className="shader-param-row">
@@ -738,7 +739,7 @@ function CustomShaderInspector({ node }: { node: GraphNode }) {
         <div className="shader-add-param-row">
           <TextField
             aria-label="Parameter name"
-            placeholder="name"
+            placeholder="Name"
             value={draft.name}
             data-testid="shader-param-name"
             onChange={(ev) => setDraft({ ...draft, name: ev.target.value })}
@@ -754,7 +755,7 @@ function CustomShaderInspector({ node }: { node: GraphNode }) {
             />
           ))}
           <Button onClick={add} disabled={draft.name.trim() === ''} data-testid="shader-param-add">
-            +Add
+            + Add
           </Button>
         </div>
         {addError && <div className="inspector-error-text inspector-error-text--block">{addError}</div>}
@@ -1100,7 +1101,7 @@ function RepairSheetSection({ spotCount }: { spotCount: number }) {
   );
 }
 
-const EXPORT_METADATA = ['all', 'minimal', 'none'].map((id) => ({ id, label: id }));
+const EXPORT_METADATA = ['all', 'minimal', 'none'].map((id) => ({ id, label: capitalized(id) }));
 const EXPORT_COLOR_SPACES = [
   { id: 'srgb', label: 'sRGB' },
   { id: 'p3', label: 'Display P3' },
@@ -1170,7 +1171,7 @@ function ExportOverridesSection({ node }: { node: GraphNode }) {
   };
 
   return (
-    <Section title="Export overrides">
+    <Section title="Export Overrides">
       <OverrideRow
         name="quality"
         label="Quality"
@@ -1188,15 +1189,15 @@ function ExportOverridesSection({ node }: { node: GraphNode }) {
       </OverrideRow>
       <OverrideRow
         name="maxdim"
-        label="Long edge"
+        label="Long Edge"
         enabled={'maxDim' in overrides}
         onToggle={(on) => toggle('maxDim', on, dialogDefaults.maxDim)}
       >
         {'maxDim' in overrides && (
           <TextField
             numeric
-            aria-label="Long edge"
-            placeholder="full"
+            aria-label="Long Edge"
+            placeholder="Full"
             data-testid="export-override-maxdim"
             value={overrides.maxDim ?? ''}
             onChange={(ev) => {
@@ -1229,13 +1230,13 @@ function ExportOverridesSection({ node }: { node: GraphNode }) {
       </OverrideRow>
       <OverrideRow
         name="colorspace"
-        label="Color space"
+        label="Color Space"
         enabled={'colorSpace' in overrides}
         onToggle={(on) => toggle('colorSpace', on, dialogDefaults.colorSpace)}
       >
         {overrides.colorSpace !== undefined && (
           <Segmented
-            aria-label="Color space"
+            aria-label="Color Space"
             data-testid="export-override-colorspace"
             items={EXPORT_COLOR_SPACES}
             value={overrides.colorSpace}
@@ -1259,7 +1260,7 @@ function ExportOverridesSection({ node }: { node: GraphNode }) {
           >
             {EXPORT_SHARPEN_VALUES.map((v) => (
               <option key={v} value={v}>
-                {v}
+                {capitalized(v)}
               </option>
             ))}
           </Select>
@@ -1275,7 +1276,7 @@ function OutputInspector({ node }: { node: GraphNode }) {
   const sessionRef = useRef<number | null>(null);
   return (
     <>
-      <div className="inspector-title">Output: sRGB-encoded display.</div>
+      <div className="inspector-title" title="sRGB-encoded display">Output</div>
       <Section title="Output">
         <Row label="Name">
           <TextField
@@ -1320,8 +1321,8 @@ function ImageInspector({ node }: { node: GraphNode }) {
   };
   return (
     <>
-      <div className="inspector-title">Image: composite with / mask by another file.</div>
-      <Section title="Referenced file">
+      <div className="inspector-title" title="Another file, to composite with or to mask by">Image</div>
+      <Section title="Referenced File">
         <Row label="File">
           <span className="inspector-file" title={path || 'No file chosen'} data-testid="image-node-filename">
             {path ? imageBaseName(path) : 'No file chosen'}
@@ -1362,7 +1363,7 @@ function ExternalInspector({ node }: { node: GraphNode }) {
   const sessionRef = useRef<number | null>(null);
   return (
     <>
-      <div className="inspector-title">External: run a command over this node's input.</div>
+      <div className="inspector-title" title="Runs a command over this node's input">External</div>
       <Section title="Command">
         <div className="inspector-row">
           <TextField
@@ -1380,13 +1381,17 @@ function ExternalInspector({ node }: { node: GraphNode }) {
           />
         </div>
         <div className="inspector-hint">
-          {'{in}'} / {'{out}'} are replaced with temp file paths; split on whitespace, no shell (double-quote a token to
-          keep spaces in it, e.g. "my tool" {'{in}'} --out {'{out}'}). Runs an external command — expect seconds, not
-          milliseconds. The tool must write its result back as 8-BIT output, CLAMPED to 0–255 (gmic needs -cut 0,255
-          before the {'{out}'},uint8 suffix — its cast wraps out-of-range values into colored speckles, and this build
-          cannot read back 16-bit or float TIFF).
+          {'{in}'} and {'{out}'} become temp file paths. No shell: double-quote a token to keep its spaces. The tool must
+          write 8-bit output clamped to 0–255 (gmic: -cut 0,255 before the {'{out}'},uint8 suffix).
         </div>
-        <div className="inspector-row">
+        <div
+          className="inspector-row"
+          title={
+            params.encoded
+              ? 'sRGB-encoded TIFF round trip (what most external denoisers expect)'
+              : 'Linear Rec.2020 TIFF round trip (for a color-space-aware tool; highlights above 1.0 clip at this boundary)'
+          }
+        >
           <Checkbox
             data-testid="external-node-encoded"
             checked={params.encoded}
@@ -1394,11 +1399,6 @@ function ExternalInspector({ node }: { node: GraphNode }) {
           >
             Encoded (sRGB)
           </Checkbox>
-        </div>
-        <div className="inspector-hint">
-          {params.encoded
-            ? 'sRGB-encoded TIFF round trip (what most external denoisers expect).'
-            : 'Linear Rec.2020 TIFF round trip (for a color-space-aware tool; highlights above 1.0 clip at this boundary).'}
         </div>
       </Section>
       {needsConfirm && (
@@ -1471,22 +1471,19 @@ function DenoiseInspector({ node }: { node: GraphNode }) {
   const params = node.denoise ?? defaultDenoiseParams();
   return (
     <>
-      <div className="inspector-title">Denoise: in-engine ML noise reduction (NAFNet).</div>
+      <div className="inspector-title" title="In-engine ML noise reduction (NAFNet)">Denoise</div>
       <Section title="Strength">
         <SessionParamRow
+          title="How much of the denoised result to blend in (0 = off). A run takes seconds"
           testId="denoise-node-strength"
           def={{ label: 'Strength', min: 0, max: 100, step: 1, default: 0 }}
           value={params.strength}
           sessionKey={`denoise-strength:${node.id}`}
           commit={(v, key) => setDenoiseStrength(node.id, v, key)}
         />
-        <div className="inspector-hint">
-          0 = off (bit-exact pass-through). Blends the full-strength denoised result over this node's input —
-          non-realtime (tiled ONNX Runtime inference over the linear working image, expect seconds).
-        </div>
       </Section>
       {needsConsent && (
-        <Section title="Model download">
+        <Section title="Model Download">
           <div className="inspector-notice" data-testid="denoise-node-consent-notice">
             This node needs the NAFNet denoise model (~{denoiseModelSizeLabel()}), downloaded once and reused by every
             doc — never fetched without this explicit click.
@@ -1547,7 +1544,7 @@ function LutInspector({ node }: { node: GraphNode }) {
   };
   return (
     <>
-      <div className="inspector-title">LUT: 所有する .cube フィルムシミュレーション／クリエイティブ LUT を適用。</div>
+      <div className="inspector-title" title="所有する .cube フィルムシミュレーション／クリエイティブ LUT を適用">LUT</div>
       <Section title="参照ファイル">
         <Row label="ファイル">
           <span className="inspector-file" title={lut.path || '未選択'} data-testid="lut-node-filename">
@@ -1566,9 +1563,9 @@ function LutInspector({ node }: { node: GraphNode }) {
         )}
       </Section>
       <Section title="入力色空間">
-        <Row label="Input space">
+        <Row label="Input Space">
           <Segmented
-            aria-label="Input space"
+            aria-label="Input Space"
             data-testid="lut-node-input-space"
             items={LUT_INPUT_SPACES}
             value={lut.inputSpace}
@@ -1605,8 +1602,9 @@ function LutInspector({ node }: { node: GraphNode }) {
 function LocalToneInspector({ node }: { node: GraphNode }) {
   const setLocalToneParams = useAppStore((s) => s.setLocalToneParams);
   const p = node.localtone ?? defaultLocalToneParams();
-  const row = (key: 'shadows' | 'highlights' | 'sigmaR' | 'amount', def: ParamDef) => (
+  const row = (key: 'shadows' | 'highlights' | 'sigmaR' | 'amount', def: ParamDef, title?: string) => (
     <SessionParamRow
+      title={title}
       testId={`localtone-node-${key}`}
       def={def}
       value={p[key]}
@@ -1616,25 +1614,16 @@ function LocalToneInspector({ node }: { node: GraphNode }) {
   );
   return (
     <>
-      <div className="inspector-title">
-        Local Tone (experimental): scene-relative shadows/highlights — locality-aware, halo-resistant.
+      <div className="inspector-title" title="Scene-relative shadows and highlights: locality-aware, halo-resistant">
+        Local Tone (experimental)
       </div>
       <Section title="Shadows / Highlights">
-        {row('shadows', { label: 'Shadows', min: 0, max: 100, step: 1, default: 0 })}
-        {row('highlights', { label: 'Highlights', min: -100, max: 0, step: 1, default: 0 })}
-        <div className="inspector-hint">
-          Shadows lifts pixels reading LOCALLY dark relative to the whole scene; Highlights crushes pixels reading
-          locally bright — both are relative to the image's own global reference, not the pixel's absolute value
-          (see docs/research/local-adaptive-tone.md's E1 measurements).
-        </div>
+        {row('shadows', { label: 'Shadows', min: 0, max: 100, step: 1, default: 0 }, 'Lifts pixels that are dark for their surroundings, relative to the whole scene (0 = off)')}
+        {row('highlights', { label: 'Highlights', min: -100, max: 0, step: 1, default: 0 }, 'Darkens pixels that are bright for their surroundings, relative to the whole scene (0 = off)')}
       </Section>
       <Section title="Advanced">
-        {row('sigmaR', { label: 'Local radius', unit: 'px', min: 1, max: 8, step: 0.1, default: LOCALTONE_SIGMA_R_DEFAULT })}
-        {row('amount', { label: 'Amount', min: 0, max: 1, step: 0.01, default: 1 })}
-        <div className="inspector-hint">
-          shadows=highlights=0 or amount=0 is a bit-exact pass-through — this node only affects the render once a
-          slider above is moved.
-        </div>
+        {row('sigmaR', { label: 'Local Radius', unit: 'px', min: 1, max: 8, step: 0.1, default: LOCALTONE_SIGMA_R_DEFAULT })}
+        {row('amount', { label: 'Amount', min: 0, max: 1, step: 0.01, default: 1 }, '0 = this node changes nothing')}
       </Section>
     </>
   );

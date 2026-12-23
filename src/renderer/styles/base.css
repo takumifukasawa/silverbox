@@ -30,28 +30,6 @@ body {
   user-select: none;
 }
 
-/* Buttons the screens have not moved to the kit yet. `:where()` keeps vernia-ui's own buttons
-   (class vn-*) out without raising the specificity, so every screen rule that overrides a plain
-   button still wins. */
-button:where(:not([class*='vn-'])) {
-  background: var(--vn-control);
-  color: var(--vn-text);
-  border: 1px solid var(--vn-control);
-  border-radius: var(--vn-radius);
-  padding: 5px 14px;
-  font: inherit;
-  cursor: pointer;
-}
-
-button:where(:not([class*='vn-'])):hover:not(:disabled) {
-  background: var(--vn-control-hover);
-}
-
-button:where(:not([class*='vn-'])):disabled {
-  opacity: 0.5;
-  cursor: default;
-}
-
 /* ---- layout ---- */
 
 .app-layout {

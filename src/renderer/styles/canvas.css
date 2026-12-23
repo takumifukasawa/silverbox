@@ -576,6 +576,7 @@
 .crop-controls .param-row,
 .spot-controls .param-row {
   display: flex;
+  min-height: 0;
   padding: 0;
 }
 

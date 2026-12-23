@@ -25,7 +25,7 @@ export function Section({ title, children, badge }: SectionProps) {
           </span>
         )}
       </div>
-      {open && <div className="inspector-section-body">{children}</div>}
+      {open && <div>{children}</div>}
     </div>
   );
 }

@@ -2,7 +2,9 @@ import { useEffect, useRef, useState } from 'react';
 import { useAppStore } from '../store/appStore';
 import { parsePresetFile, type ParsedPreset } from '../engine/graph/presetDoc';
 import { FamilyScopeDialog } from './FamilyScopeDialog';
+import { keepInWindow } from './keepInWindow';
 import { Button, TextField } from './kit';
+import { CaretIcon } from './toolbarIcons';
 
 /** Debounce for the hover-preview fetch/render (round-7 UX pack G §4) — long
  *  enough that skimming past several rows doesn't trigger a full-graph render
@@ -184,12 +186,13 @@ export function PresetsMenu() {
         tip="Save/apply a whole-look develop preset (a JSON file under presets/, git-shareable)"
         onClick={() => setOpen(!open)}
       >
-        Presets ▾
+        Presets
+        <CaretIcon />
       </Button>
       {open && (
         <>
           <div className="add-node-menu-backdrop" onClick={() => setOpen(false)} />
-          <div className="presets-menu-list" data-testid="presets-menu">
+          <div ref={keepInWindow} className="presets-menu-list" data-testid="presets-menu">
             <div className="preset-rows" data-testid="preset-select" role="listbox" title="Saved develop presets — hover to preview">
               {presets.length === 0 && <div className="preset-row preset-row--empty">No presets saved</div>}
               {presets.map((p) => (
@@ -283,7 +286,7 @@ export function PresetsMenu() {
             <div className="presets-menu-row">
               <TextField
                 aria-label="Preset name"
-                placeholder="preset name"
+                placeholder="Preset name"
                 value={saveName}
                 data-testid="preset-save-name"
                 onChange={(ev) => setSaveName(ev.target.value)}

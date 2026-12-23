@@ -21,7 +21,7 @@
 | 新しい画像 open が古い open に優先する | `OpenSession` と unit test。GPU・ファイル書き込みへのキャンセル保証は個別実装 |
 | アプリ設定の更新は順に永続化し、成功した値をキャッシュする | main の設定更新キューと `settings.test.ts` |
 | sidecar と project manifest の置換は同一ファイルシステムで atomic rename する | 各 main handler。複数書き込み間の順序は呼び出し箇所ごとに要確認 |
-| kit の外で生の `<button>` / `<input>` / `<select>` と vernia-ui の import を使わず、`tokens.css` と `kit/theme.ts` の外に色を書かない | `scripts/check-ui-kit.mjs`（fast 検査）。残りは `PENDING`、意図した例外は `EXCEPTIONS` に理由付きで書く |
+| kit の外で生の `<button>` / `<input>` / `<select>` と vernia-ui の import を使わず、`tokens.css` と `kit/theme.ts` の外に色を書かない | `scripts/check-ui-kit.mjs`（fast 検査）。意図した例外だけを `EXCEPTIONS` に理由付きで書く |
 | store 分割後の slice 同士に直接依存を作らない | 作業ブランチの `scripts/check-store-slices.sh`。分割計画は [store-split](plans/active/store-split.md) |
 
 設計リスクと対応順は [architecture-audit.md](architecture-audit.md) を参照。

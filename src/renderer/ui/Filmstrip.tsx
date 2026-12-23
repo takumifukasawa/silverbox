@@ -12,6 +12,7 @@ import {
   type RenderPlan,
 } from '../engine/graph/graphDoc';
 import { stripSpatialDevelopParams } from '../engine/graph/developNode';
+import { keepInWindow } from './keepInWindow';
 import { Button, Select } from './kit';
 
 /**
@@ -382,7 +383,7 @@ function FilmstripCell({
         // .flag-glyph--pick/--reject rule (styles/base.css) also used by the
         // toolbar's own flag button (UX pack item 3) — one rule, not a copy.
         <span
-          className={`filmstrip-flag flag-glyph flag-glyph--${entry.flag}`}
+          className={`filmstrip-flag flag-glyph--${entry.flag}`}
           data-testid="filmstrip-flag"
           data-flag={entry.flag}
           title={entry.flag === 'pick' ? 'Pick' : 'Reject'}
@@ -395,6 +396,7 @@ function FilmstripCell({
         <>
           <div className="filmstrip-popup-backdrop" onClick={() => setMenuPos(null)} />
           <div
+            ref={keepInWindow}
             className="filmstrip-popup filmstrip-cell-menu"
             data-testid="filmstrip-cell-menu"
             style={{ position: 'fixed', left: menuPos.x, top: menuPos.y, transform: 'translateY(-100%)' }}
@@ -415,7 +417,8 @@ function FilmstripCell({
       )}
       {outputPopoverPos && entry.outputs && (
         <div
-          className="filmstrip-popup filmstrip-output-popover"
+          ref={keepInWindow}
+          className="filmstrip-popup"
           data-testid="filmstrip-output-popover"
           style={{ position: 'fixed', left: outputPopoverPos.x, top: outputPopoverPos.y, transform: 'translateY(-100%)' }}
           onMouseLeave={() => setOutputPopoverPos(null)}
@@ -457,7 +460,7 @@ function RatingFilter({ value, onChange }: { value: number; onChange: (rating: n
         value={value}
         onChange={(ev) => onChange(Number(ev.target.value))}
       >
-        <option value={0}>All</option>
+        <option value={0}>All ratings</option>
         {Array.from({ length: MAX_RATING }, (_, i) => i + 1).map((n) => (
           <option key={n} value={n}>
             {'★'.repeat(n)}+
@@ -488,7 +491,7 @@ function FlagFilter({ value, onChange }: { value: FlagFilterValue; onChange: (va
         value={value}
         onChange={(ev) => onChange(ev.target.value as FlagFilterValue)}
       >
-        <option value="all">All</option>
+        <option value="all">All flags</option>
         <option value="hideRejected">Hide rejected</option>
         <option value="picksOnly">Picks only</option>
       </Select>

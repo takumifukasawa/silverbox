@@ -301,6 +301,11 @@
   color: var(--vn-text);
 }
 
+:is(.op-node-eye, .op-node-bypass) > svg {
+  width: 12px;
+  height: 12px;
+}
+
 /* Image node (composite/mask-by-another-file feature): missing/unreadable
    referenced-file badge — graphBroken-style notice, not a hard error. */
 .op-node-badge {

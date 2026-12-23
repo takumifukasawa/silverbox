@@ -115,7 +115,7 @@ export function InspectorSplitter({
 }) {
   return (
     <div
-      className="panel-splitter panel-splitter--vertical"
+      className="panel-splitter--vertical"
       data-testid="inspector-splitter"
       role="separator"
       aria-orientation="vertical"

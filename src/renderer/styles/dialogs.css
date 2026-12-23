@@ -188,11 +188,6 @@
   margin-top: var(--vn-gap-control);
 }
 
-/* Cancel left, confirm right */
-.family-scope-confirm {
-  margin-left: auto;
-}
-
 /* ---- SidecarDiffDialog (git-native completion brief §1): wider than the default frame since
    diff lines run long, with its own scrollable line list ---- */
 

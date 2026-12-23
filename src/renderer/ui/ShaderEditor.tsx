@@ -69,7 +69,7 @@ export function ShaderEditor({ nodeId, src }: { nodeId: string; src: string }) {
         </pre>
       ) : (
         <div className="shader-status-ok" data-testid="shader-status-ok">
-          compiled ✓
+          Compiled ✓
         </div>
       )}
     </div>

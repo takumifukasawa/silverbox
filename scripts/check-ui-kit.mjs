@@ -35,15 +35,8 @@ export const EXCEPTIONS = [
   },
 ];
 
-/**
- * Counts left on the screens that have not moved to the kit yet (T02-T06 of
- * docs/plans/active/vernia-ui.md). Each file is on its own line so parallel tasks lower their own
- * entries without conflicts; delete a line when its file reaches 0 everywhere. Never raise one.
- */
-export const PENDING = {};
-
 const root = fileURLToPath(new URL('..', import.meta.url));
-const { failures } = checkFiles(root, listFiles(root), { exceptions: EXCEPTIONS, pending: PENDING });
+const { failures } = checkFiles(root, listFiles(root), { exceptions: EXCEPTIONS });
 if (failures.length > 0) {
   console.log(`check-ui-kit: ${failures.length} problem(s)\n`);
   for (const f of failures) console.log(`FAIL ${f}\n`);
