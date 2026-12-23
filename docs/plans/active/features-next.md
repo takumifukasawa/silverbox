@@ -95,3 +95,4 @@
 - 2026-12-23: `feat/vernia-ui`（`26330c6`、T01）を merge。画面のタスクの前提だった vernia-ui の T02〜T07 をこのセッションで引き継いだ（`vernia-ui.md` の進捗を参照）。
 - 2026-12-23: vernia-ui の T02〜T06 を取り込み、画面タスクを開始。F4a・F6a・K6 は worktree で並列に進めている。
 - 2026-12-23: F5（Effects の Roughness の行）と、合成モードの Inspector の欄（E8、`setBlendMode`）が完了。知らないモードは名前を出したまま残し、選び直すまで書き換えない。`verify:blendmodes` 35、`verify:grain` 19、`verify:effects` 19 項目が通過（Effects の行数の期待値は 7 から 8 に変更）。
+- 2026-12-23: F6a 完了。`verify:nodeeditor-ux` 58 項目。手触り確認で見てもらう点: 縮小の下限を 0.5 から 0.2 に広げた（全体を表示するため。ホイールでも前より縮小できる）、線を選ぶと Inspector からノードが外れる、フォーカスしたノードを矢印キーで動かす動き（保存されていなかった）をやめた。ツールバーの「Delete node」は選んだ全部を消す形に F6b で直す。
