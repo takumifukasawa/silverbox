@@ -10,6 +10,7 @@
 | ファイル | 範囲 | 状態 |
 |---|---|---|
 | [features-next.md](features-next.md) | 一括書き出し、書き出し設定の表示、グレイン、ノードエディタ | 合意済 |
+| [features-next-2.md](features-next-2.md) | 合成モード、出力シャープ、16-bit TIFF、再現情報 | 草案 |
 | | | 草案 / 合意済 / 実装済 |
 
 ## 1 つの spec の書き方
