@@ -1,3 +1,6 @@
+import { circleOutline, hasPerspective, outputPointerToAnchor, outputRadiusToAnchor } from '../engine/graph/anchorSpace';
+import type { GeometryParams } from '../engine/graph/graphDoc';
+import { areaPath } from './outlinePath';
 import type { ViewportState } from './useCanvasViewport';
 
 interface Props {
@@ -10,6 +13,10 @@ interface Props {
   view: ViewportState;
   canvasWidth: number;
   canvasHeight: number;
+  /** The committed input-node geometry + decoded oriented dims: with perspective the circles are drawn as the photo's. */
+  geometry: GeometryParams;
+  orientedWidth: number;
+  orientedHeight: number;
 }
 
 /**
@@ -21,13 +28,30 @@ interface Props {
  * MaskDrawOverlay. Solid circle at dst (fixed), dashed circle at src
  * (follows the cursor), thin connector line between them.
  */
-export function SpotDrawOverlay({ dst, src, radius, view, canvasWidth, canvasHeight }: Props) {
+export function SpotDrawOverlay({
+  dst,
+  src,
+  radius,
+  view,
+  canvasWidth,
+  canvasHeight,
+  geometry,
+  orientedWidth,
+  orientedHeight,
+}: Props) {
   const maxDim = Math.max(canvasWidth, canvasHeight);
   const rPx = radius * maxDim;
   const dstX = dst.x * canvasWidth;
   const dstY = dst.y * canvasHeight;
   const srcX = src.x * canvasWidth;
   const srcY = src.y * canvasHeight;
+  /** The true outline around a canvas point, of the circle a commit would store. */
+  const trueArea = (at: { x: number; y: number }) => {
+    const c = outputPointerToAnchor(at.x, at.y, geometry, orientedWidth, orientedHeight);
+    const r = outputRadiusToAnchor(radius, geometry, orientedWidth, orientedHeight);
+    const canvas = { width: canvasWidth, height: canvasHeight };
+    return areaPath(circleOutline(c.x, c.y, r, geometry, orientedWidth, orientedHeight, canvas, view.scale).area);
+  };
   return (
     <svg
       className="spot-draw-overlay"
@@ -37,8 +61,17 @@ export function SpotDrawOverlay({ dst, src, radius, view, canvasWidth, canvasHei
       style={{ transform: `translate(${view.tx}px, ${view.ty}px) scale(${view.scale})` }}
     >
       <line className="spot-draw-overlay-connector" x1={dstX} y1={dstY} x2={srcX} y2={srcY} />
-      <circle className="spot-draw-overlay-dst" cx={dstX} cy={dstY} r={rPx} />
-      <circle className="spot-draw-overlay-src" cx={srcX} cy={srcY} r={rPx} />
+      {hasPerspective(geometry) ? (
+        <>
+          <path className="spot-draw-overlay-dst" d={trueArea(dst)} />
+          <path className="spot-draw-overlay-src" d={trueArea(src)} />
+        </>
+      ) : (
+        <>
+          <circle className="spot-draw-overlay-dst" cx={dstX} cy={dstY} r={rPx} />
+          <circle className="spot-draw-overlay-src" cx={srcX} cy={srcY} r={rPx} />
+        </>
+      )}
     </svg>
   );
 }

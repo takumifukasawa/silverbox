@@ -1,5 +1,8 @@
 import type { ViewportState } from './useCanvasViewport';
-import { MaskShapePreview, type PreviewShape } from './MaskShapePreview';
+import { hasPerspective } from '../engine/graph/anchorSpace';
+import type { GeometryParams } from '../engine/graph/graphDoc';
+import type { MaskShape } from '../engine/graph/maskNode';
+import { MaskShapePerspectivePreview, MaskShapePreview, type PreviewShape } from './MaskShapePreview';
 
 interface Props {
   mode: 'radial' | 'linear';
@@ -9,6 +12,12 @@ interface Props {
   view: ViewportState;
   canvasWidth: number;
   canvasHeight: number;
+  /** The committed input-node geometry + decoded oriented dims. */
+  geometry: GeometryParams;
+  orientedWidth: number;
+  orientedHeight: number;
+  /** What pointerup would commit for this drag, in anchor space (CanvasView's drawnMaskShape). */
+  anchorShape: MaskShape;
 }
 
 /**
@@ -21,9 +30,22 @@ interface Props {
  * MaskShapePreview (UX pack C §5) — the SAME LR-style area rendering the
  * post-create MaskOverlay uses. The feather values match what pointerup
  * commits (radial 0.5, linear 0.3) so the preview reads the affected area, not
- * just an outline.
+ * just an outline. With perspective the preview is drawn from `anchorShape`
+ * instead: a drag then decides a circle on the PHOTO, whose outline passes
+ * under the pointer.
  */
-export function MaskDrawOverlay({ mode, start, current, view, canvasWidth, canvasHeight }: Props) {
+export function MaskDrawOverlay({
+  mode,
+  start,
+  current,
+  view,
+  canvasWidth,
+  canvasHeight,
+  geometry,
+  orientedWidth,
+  orientedHeight,
+  anchorShape,
+}: Props) {
   const maxDim = Math.max(canvasWidth, canvasHeight);
   const dxPx = (current.x - start.x) * canvasWidth;
   const dyPx = (current.y - start.y) * canvasHeight;
@@ -41,7 +63,19 @@ export function MaskDrawOverlay({ mode, start, current, view, canvasWidth, canva
       height={canvasHeight}
       style={{ transform: `translate(${view.tx}px, ${view.ty}px) scale(${view.scale})` }}
     >
-      <MaskShapePreview shape={shape} canvasWidth={canvasWidth} canvasHeight={canvasHeight} />
+      {hasPerspective(geometry) ? (
+        <MaskShapePerspectivePreview
+          shape={anchorShape}
+          geometry={geometry}
+          orientedWidth={orientedWidth}
+          orientedHeight={orientedHeight}
+          canvasWidth={canvasWidth}
+          canvasHeight={canvasHeight}
+          zoom={view.scale}
+        />
+      ) : (
+        <MaskShapePreview shape={shape} canvasWidth={canvasWidth} canvasHeight={canvasHeight} />
+      )}
       {mode === 'radial' && <circle className="mask-draw-overlay-center" cx={start.x * canvasWidth} cy={start.y * canvasHeight} r={3} />}
     </svg>
   );
