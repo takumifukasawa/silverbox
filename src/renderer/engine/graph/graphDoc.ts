@@ -885,7 +885,11 @@ export function sanitizeLens(raw: unknown, nodeId: string): LensParams {
   });
 }
 
-/** Wrapper-level keys `serializeGraphDoc`/`parseGraphDoc` know about; anything else round-trips verbatim (DESIGN §9). */
+/**
+ * Wrapper-level keys `serializeGraphDoc`/`parseGraphDoc` know about; anything
+ * else round-trips verbatim (DESIGN §9). `snapshots` is left out on purpose —
+ * it relies on that round trip (see snapshots.ts).
+ */
 const KNOWN_WRAPPER_KEYS = new Set(['schemaVersion', 'source', 'createdAt', 'updatedAt', 'rating', 'flag', 'photo', 'fingerprint', 'graph']);
 /** Node-level keys the schema knows about; anything else round-trips verbatim per node. */
 const KNOWN_NODE_KEYS = new Set([

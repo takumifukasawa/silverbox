@@ -14,6 +14,8 @@ import { MASK_KIND } from '../engine/graph/maskNode';
 import type { PreparedImage } from '../engine/decoder/decodeWorker';
 
 const files = new Map<string, string>();
+/** DCP files a profile refresh asked for. */
+const profileReads: string[] = [];
 /** Runs inside writeSidecar, before it resolves — for edits made while a save is in flight. */
 let duringWrite: (() => void) | null = null;
 
@@ -27,9 +29,18 @@ let duringWrite: (() => void) | null = null;
         duringWrite?.();
       },
       projectPhotosStatus: async () => [],
+      readFile: async (p: string) => {
+        profileReads.push(p);
+        throw new Error('no such file');
+      },
     } as Record<string, unknown>,
     { get: (t, k: string) => (k in t ? t[k] : async () => undefined) }
   ),
+};
+
+// a profile refresh mirrors its lattice into the render worker
+(globalThis as unknown as { Worker: unknown }).Worker = class {
+  postMessage(): void {}
 };
 
 const fakeImage: PreparedImage = { data: new Float32Array(4), width: 1, height: 1, fullWidth: 1, fullHeight: 1, flip: 0, decodeMs: 0 };
@@ -42,6 +53,7 @@ const disk = () => JSON.parse(files.get(LOOK)!) as { snapshots?: { name: string 
 beforeEach(() => {
   files.clear();
   duringWrite = null;
+  profileReads.length = 0;
   useAppStore.setState({
     imageStatus: 'ready',
     image: fakeImage,
@@ -105,6 +117,24 @@ describe('appStore snapshots', () => {
     st().applySnapshot(0);
     expect(st().graph.nodes.map((n) => n.id)).toEqual(['in', 'dev', 'out']);
     expect(st().selectedNodeId).toBeNull();
+  });
+
+  it('loads the camera profile a restored graph names, on apply and on its undo', async () => {
+    const withDcp = (dcpPath: string) => {
+      const g = structuredClone(defaultGraphDoc());
+      Object.assign(g.nodes.find((n) => n.kind === DEVELOP_KIND)!.develop!.profile, { source: 'dcp', dcpPath });
+      return g;
+    };
+    st().saveSnapshot('builtin');
+    useAppStore.setState({ graph: withDcp('/a.dcp') });
+    st().saveSnapshot('a');
+    useAppStore.setState({ graph: withDcp('/b.dcp') });
+    st().applySnapshot(1);
+    expect(profileReads).toEqual(['/a.dcp']);
+    await st().undo();
+    expect(profileReads).toEqual(['/a.dcp', '/b.dcp']);
+    st().applySnapshot(0);
+    expect(profileReads).toHaveLength(2); // the built-in profile needs no file
   });
 
   it('renames and deletes; refusals change nothing', () => {
