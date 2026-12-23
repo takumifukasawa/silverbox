@@ -18,12 +18,21 @@
  *  7. Cap: programmatically set 32 spots (setSpots debug hook), then a UI
  *     drag for a 33rd shows the toolbar cap notice and leaves the list at 32.
  *  8. Empty-list node present ⇒ still bit-exact identity (pass not emitted).
+ *  9. Perspective (docs/spec/perspective.md item 10): with a non-zero
+ *     keystone, every output pixel of a 16-bit export equals the pass's own
+ *     input (the same graph with the spot list empty) read at the position
+ *     scripts/lib/perspectiveRef.mjs computes — weight from the stored
+ *     anchor-space circle, clone source `anchor + (src − dst)` forward-mapped
+ *     and read at the nearest pixel — within 2/255. Expected values come
+ *     from that baseline readback, not from the image itself, so the check
+ *     holds whether or not the image is perspective-resampled.
  */
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { existsSync, readFileSync, unlinkSync } from 'node:fs';
 import { _electron as electron } from 'playwright';
 import { ensureTestProjectEnv, lookPathFor } from './lib/testProject.mjs';
+import { anchorToUvRef, perspectiveFrameRef, radialFalloffRef, srgbDecodeRef, uvToAnchorRef } from './lib/perspectiveRef.mjs';
 
 // never steal focus while the suite runs (see testMode in src/main/index.ts)
 process.env.SILVERBOX_TEST = '1';
@@ -959,6 +968,136 @@ try {
     { spotMode: (await spotState()).mode, radial: await isActive('add-local-adjustment-radial') }
   );
   await page.keyboard.press('Escape');
+
+  // ---------------------------------------------------------------------
+  console.log('verify-spots (9. perspective: cloned pixels come from anchor + (src − dst), forward-mapped, within 2/255):');
+  {
+    const PERSP_TOLERANCE = 2 / 255;
+    const IMG = { width: 300, height: 200 };
+    const gPersp = await graphState();
+    const firstOutId = gPersp.nodes.find((n) => n.kind === 'output').id;
+    const inputId = gPersp.nodes.find((n) => n.kind === 'input').id;
+    // input → spots → first output (renderToPixels renders the first output node in doc order)
+    await page.evaluate(([i, sp]) => window.__debug.connectEdge(i, sp), [inputId, spotsNodeId]);
+    await page.evaluate(([sp, o]) => window.__debug.connectEdge(sp, o), [spotsNodeId, firstOutId]);
+    /** 16-bit sRGB export of the current graph over a sawtooth test pattern (16 px period per axis). */
+    const exportPattern = () =>
+      page.evaluate(async ({ width, height }) => {
+        const data = new Float32Array(width * height * 4);
+        for (let y = 0; y < height; y++) {
+          for (let x = 0; x < width; x++) {
+            const i = (y * width + x) * 4;
+            data[i] = 0.35 + 0.3 * ((x % 16) / 16);
+            data[i + 1] = 0.35 + 0.3 * ((y % 16) / 16);
+            data[i + 2] = 0.5;
+            data[i + 3] = 1;
+          }
+        }
+        const r = await window.__debug.exportPixelsForVerify({ bits: 16, colorSpace: 'srgb', image: { data, width, height } });
+        return { data: Array.from(r.data), width: r.width, height: r.height };
+      }, IMG);
+    const cases = [
+      {
+        name: 'vertical + horizontal + angle + crop',
+        geometry: {
+          crop: { x: 0.08, y: 0.1, w: 0.8, h: 0.75 },
+          angle: 5,
+          orientation: { quarterTurns: 0, flipH: false },
+          perspective: { vertical: 50, horizontal: -35 },
+        },
+      },
+      {
+        name: '90° turn + flip + crop',
+        geometry: {
+          crop: { x: 0.1, y: 0.05, w: 0.75, h: 0.85 },
+          angle: -4,
+          orientation: { quarterTurns: 1, flipH: true },
+          perspective: { vertical: -40, horizontal: 60 },
+        },
+      },
+    ];
+    const spots = [
+      { dx: 0.35, dy: 0.4, sx: 0.6, sy: 0.45, radius: 0.06, feather: 0.3 },
+      { dx: 0.55, dy: 0.65, sx: 0.4, sy: 0.6, radius: 0.05, feather: 0.6 },
+      { dx: 0.62, dy: 0.32, sx: 0.5, sy: 0.25, radius: 0.04, feather: 0 },
+    ];
+    for (const c of cases) {
+      await page.evaluate((g) => window.__debug.setGeometry(g), c.geometry);
+      await setSpots(spotsNodeId, []);
+      const base = await exportPattern();
+      await setSpots(spotsNodeId, spots);
+      const got = await exportPattern();
+      const { width: w, height: h } = got;
+      const f = perspectiveFrameRef(c.geometry, IMG.width, IMG.height);
+      const baseLin = (px, py) => {
+        const i = (py * w + px) * 3;
+        return [0, 1, 2].map((k) => srgbDecodeRef(base.data[i + k] / 65535));
+      };
+      let maxErr = 0;
+      let worst = null;
+      let cloned = 0;
+      let skipped = 0;
+      for (let y = 0; y < h; y++) {
+        for (let x = 0; x < w; x++) {
+          const a = uvToAnchorRef(f, (x + 0.5) / w, (y + 0.5) / h);
+          // list-order mix over the pass input; a near-boundary source may round to either neighbour
+          let candidates = [baseLin(x, y)];
+          let anyHard = false;
+          for (const s of spots) {
+            const t = radialFalloffRef(Math.hypot(a[0] - s.dx * f.W, a[1] - s.dy * f.H), s.radius * Math.max(f.W, f.H), s.feather);
+            if (!(t > 0)) continue;
+            if (s.feather === 0 && Math.abs(Math.hypot(a[0] - s.dx * f.W, a[1] - s.dy * f.H) - s.radius * Math.max(f.W, f.H)) < 1.5) anyHard = true;
+            const uv = anchorToUvRef(f, a[0] + (s.sx - s.dx) * f.W, a[1] + (s.sy - s.dy) * f.H);
+            const px = uv[0] * w;
+            const py = uv[1] * h;
+            const reads = [];
+            for (const ox of [-0.01, 0.01])
+              for (const oy of [-0.01, 0.01]) {
+                const sx = Math.min(w - 1, Math.max(0, Math.floor(px + ox)));
+                const sy = Math.min(h - 1, Math.max(0, Math.floor(py + oy)));
+                if (!reads.some(([rx, ry]) => rx === sx && ry === sy)) reads.push([sx, sy]);
+              }
+            const next = [];
+            for (const prev of candidates)
+              for (const [sx, sy] of reads) {
+                const src = baseLin(sx, sy);
+                next.push(prev.map((v, k) => v + (src[k] - v) * t));
+              }
+            candidates = next;
+            if (t > 0.5) cloned++;
+          }
+          if (anyHard) {
+            skipped++; // feather 0: within ~1 px of the circle edge the pixel may fall on either side
+            continue;
+          }
+          const i = (y * w + x) * 3;
+          const actual = [0, 1, 2].map((k) => srgbDecodeRef(got.data[i + k] / 65535));
+          let best = Infinity;
+          for (const e of candidates) best = Math.min(best, Math.max(...e.map((v, k) => Math.abs(v - actual[k]))));
+          if (best > maxErr) {
+            maxErr = best;
+            worst = { x, y, actual, candidates: candidates.slice(0, 2) };
+          }
+        }
+      }
+      check(`perspective spots: ${c.name} — max |GPU − reference| ≤ 2/255 over every pixel`, maxErr <= PERSP_TOLERANCE, {
+        maxErr255: maxErr * 255,
+        worst,
+        skipped,
+      });
+      check(`perspective spots: ${c.name} — the spots land inside the frame`, cloned > 300, { cloned });
+    }
+    const shaderErrs = await page.evaluate(() => window.__debug.shaderErrors());
+    check('no shader compile errors after the perspective spots pass', Object.keys(shaderErrs).length === 0, shaderErrs);
+    await page.evaluate(() =>
+      window.__debug.setGeometry({
+        crop: { x: 0, y: 0, w: 1, h: 1 },
+        angle: 0,
+        orientation: { quarterTurns: 0, flipH: false },
+        perspective: { vertical: 0, horizontal: 0 },
+      })
+    );
+  }
 
   check('no page errors across the spots verify checks', pageErrors.length === 0, pageErrors);
 } finally {

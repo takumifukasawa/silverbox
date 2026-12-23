@@ -43,10 +43,30 @@
  * applied (see docs/sidecar-spec.md §4.3). Affected looks need a manual
  * nudge after reopening once. (The clamped-shot frame's dims changed again
  * in the round-12 center-preserving-clamp follow-up — same policy applies.)
+ *
+ * PERSPECTIVE (docs/brief-bank/perspective.md, "マスクとスポット"): with a
+ * non-zero keystone the map is projective, not rigid. The point maps then go
+ * through perspective.ts's uv→anchor matrix M (and its exact inverse):
+ *   anchor px = (X/Z, Y/Z),  [X, Y, Z] = M·[u, v, 1]
+ * where (u, v) is the output-normalized point and Z = d = 1 − k·v_plane, and
+ *   [u·w, v·w, w] = M⁻¹·[ax, ay, 1]
+ * whose third component is the forward w at that anchor point. Inside the
+ * frame both stay ≥ 1 − κ√2 > 0; a point OFF the frame (an off-canvas mask
+ * centre) can cross the horizon, so both denominators are floored at
+ * PERSPECTIVE_W_MIN — the result is finite but meaningless there, and
+ * outline drawing must clip first (perspective.ts's forwardMapSegment).
+ * The radius helpers do NOT become perspective-aware: a circle is no longer
+ * a circle after the map, so they keep the crop-only scale, which is the
+ * exact local scale only at the image centre (the Jacobian there is the
+ * plain rotation). The passes themselves never use these helpers under
+ * perspective — buildPlan hands the stored anchor-space shapes plus the
+ * matrices to the `-persp` shaders (maskNode.ts / spotsNode.ts), which
+ * evaluate every pixel in anchor space.
  */
 import { rot } from './cropFit';
 import type { GeometryParams } from './graphDoc';
 import type { MaskShape } from './maskNode';
+import { perspectiveUvToAnchorMatrix, PERSPECTIVE_W_MIN, type Mat3 } from './perspective';
 import type { Spot } from './spotsNode';
 
 const DEG = Math.PI / 180;
@@ -71,9 +91,70 @@ function isIdentityMap(geom: GeometryParams): boolean {
   return (!p || (p.vertical === 0 && p.horizontal === 0)) && geom.angle === 0 && c.x === 0 && c.y === 0 && c.w === 1 && c.h === 1;
 }
 
+/**
+ * Exact inverse of a 3×3 row-major matrix in double precision (cofactors over
+ * the determinant). Used for perspective.ts's uv→anchor matrix, whose
+ * determinant is far from 0 for every crop the document can hold (the crop
+ * is at least 0.05 of the frame and d ≥ 1 − κ√2 inside it).
+ */
+export function invertMat3(m: Mat3): Mat3 {
+  const [a, b, c, d, e, f, g, h, i] = m;
+  const A = e * i - f * h;
+  const B = -(d * i - f * g);
+  const C = d * h - e * g;
+  const det = a * A + b * B + c * C;
+  const r = 1 / det;
+  return [
+    A * r,
+    -(b * i - c * h) * r,
+    (b * f - c * e) * r,
+    B * r,
+    (a * i - c * g) * r,
+    -(a * f - c * d) * r,
+    C * r,
+    -(a * h - b * g) * r,
+    (a * e - b * d) * r,
+  ];
+}
+
+/**
+ * The perspective anchor map of one geometry state, or null when both
+ * perspective values are 0 (the rigid crop/angle map applies then).
+ * `uvToAnchor` takes an output-normalized point to homogeneous anchor px of
+ * the ORIENTED frame (`W`×`H` = ow×oh); `anchorToUv` is its exact inverse
+ * (third component = the forward w). Both in double precision; the
+ * `-persp` mask/spot passes upload them as f32 uniforms.
+ */
+export interface AnchorPerspectiveMap {
+  W: number;
+  H: number;
+  uvToAnchor: Mat3;
+  anchorToUv: Mat3;
+}
+
+export function anchorPerspectiveMap(geom: GeometryParams, ow: number, oh: number): AnchorPerspectiveMap | null {
+  const p = geom.perspective;
+  if (!p || (p.vertical === 0 && p.horizontal === 0)) return null;
+  const uvToAnchor = perspectiveUvToAnchorMatrix(
+    { W: ow, H: oh, angle: geom.angle, horizontal: p.horizontal, vertical: p.vertical },
+    geom.crop
+  );
+  return { W: ow, H: oh, uvToAnchor, anchorToUv: invertMat3(uvToAnchor) };
+}
+
+/** m·[x, y, 1] divided by its third component, floored at PERSPECTIVE_W_MIN (see the file doc comment). */
+function projectGuarded(m: Mat3, x: number, y: number): NormPoint {
+  const X = m[0] * x + m[1] * y + m[2];
+  const Y = m[3] * x + m[4] * y + m[5];
+  const Z = Math.max(m[6] * x + m[7] * y + m[8], PERSPECTIVE_W_MIN);
+  return { x: X / Z, y: Y / Z };
+}
+
 /** Anchor-space normalized point → output-frame normalized point. `ow`/`oh` = oriented dims. */
 export function anchorToOutput(nx: number, ny: number, geom: GeometryParams, ow: number, oh: number): NormPoint {
   if (isIdentityMap(geom)) return { x: nx, y: ny };
+  const persp = anchorPerspectiveMap(geom, ow, oh);
+  if (persp) return projectGuarded(persp.anchorToUv, nx * ow, ny * oh);
   const a = geom.angle * DEG;
   const { crop } = geom;
   const vx = (nx - 0.5) * ow;
@@ -87,6 +168,11 @@ export function anchorToOutput(nx: number, ny: number, geom: GeometryParams, ow:
 /** Output-frame normalized point → anchor-space normalized point (inverse of anchorToOutput). */
 export function outputToAnchor(nx: number, ny: number, geom: GeometryParams, ow: number, oh: number): NormPoint {
   if (isIdentityMap(geom)) return { x: nx, y: ny };
+  const persp = anchorPerspectiveMap(geom, ow, oh);
+  if (persp) {
+    const a = projectGuarded(persp.uvToAnchor, nx, ny);
+    return { x: a.x / ow, y: a.y / oh };
+  }
   const a = geom.angle * DEG;
   const { crop } = geom;
   const posx = nx * crop.w * ow;
@@ -95,7 +181,11 @@ export function outputToAnchor(nx: number, ny: number, geom: GeometryParams, ow:
   return { x: (qx + ow / 2) / ow, y: (qy + oh / 2) / oh };
 }
 
-/** Anchor-space radius (÷ oriented max dim) → output-space radius (÷ output max dim). */
+/**
+ * Anchor-space radius (÷ oriented max dim) → output-space radius (÷ output
+ * max dim). Crop scale only — under perspective this is the scale at the
+ * image centre (see the file doc comment).
+ */
 export function anchorRadiusToOutput(r: number, geom: GeometryParams, ow: number, oh: number): number {
   if (isIdentityMap(geom)) return r;
   const anchorMax = Math.max(ow, oh);
