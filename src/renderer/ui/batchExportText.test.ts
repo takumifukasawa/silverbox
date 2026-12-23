@@ -1,7 +1,8 @@
 import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it } from 'vitest';
 import { setLanguageSetting } from '../i18n';
-import { REASONS_JA } from '../i18n/exportDialogs';
+import { exportDialogs, REASONS_JA } from '../i18n/exportDialogs';
+import { notices } from '../i18n/notices';
 import { resolveBatchPrecondition, resolveBatchTargets, summarizeBatchResults, type BatchPreconditionInput, type BatchExportPhotoResult } from '../store/batchExport';
 import { reasonText, resultRows, sentence, startProblem, summaryCounts } from './batchExportText';
 
@@ -31,6 +32,14 @@ describe('startProblem', () => {
       { dir: '/b', error: 'the disk is gone' },
     ]);
     expect(p.help).toContain('another destination');
+  });
+
+  it('knows a refusal that already says to try again, in either language', () => {
+    for (const n of [notices.en, notices.ja]) {
+      for (const reason of [n.selectionKeptChanging, n.editedWhileSaving]) {
+        expect(startProblem({ kind: 'cannot-save', reason }).help).toBe(exportDialogs.en.editsKept);
+      }
+    }
   });
 
   it('says what to do for every other refusal', () => {

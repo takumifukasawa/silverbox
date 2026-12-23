@@ -2,6 +2,7 @@
 import type { BatchExportPhotoResult, BatchExportPrecondition, BatchExportSummary } from '../store/batchExport';
 import { currentLanguage, text } from '../i18n';
 import { REASONS_JA } from '../i18n/exportDialogs';
+import { notices } from '../i18n/notices';
 
 export const fileName = (path: string) => path.slice(path.lastIndexOf('/') + 1);
 const folderOf = (path: string) => path.slice(0, Math.max(path.lastIndexOf('/'), 1));
@@ -29,6 +30,9 @@ export type StartProblem = { reason: string; dirs: { dir: string; error: string 
 /** Node's "EACCES: permission denied, open '<probe file>'" without the probe file, which no longer exists. */
 const withoutProbe = (error: string) => error.replace(/, \w+ '.*'$/, '');
 
+/** The store words these in the language shown, so both are looked for. */
+const SAYS_TO_RETRY = new Set([notices.en, notices.ja].flatMap((n) => [n.selectionKeptChanging, n.editedWhileSaving]));
+
 export function startProblem(p: Exclude<BatchExportPrecondition, { kind: 'ready' | 'will-autosave' | 'needs-save-confirmation' }>): StartProblem {
   const t = text('exportDialogs');
   if (p.kind === 'destination-unwritable') {
@@ -41,7 +45,7 @@ export function startProblem(p: Exclude<BatchExportPrecondition, { kind: 'ready'
   const reason = sentence(reasonText(p.reason));
   if (p.kind === 'blocked') return { reason, dirs: [], help: t.blockedHelp };
   // some of the engine's reasons already say what to do
-  if (/try again$/.test(p.reason)) return { reason, dirs: [], help: t.editsKept };
+  if (/try again$/.test(p.reason) || SAYS_TO_RETRY.has(p.reason)) return { reason, dirs: [], help: t.editsKept };
   return { reason, dirs: [], help: t.cannotSaveHelp };
 }
 

@@ -229,7 +229,7 @@ try {
   check('P4 refused: its look file is byte-identical (31 spots untouched, never truncated)', readFileSync(lookPathFor(P4), 'utf8') === p4SnapshotBefore, null);
   check('P4 still has 31 spots on disk (SPOTS_CAP never silently trimmed the apply)', spotsOf(readLook(P4)).length === 31, spotsOf(readLook(P4)).length);
   const capNotice = await projectNotice();
-  check('a loud notice names P4 and the cap refusal', !!capNotice && capNotice.message.includes('d_cap.ARW') && capNotice.message.includes('拒否'), capNotice);
+  check('a loud notice names P4 and the cap refusal', !!capNotice && capNotice.message.includes('d_cap.ARW') && capNotice.message.includes('refused'), capNotice);
 
   // ---------------------------------------------------------------------
   console.log('verify-repairsheet (4. JPEG target: skipped with a loud notice, never written):');

@@ -25,7 +25,7 @@
  *
  * Checks:
  *  1. Tone-carrying DCP → the seeded base curve in toneCurve.rgb becomes
- *     identity, graphDirty goes true, a Japanese projectNotice explains it.
+ *     identity, graphDirty goes true, a projectNotice explains it.
  *     Proven for BOTH trigger paths: (A) dcpPath set FIRST, then source→dcp;
  *     (B) source→dcp FIRST (no path — a no-op bake), then dcpPath chosen.
  *  2. Tone-LESS DCP → toneCurve.rgb is UNCHANGED (base curve kept — a
@@ -167,7 +167,7 @@ try {
   check('path A: toneCurve.rgb is now identity (single tone — DCP only)', pointsEqual(await devCurve(), IDENTITY), await devCurve());
   check('path A: the flatten made the graph dirty', (await graphDirty()) === true, await graphDirty());
   const noticeA = await notice();
-  check('path A: a Japanese projectNotice explains the flatten', !!noticeA && /フラット/.test(noticeA.message), noticeA);
+  check('path A: a projectNotice explains the flatten', !!noticeA && /flattened/.test(noticeA.message), noticeA);
   check('path A: the flatten is its OWN, distinctly-labeled undo entry (top of stack)', (await topUndoLabel()) === FLATTEN_LABEL, await topUndoLabel());
 
   // === 1B. tone-carrying DCP, trigger path B (source first, then dcpPath) ====

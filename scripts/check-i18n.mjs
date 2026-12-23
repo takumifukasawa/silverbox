@@ -12,9 +12,7 @@ import { checkFiles, listFiles } from './lib/i18nCheck.mjs';
  * move to the dictionaries and remove the line at 0; never raise one or add a file. The empty
  * lines keep the changes of two branches apart in a merge: leave them.
  */
-export const NOT_TRANSLATED_YET = {
-  'src/renderer/store/appStore.ts': 22,
-};
+export const NOT_TRANSLATED_YET = {};
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const failures = checkFiles(root, listFiles(root), NOT_TRANSLATED_YET);
