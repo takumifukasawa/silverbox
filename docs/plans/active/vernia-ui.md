@@ -1,0 +1,31 @@
+# vernia-ui — UI 部品の置き換えとデザインガイドライン
+
+- 開始: 2026-12-23
+- spec: [../../spec/vernia-ui.md](../../spec/vernia-ui.md)（受け入れ条件の正）
+- 規則: [../../design/README.md](../../design/README.md)、決定 [0006](../../decisions/0006-vernia-ui.md)
+- ブランチ: `feat/vernia-ui`（main へは全タスクと手触り確認の後にマージ）
+
+## タスク
+
+| # | 内容 | 主なファイル | 依存 |
+|---|---|---|---|
+| V1 | vernia-ui 0.4.0: `NumberField` に色の帯・対数の範囲・ダブルクリックで既定値（vernia-ui のリポジトリ） | `src/number/` | なし |
+| T01 | kit、テーマ、書体、`styles.css` を領域ごとに分割、`check-ui-kit.mjs`、verify の共通ヘルパー、`ParamRow` | `ui/kit/`、`styles/`、`scripts/lib/` | なし |
+| T02 | Inspector と中の部品（トーンカーブ、ホイール、シェーダー、ヒストグラム） | `InspectorPanel.tsx` ほか | T01 |
+| T03 | Toolbar、プリセット、共有ルックのメニュー | `Toolbar.tsx` ほか | T01 |
+| T04 | ダイアログ 4 種 | `ExportDialog.tsx` ほか | T01 |
+| T05 | Canvas の操作列と写真の上の表示 | `CanvasView.tsx`、`CropOverlay.tsx` ほか | T01 |
+| T06 | Filmstrip、ノードエディタ、パネルの境目 | `Filmstrip.tsx`、`NodeEditorPanel.tsx` ほか | T01 |
+| T07 | 例外の一覧の整理、全画面の見た目の統一、残った色の除去 | 全体 | T02〜T06 |
+| T08 | vernia-ui 0.4.0 に上げ、色の帯・対数・既定値を使う | `ui/kit/`、Inspector | V1 の公開、T07 |
+
+T02〜T06 は worktree で並列に進め、1 つずつマージする。その後、全検査、レビュー、ユーザーの手触り確認の順に進める。
+
+## 決定ログ
+
+- 2026-12-23: 範囲・行の形・配色・大きさをユーザーが選択（決定 0006）。並列での実行も了承。
+- 2026-12-23: vernia-ui の push と公開はユーザーの確認を取ってから行う。
+
+## 進捗
+
+- 2026-12-23: ガイドライン、決定、spec、この計画を作成。

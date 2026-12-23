@@ -7,6 +7,9 @@
 | [0001](0001-base-tone-separate-stage.md) | Base tone is its own stage; user tone curve always starts flat | 採用 | 2026-10-06 |
 | [0002](0002-neutral-default-base-tone.md) | Fresh RAW opens are neutral; base tones are named display transforms | 採用 | 2026-10-07 |
 | [0003](0003-hide-acrlook-source.md) | Hide "Adobe Color (local)" from the profile Source picker (reversible) | 採用 | 2026-10-07 |
+| [0004](0004-preset-on-open.md) | Preset applied on RAW open | 採用 | 2026-11-26 |
+| [0005](0005-store-split-context.md) | store-split shares closure helpers through one context object | 採用 | 2026-11-26 |
+| [0006](0006-vernia-ui.md) | vernia-ui を UI 部品に使い、ガイドラインを render-riff と共通にする | 採用 | 2026-12-23 |
 
 ## テンプレート
 

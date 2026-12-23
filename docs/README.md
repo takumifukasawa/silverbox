@@ -27,6 +27,7 @@
 | doc | 何が書いてあるか | 更新するタイミング |
 |---|---|---|
 | [../DESIGN.md](../DESIGN.md) | 設計思想。何を作り何を作らないか、全機能が従う原則 | 原則を変えた時 |
+| [design/](design/README.md) | デザインガイドライン。共通の規則（`guidelines/`）と silverbox の値・部品の対応（`silverbox.md`） | 見た目・操作の規則や部品を変えた時 |
 | [../COLOR.md](../COLOR.md) | 色管理の具体的な決定（DESIGN.md 原則 6） | 色パイプラインを変えた時 |
 | [../ROADMAP.md](../ROADMAP.md) | ロードマップとギャップ分析 | マイルストーンの区切り |
 | [sidecar-spec.md](sidecar-spec.md) | サイドカー / プロジェクトのコンテナ契約（正本の仕様） | フォーマットを変えた時 |

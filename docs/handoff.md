@@ -12,6 +12,8 @@
 
 2026-12-10: `refactor/store-split` で横断レビューを実施。設定保存の競合を修正（store 分割の本体は未着手）。2026-12-23 に harness を 2.15.0 へ更新。結果と対応順は [architecture-audit.md](architecture-audit.md)。
 
+2026-12-23: UI を vernia-ui とデザインガイドラインに揃える作業を `feat/vernia-ui` で開始。計画は [plans/active/vernia-ui.md](plans/active/vernia-ui.md)。
+
 ## 状態
 
 | 項目 | 状態 | 出典 |
@@ -46,7 +48,6 @@
 
 ## 未確定事項（人間の判断待ち）
 
-- CSS フレームワークの導入（2026-11-25 ユーザー: 良さそうなら使ってよい、後のタスクでよい）。今は `src/renderer/styles.css` 1 枚の手書き。導入するか・どれにするかは未検討。
 - look-extraction stage 2 の GO/NO-GO。
 - GO 待ちのブリーフ: store-split リファクタ、grain-quality。linked-looks は設計のみ（明示 GO まで実装しない）。
 

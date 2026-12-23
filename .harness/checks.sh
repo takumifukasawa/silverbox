@@ -26,3 +26,4 @@ check      "typecheck"         "npm run -s typecheck || { echo 'tsc reported err
 check      on ".harness/ AGENTS.md CLAUDE.md .claude/ .agents/ .codex/ .githooks/ .gitignore docs/" "doctor: FAIL 0"    "bash .harness/bin/harness doctor || { echo 'doctor が FAIL を報告した。上の FAIL 行の「→」に従って直す。'; exit 1; }"
 check fast "store slices do not import each other" "bash scripts/check-store-slices.sh"
 check      on "src/ shared/ scripts/ package.json package-lock.json" "verify suite (electron)" "bash -c 'set -o pipefail; npm run -s verify 2>&1 | tail -60' || { echo 'The Electron verify suite failed. Read the FAIL lines above; run the single script with npm run verify:<name> to reproduce. Never weaken or skip a verify script to go green.'; exit 1; }"
+check fast "design guidelines are portable" "node scripts/check-design-portable.mjs"
