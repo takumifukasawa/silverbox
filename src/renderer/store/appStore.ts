@@ -17,6 +17,7 @@ import {
   insertRerouteOnEdge,
   createNode,
   graphError,
+  lookFileError,
   moveNodesInGraph,
   removeNodeFromGraph,
   removeSelection,
@@ -2654,9 +2655,11 @@ export function rawOpenPresetSlug(settings: Pick<Settings, 'rawOpenPreset' | 'ra
  * the look (geometry kept), a scoped one merges only its known families.
  */
 export function applyPresetOnFreshGraph(graph: GraphDoc, preset: ParsedPreset): GraphDoc {
-  if (!preset.includes) return mergeLookWithCurrentGeometry(graph, preset.look);
-  const families = new Set(preset.includes.filter(isKnownFamilyId));
-  return structuredClone(mergeScopedLook(graph, preset.look, families, chainScope(graph, null)));
+  const families = preset.includes ? new Set(preset.includes.filter(isKnownFamilyId)) : null;
+  const merged = families
+    ? structuredClone(mergeScopedLook(graph, preset.look, families, chainScope(graph, null)))
+    : mergeLookWithCurrentGeometry(graph, preset.look);
+  return unwritableLook(merged, 'preset on open', preset.name) ? graph : merged;
 }
 
 /** Slugs already reported missing this session: a deleted default preset is announced once, not on every open. */
@@ -3001,6 +3004,19 @@ function mergeFamiliesWithSkipDetection(
     }
   }
   return { merged: structuredClone(mergeScopedLook(baseGraph, source, effective, scope)), skipped };
+}
+
+/**
+ * The guard every action that applies or syncs a look runs on each photo's
+ * result (lookFileError, nodeEdits.ts), with the reason logged: true when
+ * `g` must be neither written nor made the open document. The caller then
+ * leaves that photo untouched, records no undo for it, and counts it in its
+ * own notice.
+ */
+function unwritableLook(g: GraphDoc, action: string, photo: string): boolean {
+  const err = lookFileError(g);
+  if (err !== null) console.warn(`${action}: the result for ${photo} would not open again, left untouched: ${err}`);
+  return err !== null;
 }
 
 /**
@@ -4386,6 +4402,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
           ...liveGraph,
           nodes: liveGraph.nodes.map((n) => (n.id === node.id ? { ...n, ...materialized } : n)),
         };
+        if (unwritableLook(nextGraph, 'reMaterializeSharedLook', photoPath)) continue;
         before[photoPath] = structuredClone(liveGraph);
         after[photoPath] = nextGraph;
         set({ graph: nextGraph, graphDirty: true });
@@ -4417,6 +4434,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
         ...parsedLook.graph,
         nodes: parsedLook.graph.nodes.map((n) => (n.id === node.id ? { ...n, ...materialized } : n)),
       };
+      if (unwritableLook(nextGraph, 'reMaterializeSharedLook', photoPath)) continue;
       const content = serializeGraphDoc(
         nextGraph,
         parsedLook.source ?? null,
@@ -7162,13 +7180,19 @@ export const useAppStore = create<AppState>((rawSet, get) => {
   pasteDevelopSettings() {
     if (batchExportBlocks()) return;
     let nextGraph: GraphDoc | null = null;
+    let rejected = false;
     set((s) => {
       const clip = s.developClipboard;
       if (!clip) return {};
       const patch = applyLook(s, clip);
+      if (unwritableLook(patch.graph, 'pasteDevelopSettings', s.imagePath ?? '')) {
+        rejected = true;
+        return {};
+      }
       nextGraph = patch.graph;
       return patch;
     });
+    if (rejected) raiseNotice('projectNotice', { kind: 'error', message: 'paste skipped: the result would not open again' });
     // node ids referenced by the pasted custom nodes need fresh compiled
     // artifacts in THIS session's cache (same as opening a doc with shaders)
     if (nextGraph) revalidateShaders(nextGraph);
@@ -7535,6 +7559,10 @@ export const useAppStore = create<AppState>((rawSet, get) => {
           skips.push(`${shortName}（スポットノードに追加できませんでした）`);
           continue;
         }
+        if (unwritableLook(inserted.graph, 'applyRepairSheet', photoPath)) {
+          errorCount++;
+          continue;
+        }
         before[photoPath] = structuredClone(s.graph);
         after[photoPath] = inserted.graph;
         primaryAfter = inserted.graph;
@@ -7635,6 +7663,10 @@ export const useAppStore = create<AppState>((rawSet, get) => {
       const inserted = insertSpotsIntoChain(baseGraph, null, mapped);
       if (inserted === 'no-target' || inserted === 'capped') {
         skips.push(`${shortName}（スポットノードに追加できませんでした）`);
+        continue;
+      }
+      if (unwritableLook(inserted.graph, 'applyRepairSheet', photoPath)) {
+        errorCount++;
         continue;
       }
       const content = serializeGraphDoc(
@@ -7784,11 +7816,17 @@ export const useAppStore = create<AppState>((rawSet, get) => {
       return;
     }
     let nextGraph: GraphDoc | null = null;
+    let rejected = false;
     set((s) => {
       const patch = applyParsedPreset(s, parsed);
+      if (unwritableLook(patch.graph, 'applyPreset', s.imagePath ?? '')) {
+        rejected = true;
+        return {};
+      }
       nextGraph = patch.graph;
       return patch;
     });
+    if (rejected) raiseNotice('projectNotice', { kind: 'error', message: `"${parsed.name}" not applied: the result would not open again` });
     if (nextGraph) revalidateShaders(nextGraph);
   },
 
@@ -8050,6 +8088,10 @@ export const useAppStore = create<AppState>((rawSet, get) => {
         ...baseGraph,
         nodes: baseGraph.nodes.map((n) => (n.id === devNode.id ? { ...n, develop: newDevelop, link: newLink } : n)),
       };
+      if (unwritableLook(newGraph, 'linkPhotosToLook', photoPath)) {
+        errorCount++;
+        continue;
+      }
 
       if (!isPrimary) {
         const m = meta!;
@@ -8144,6 +8186,10 @@ export const useAppStore = create<AppState>((rawSet, get) => {
       ...s.graph,
       nodes: s.graph.nodes.map((n) => (n.id === nodeId ? { ...n, develop: newDevelop, link: newLink } : n)),
     };
+    if (unwritableLook(after, 'shared look revert', primaryPath)) {
+      raiseNotice('projectNotice', { kind: 'error', message: 'not reverted: the result would not open again' });
+      return;
+    }
     set({ graph: after, graphDirty: true });
     revalidateShaders(after);
     await get().saveGraph();
@@ -8198,6 +8244,10 @@ export const useAppStore = create<AppState>((rawSet, get) => {
       ...s.graph,
       nodes: s.graph.nodes.map((n) => (n.id === nodeId ? { ...n, develop: newDevelop, link: newLink } : n)),
     };
+    if (unwritableLook(after, 'shared look revert', primaryPath)) {
+      raiseNotice('projectNotice', { kind: 'error', message: 'not reverted: the result would not open again' });
+      return;
+    }
     set({ graph: after, graphDirty: true });
     revalidateShaders(after);
     await get().saveGraph();
@@ -8472,6 +8522,10 @@ export const useAppStore = create<AppState>((rawSet, get) => {
           ...s.graph,
           nodes: s.graph.nodes.map((n) => (n.id === devNode.id ? { ...n, develop: newDevelop, link: newLink } : n)),
         };
+        if (unwritableLook(nextGraph, 'publishToSharedLook', photoPath)) {
+          errorCount++;
+          continue;
+        }
         before[photoPath] = structuredClone(s.graph);
         after[photoPath] = nextGraph;
         set({ graph: nextGraph, graphDirty: true });
@@ -8515,6 +8569,10 @@ export const useAppStore = create<AppState>((rawSet, get) => {
         ...parsedLook.graph,
         nodes: parsedLook.graph.nodes.map((n) => (n.id === node.id ? { ...n, develop: newDevelop, link: newLink } : n)),
       };
+      if (unwritableLook(nextGraph, 'publishToSharedLook', photoPath)) {
+        errorCount++;
+        continue;
+      }
       const content = serializeGraphDoc(
         nextGraph,
         parsedLook.source ?? null,
@@ -8635,7 +8693,8 @@ export const useAppStore = create<AppState>((rawSet, get) => {
       }
       const scope = chainScope(s.graph, s.activeOutputId);
       const merged = mergeScopedLook(s.graph, parsed.look, new Set(parsed.includes.filter(isKnownFamilyId)), scope);
-      return { previewLook: mergeLookWithCurrentGeometry(s.graph, merged) };
+      // a result that would not render previews as nothing (applying it is refused too)
+      return { previewLook: lookFileError(merged) === null ? mergeLookWithCurrentGeometry(s.graph, merged) : null };
     });
   },
 
@@ -9640,9 +9699,14 @@ export const useAppStore = create<AppState>((rawSet, get) => {
       families,
       primaryScope
     );
-    for (const fam of primarySkipped) skippedByFamily[fam] = (skippedByFamily[fam] ?? 0) + 1;
-    before[primaryPath] = structuredClone(s.graph);
-    after[primaryPath] = primaryAfter;
+    const primaryRejected = unwritableLook(primaryAfter, 'applyPresetToSelection', primaryPath);
+    if (primaryRejected) {
+      errorCount++;
+    } else {
+      for (const fam of primarySkipped) skippedByFamily[fam] = (skippedByFamily[fam] ?? 0) + 1;
+      before[primaryPath] = structuredClone(s.graph);
+      after[primaryPath] = primaryAfter;
+    }
 
     // --- Secondaries: the shared read-existing/seed-if-absent/merge/write
     // loop this file's batch writers all follow, with the preset's OWN
@@ -9736,6 +9800,10 @@ export const useAppStore = create<AppState>((rawSet, get) => {
       // isn't open, so there's no live activeOutputId for it).
       const targetScope = chainScope(baseGraph, null);
       const { merged: mergedGraph, skipped } = mergeFamiliesWithSkipDetection(baseGraph, parsed.look, families, targetScope);
+      if (unwritableLook(mergedGraph, 'applyPresetToSelection', photoPath)) {
+        errorCount++;
+        continue;
+      }
       for (const fam of skipped) skippedByFamily[fam] = (skippedByFamily[fam] ?? 0) + 1;
       const content = serializeGraphDoc(
         mergedGraph,
@@ -9762,9 +9830,11 @@ export const useAppStore = create<AppState>((rawSet, get) => {
     // (flush discipline — see this action's own doc comment): the preset
     // applies TO the primary too, so its look file must land on disk now,
     // not 1000ms later on the ordinary autosave debounce.
-    set({ graph: primaryAfter, graphDirty: true });
-    revalidateShaders(primaryAfter);
-    await get().saveGraph();
+    if (!primaryRejected) {
+      set({ graph: primaryAfter, graphDirty: true });
+      revalidateShaders(primaryAfter);
+      await get().saveGraph();
+    }
 
     const writtenTargets = Object.keys(after);
     const entry: SyncUndoEntry = {
@@ -9776,7 +9846,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
       before,
       after,
     };
-    set((st) => ({ undoStack: pushUndoEntry(st.undoStack, entry) }));
+    if (writtenTargets.length > 0) set((st) => ({ undoStack: pushUndoEntry(st.undoStack, entry) }));
     // Develop-aware filmstrip thumbnails (semantic 3's apply-preset-to-
     // selection trigger).
     get().bumpLookVersion(writtenTargets);

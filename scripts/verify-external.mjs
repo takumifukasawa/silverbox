@@ -464,7 +464,10 @@ console.log('verify-external (8. CLI: --allow-external gates whether the node ac
     });
 
   const outNoFlag = join(outDir, 'no-flag.jpg');
-  const resultNoFlag = runCli(['--out', outDir, '--quality', '95', cliArw]);
+  // --metadata minimal on both runs: the byte comparison below is about the
+  // pixels; under 'all' each file also embeds its look's hash (reproduction
+  // info), which is not what this check is about.
+  const resultNoFlag = runCli(['--out', outDir, '--quality', '95', '--metadata', 'minimal', cliArw]);
   // default basePath == input basename with a new extension — see cliOutputPath;
   // we don't know the exact stem the CLI derives, so just look at stdout/stderr
   // for the warning and confirm SOME jpg landed in outDir instead of asserting
@@ -478,7 +481,7 @@ console.log('verify-external (8. CLI: --allow-external gates whether the node ac
 
   const outDirAllowed = join(workDir, 'out-allowed');
   mkdirSync(outDirAllowed, { recursive: true });
-  const resultAllowed = runCli(['--out', outDirAllowed, '--quality', '95', '--allow-external', cliArw]);
+  const resultAllowed = runCli(['--out', outDirAllowed, '--quality', '95', '--metadata', 'minimal', '--allow-external', cliArw]);
   check('CLI with --allow-external exits 0', resultAllowed.status === 0, resultAllowed);
   check(
     'CLI with --allow-external does not print the bypass warning',

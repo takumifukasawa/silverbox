@@ -259,6 +259,10 @@ but NOT round-trip-safe through an older build: its Develop sanitize only
 keeps keys it knows, so it renders the photo without the base tone and drops
 the key if it saves.
 
+**Develop's `effects.grainRoughness`** (0–100, default 50; absent reads as
+50) has the same limit: an older build drops it when it saves, so the
+document comes back at 50.
+
 **Blend's `blendMode`** (docs/spec/features-next-2.md §E): a string on a
 `blend` node — one of `'normal'` (default, never written), `'multiply'`,
 `'screen'`, `'overlay'`, `'soft-light'`, `'hard-light'`, `'darken'`,
@@ -281,7 +285,7 @@ unknown node key it survives an older build's save). Written only when at
 least one value is non-zero, so a document without keystone correction has
 exactly the bytes it had before this key existed. Absent means 0, a missing
 axis means 0, out-of-range values are clamped, a non-number (or a
-`perspective` that is not an object) rejects the document like a bad
+`perspective` that is not an object, an array included) rejects the document like a bad
 `geometry` number. A `perspective` found inside `geometry` is ignored; on any
 node other than `input` the key is unknown and round-trips verbatim.
 Negative `vertical` widens the top, negative `horizontal` widens the left; the

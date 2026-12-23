@@ -17,6 +17,8 @@ import {
   defaultParams,
   isBypassableNodeKind,
   nextId,
+  parseGraphDoc,
+  serializeGraphDoc,
   type AddableKind,
   type GraphDoc,
   type GraphEdge,
@@ -92,6 +94,23 @@ function withEdge(g: GraphDoc, source: string, target: string, targetHandle?: In
 export function graphError(g: GraphDoc): string | null {
   try {
     buildPlan(g);
+    return null;
+  } catch (err) {
+    return err instanceof Error ? err.message : String(err);
+  }
+}
+
+/**
+ * Why a look file holding `g` would not open again (parseGraphDoc rejects
+ * it: a bad payload, or ANY output that does not resolve — graphError above
+ * checks only the first), or null. The one guard every action that applies
+ * or syncs a look onto a photo runs on each result before it writes the
+ * file or replaces the open document; a failing photo is left untouched
+ * and counted in that action's notice.
+ */
+export function lookFileError(g: GraphDoc): string | null {
+  try {
+    parseGraphDoc(serializeGraphDoc(g, null, null));
     return null;
   } catch (err) {
     return err instanceof Error ? err.message : String(err);

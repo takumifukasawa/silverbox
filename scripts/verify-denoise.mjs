@@ -464,7 +464,10 @@ console.log('verify-denoise (8. CLI: model absent + no consent ⇒ passthrough +
       maxBuffer: 64 * 1024 * 1024,
     });
 
-  const resultDenoise = runCli(['--out', outDirDenoise, '--quality', '95', cliArw]);
+  // --metadata minimal: under 'all' each file embeds its own look's hash
+  // (reproduction info), so the byte comparison below would differ on that
+  // alone; minimal leaves only the pixels (and the same EXIF) to compare.
+  const resultDenoise = runCli(['--out', outDirDenoise, '--quality', '95', '--metadata', 'minimal', cliArw]);
   check('CLI with a model-absent denoise node exits 0 (bypassed is not a failure)', resultDenoise.status === 0, resultDenoise);
   check(
     'CLI warns that the denoise node was bypassed (model not downloaded)',
@@ -480,7 +483,7 @@ console.log('verify-denoise (8. CLI: model absent + no consent ⇒ passthrough +
   writeFileSync(cliArwBaseline + '.silverbox.json', JSON.stringify(baseWrapper([], []), null, 2) + '\n');
   const outDirBaseline2 = join(workDir, 'out-baseline2');
   mkdirSync(outDirBaseline2, { recursive: true });
-  const resultBaseline = spawnSync(ELECTRON_BIN, [projectRoot, '--render', '--out', outDirBaseline2, '--quality', '95', cliArwBaseline], {
+  const resultBaseline = spawnSync(ELECTRON_BIN, [projectRoot, '--render', '--out', outDirBaseline2, '--quality', '95', '--metadata', 'minimal', cliArwBaseline], {
     env: { ...process.env, SILVERBOX_USER_DATA: userDataDir },
     encoding: 'utf8',
     timeout: 120_000,

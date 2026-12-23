@@ -132,6 +132,8 @@ describe('perspective on disk', () => {
     expect(() => parseGraphDoc(sidecar({ perspective: { vertical: '10' } }))).toThrow(/in\.perspective\.vertical must be a finite number/);
     expect(() => parseGraphDoc(sidecar({ perspective: { horizontal: null } }))).toThrow(/in\.perspective\.horizontal/);
     expect(() => parseGraphDoc(sidecar({ perspective: 5 }))).toThrow(/in\.perspective must be an object/);
+    expect(() => parseGraphDoc(sidecar({ perspective: [] }))).toThrow(/in\.perspective must be an object/);
+    expect(() => parseGraphDoc(sidecar({ perspective: [10, 5] }))).toThrow(/in\.perspective must be an object/);
   });
 
   it('keeps a perspective key verbatim on a non-input node', () => {
