@@ -475,6 +475,7 @@ function registerIpc(): void {
     const t = await mainText();
     const result = await dialog.showOpenDialog({
       title: t.openImageTitle,
+      message: t.openImageTitle, // macOS shows this one, not the title
       buttonLabel: t.open,
       properties: ['openFile'],
       filters: [
@@ -493,6 +494,7 @@ function registerIpc(): void {
     const t = await mainText();
     const result = await dialog.showOpenDialog({
       title: t.openDcpTitle,
+      message: t.openDcpTitle,
       buttonLabel: t.open,
       properties: ['openFile'],
       filters: [{ name: t.dcp, extensions: ['dcp'] }],
@@ -506,6 +508,7 @@ function registerIpc(): void {
     const t = await mainText();
     const result = await dialog.showOpenDialog({
       title: t.openLutTitle,
+      message: t.openLutTitle,
       buttonLabel: t.open,
       properties: ['openFile'],
       filters: [{ name: t.cubeLut, extensions: ['cube'] }],
@@ -523,6 +526,7 @@ function registerIpc(): void {
     const t = await mainText();
     const result = await dialog.showOpenDialog({
       title: t.importTitle,
+      message: t.importTitle,
       buttonLabel: t.open,
       properties: ['openFile'],
       filters: [{ name: t.presetOrLook, extensions: ['json'] }],
@@ -541,6 +545,7 @@ function registerIpc(): void {
     const t = await mainText();
     const result = await dialog.showOpenDialog({
       title: t.folderTitle,
+      message: t.folderTitle,
       buttonLabel: t.open,
       properties: ['openDirectory', 'createDirectory'],
     });

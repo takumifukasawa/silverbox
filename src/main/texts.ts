@@ -4,7 +4,7 @@
  * the console log are never translated.
  */
 import { app } from 'electron';
-import { resolveLanguage } from '../../shared/language';
+import { resolveLanguage, type LanguageSetting } from '../../shared/language';
 import { readSettings } from './settings';
 
 const en = {
@@ -45,8 +45,14 @@ const ja: typeof en = {
   adobeCubeLut: 'Adobe Cube LUT',
 };
 
-/** The texts in the language of the settings, read at the moment a dialog opens. */
+/**
+ * The texts in the language of the settings, read at the moment a dialog opens. A dialog must open
+ * also when the settings cannot be read (or written the first time): it then follows the OS.
+ */
 export async function mainText(): Promise<typeof en> {
-  const { language } = await readSettings();
+  const language = await readSettings().then(
+    (settings) => settings.language,
+    (): LanguageSetting => 'system'
+  );
   return { en, ja }[resolveLanguage(language, app.getLocale(), process.env['SILVERBOX_TEST'] === '1')];
 }

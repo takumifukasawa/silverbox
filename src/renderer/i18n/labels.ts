@@ -2,6 +2,8 @@
  * Names of things the engine knows by id, used on more than one screen (ui/labels.ts). Typed by
  * the id, so a new node kind or preset family does not compile without its names.
  */
+import type { ExportMetadataPolicy, ExportSharpen } from '../../../shared/ipc';
+import type { HslBand } from '../engine/graph/developNode';
 import type { AddableKind } from '../engine/graph/graphDoc';
 import type { PresetFamilyId } from '../engine/graph/presetFamilies';
 
@@ -89,7 +91,7 @@ const ja: typeof en = {
  * Choices whose id is also their English name ('minimal' → "Minimal", ui/labels.ts optionLabel):
  * only the Japanese is written here.
  */
-export const OPTION_NAMES_JA: Record<string, string> = {
+const OPTION_NAMES_JA: Record<HslBand | ExportMetadataPolicy | ExportSharpen, string> = {
   // colour bands
   red: 'レッド',
   orange: 'オレンジ',
@@ -107,5 +109,7 @@ export const OPTION_NAMES_JA: Record<string, string> = {
   standard: '標準',
   high: '強',
 };
+
+export const optionNameJa = (id: string): string | undefined => (OPTION_NAMES_JA as Record<string, string>)[id];
 
 export const labels = { en, ja };

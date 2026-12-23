@@ -29,6 +29,30 @@ it('the Japanese texts follow the wording rules of docs/spec/i18n.md', () => {
   }
 });
 
+/** Japanese texts without a Japanese character, each with why it is right. */
+const SAME_IN_JAPANESE: Record<string, string> = {
+  'inspector.baseTones.aces': "the tone mapper's own name",
+  'inspector.baseTones.agx': "the tone mapper's own name",
+  'inspector.baseTones.agx_punchy': "the tone mapper's own name",
+  'inspector.baseTones.reinhard': "the tone mapper's own name",
+  'inspector.baseTones.sigmoid': "the tone mapper's own name",
+  'inspector.hsl': 'spec i18n.md: written in Latin letters everywhere',
+  'inspector.lut': 'spec i18n.md: written in Latin letters everywhere',
+  'inspector.opTitles.lut': 'spec i18n.md: written in Latin letters everywhere',
+  'labels.families.hsl': 'spec i18n.md: written in Latin letters everywhere',
+  'labels.kinds.lut': 'spec i18n.md: written in Latin letters everywhere',
+  'toolbar.addLut': 'spec i18n.md: written in Latin letters everywhere',
+};
+
+it('no Japanese text is left in English', () => {
+  const left = Object.entries(AREAS)
+    .flatMap(([area, { ja }]) => entries(ja, area))
+    .filter(([, s]) => /[A-Za-z]{2}/.test(s) && !JAPANESE.test(s))
+    .map(([path]) => path);
+  // a text that is right as it is: add it to the list with the reason
+  expect(left.sort()).toEqual(Object.keys(SAME_IN_JAPANESE).sort());
+});
+
 it('a missing, extra or wrongly typed Japanese text does not compile', () => {
   const en = { save: 'Save', saved: (n: number) => `${n} saved` };
   // @ts-expect-error `saved` is missing

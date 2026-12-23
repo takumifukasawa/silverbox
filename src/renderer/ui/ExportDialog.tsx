@@ -22,7 +22,7 @@ import {
   type SettingKey,
 } from './ExportSettingsRows';
 import { Button, Dialog, DialogRow, Select } from './kit';
-import { reasonText } from './batchExportText';
+import { reasonText } from '../store/reasonText';
 import { overridesBadge } from './nodeText';
 import { useText } from '../i18n';
 import { useScrollIntoView } from './useScrollIntoView';

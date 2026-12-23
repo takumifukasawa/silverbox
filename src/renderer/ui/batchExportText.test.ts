@@ -1,10 +1,10 @@
-import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it } from 'vitest';
 import { setLanguageSetting } from '../i18n';
-import { exportDialogs, REASONS_JA } from '../i18n/exportDialogs';
+import { exportDialogs } from '../i18n/exportDialogs';
 import { notices } from '../i18n/notices';
 import { resolveBatchPrecondition, resolveBatchTargets, summarizeBatchResults, type BatchPreconditionInput, type BatchExportPhotoResult } from '../store/batchExport';
-import { reasonText, resultRows, sentence, startProblem, summaryCounts } from './batchExportText';
+import { reasonText } from '../store/reasonText';
+import { resultRows, sentence, startProblem, summaryCounts } from './batchExportText';
 
 afterEach(() => setLanguageSetting('system'));
 
@@ -115,25 +115,5 @@ describe('in Japanese', () => {
     const none = resolveBatchTargets([], { kind: 'all' });
     expect(reasonText('error' in none ? none.error : '')).toBe('出力のノードがありません');
     expect(reasonText('EACCES: permission denied')).toBe('EACCES: permission denied');
-  });
-
-  it("each form still matches a text of the engine's or the store's source", () => {
-    const source = ['../engine/color/lutExport.ts', '../store/batchExport.ts'].map((f) => readFileSync(new URL(f, import.meta.url), 'utf8')).join('');
-    // every string literal, with a sample for each value; the lists of develop parts are joined there
-    const literals = [...source.matchAll(/'((?:[^'\\\n]|\\.)+)'|`([^`]+)`/g)].map((m) =>
-      (m[1] ?? m[2]!).replace(/\$\{parts[^}]*\}/g, 'Detail (sharpen / noise reduction), Effects (clarity / texture)').replace(/\$\{[^}]*\}/g, 'x')
-    );
-    for (const [form] of REASONS_JA) expect(literals.filter((l) => form.test(l)), String(form)).not.toHaveLength(0);
-    // and the other way: nothing the LUT export leaves out is untranslated
-    setLanguageSetting('ja');
-    const skipped = [...source.matchAll(/skipped\.push\(`([^`]+)`\)/g)].map((m) => m[1]!.replace(/\$\{parts[^}]*\}/g, 'grain, vignette').replace(/\$\{[^}]*\}/g, 'x'));
-    expect(skipped.length).toBeGreaterThan(8);
-    for (const s of skipped.filter((s) => s !== 'x: grain, vignette')) expect(reasonText(s), s).not.toBe(s);
-  });
-
-  it('the develop parts left out of a LUT', () => {
-    setLanguageSetting('ja');
-    expect(reasonText('dev-1: Effects (grain, vignette) — position-dependent, not representable in a LUT')).toBe('dev-1: 効果（粒子、周辺光量補正）— 画素の位置で変わる処理');
-    expect(reasonText('dev-1: Detail (sharpen / noise reduction), Effects (clarity / texture)')).toBe('dev-1: ディテール（シャープ / ノイズ軽減）、効果（明瞭度 / テクスチャ）');
   });
 });

@@ -5,6 +5,8 @@
  *     project (L4). A save made in Japanese writes what a save made in English writes.
  *  2. Every screen of scripts/lib/i18nScreens/: no Japanese in English, no English left in
  *     Japanese, and the labels it names (L3). To cover a new screen, add it there.
+ *     Three of them also stay open while the language changes, and must then read like the same
+ *     screen opened in Japanese (L2): a text fixed when its component mounts would stay English.
  *  3. The choice is in settings.json and survives a relaunch (L1); `system` is English here (L6).
  */
 import { execFileSync } from 'node:child_process';
@@ -180,13 +182,33 @@ try {
     store.getState().setCompareMode(true);
   }, PHOTO_B);
   const context = { page, byId, setState: (partial) => page.evaluate((p) => window.__storeForVerify.setState(p), partial) };
+  const read = async (screen) => {
+    await page.locator(screen.root).first().waitFor({ state: 'attached', timeout: 5_000 });
+    return readTexts(page, screen.root);
+  };
+  for (const name of ['inspector: develop', 'node editor: every kind of node', 'export: one photo']) {
+    const screen = SCREENS.find((s) => s.name === name);
+    await setLanguage('en');
+    await screen.open(context);
+    const english = await read(screen);
+    await setLanguage('ja');
+    await page.waitForTimeout(100); // the render after the change
+    const switched = await read(screen);
+    await screen.close(context);
+    await screen.open(context);
+    const opened = await read(screen);
+    await screen.close(context);
+    const missing = screen.ja.filter((s) => !switched.includes(s));
+    check(`${name}: was in English (${english.length} texts), and is in Japanese without opening it again`, !english.some((s) => JAPANESE.test(s)) && missing.length === 0, missing);
+    const different = { onlySwitched: switched.filter((s) => !opened.includes(s)), onlyOpened: opened.filter((s) => !switched.includes(s)) };
+    check(`${name}: reads like the one opened in Japanese`, different.onlySwitched.length + different.onlyOpened.length === 0, different);
+  }
   const texts = { en: {}, ja: {} };
   for (const language of ['en', 'ja']) {
     await setLanguage(language);
     for (const screen of SCREENS) {
       await screen.open?.(context);
-      await page.locator(screen.root).first().waitFor({ state: 'attached', timeout: 5_000 });
-      texts[language][screen.name] = await readTexts(page, screen.root);
+      texts[language][screen.name] = await read(screen);
       await screen.close?.(context);
     }
   }

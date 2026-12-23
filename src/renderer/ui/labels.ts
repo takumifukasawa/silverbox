@@ -1,6 +1,6 @@
 import type { AddableKind } from '../engine/graph/graphDoc';
 import { currentLanguage, text } from '../i18n';
-import { OPTION_NAMES_JA } from '../i18n/labels';
+import { optionNameJa } from '../i18n/labels';
 
 /*
  * Call these while rendering, in a component that uses `useText` / `useLanguage`: a list built
@@ -14,7 +14,7 @@ export function addKindLabel(kind: AddableKind): string {
 
 /** A choice stored as a word ('minimal', 'red'), as a control shows it. */
 export function optionLabel(id: string): string {
-  return (currentLanguage() === 'ja' ? OPTION_NAMES_JA[id] : undefined) ?? capitalized(id);
+  return (currentLanguage() === 'ja' ? optionNameJa(id) : undefined) ?? capitalized(id);
 }
 
 /** English only: for the screens that are not translated yet. Others use `optionLabel`. */

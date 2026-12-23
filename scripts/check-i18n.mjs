@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 /**
  * i18n check (docs/spec/i18n.md L5; the rule is in scripts/lib/i18nCheck.mjs): no Japanese text in
- * the UI's code outside the dictionaries (src/renderer/i18n/, src/main/texts.ts). Registered as a
- * fast check in .harness/checks.sh.
+ * the app's code (src/renderer/, src/main/, shared/) outside the dictionaries (src/renderer/i18n/,
+ * src/main/texts.ts). Registered as a fast check in .harness/checks.sh.
  */
 import { fileURLToPath } from 'node:url';
 import { checkFiles, listFiles } from './lib/i18nCheck.mjs';

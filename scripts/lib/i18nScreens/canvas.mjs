@@ -16,7 +16,7 @@ const state = (name, partial, rest) => ({
 });
 
 export const screens = [
-  state('compare', { compareMode: true, compareOutputId: null }, { ja: ['現在', '補正前', '白黒', '全体表示', '波形', 'ベクトル', 'スコープ'] }),
+  state('compare', { compareMode: true, compareOutputId: null }, { ja: ['現在', '補正前', '白黒表示', '全体表示', '波形', 'ベクトル', 'スコープ'] }),
   {
     ...state('compare, wipe', { compareMode: true, compareOutputId: null }, { ja: ['現在', '補正前', 'ワイプの位置'] }),
     open: async ({ page, byId, setState }) => {

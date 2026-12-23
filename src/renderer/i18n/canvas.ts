@@ -69,7 +69,7 @@ const ja: typeof en = {
 
   beforeButton: 'A/B',
   beforeTip: '補正前の画像を表示します（\\）',
-  grayscale: '白黒',
+  grayscale: '白黒表示',
   grayscaleTip: '確認のために白黒で表示します（G）',
   fit: '全体表示',
 

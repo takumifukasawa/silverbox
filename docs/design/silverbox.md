@@ -72,7 +72,7 @@ vernia-ui のテーマに無い色は `src/renderer/styles/tokens.css` に `--sb
 1. 画面の区画のファイル（`src/renderer/i18n/toolbar.ts`、`inspector.ts` など）の `en` と `ja` に同じ名前で足す。片方だけだと型検査で落ちる。数や名前の入る文は関数にする（`exportManyTip: (n: number) => …`）。
 2. 部品の中では `const t = useText('toolbar')` を呼び、`{t.save}`、`tip={t.saveTip}` のように使う。React の外では、文字が要るその時に `text('notices').saved(name)` を呼ぶ。main が出す窓の文字は `src/main/texts.ts` の `mainText()`。
 3. 文字や、文字を持つ配列をモジュールの先頭の定数にしない。読み込んだ時の言語のまま変わらなくなる。部品の中で作る。
-4. エンジンが返す種類や選択肢の名前は `ui/labels.ts`（`addKindLabel`、`optionLabel`）で訳す。`src/renderer/engine/` は言語を知らないままにする。
+4. エンジンが返す種類や選択肢の名前は `ui/labels.ts`（`addKindLabel`、`optionLabel`）で訳す。`src/renderer/engine/` は言語を知らないままにする。エンジンと main が英語で書く失敗の理由は、`src/renderer/i18n/reasons.ts` に英文と日本語の組を足して訳す。
 5. `scripts/lib/i18nScreens/` の区画のファイルに画面を足す。`npm run verify:i18n` が、英語の画面に日本語がないことと、日本語の画面に英語が残っていないことを確かめる。
 
 直接書いた日本語は `scripts/check-i18n.mjs` が見つける。まだ訳していないファイルは、同じファイルの `NOT_TRANSLATED_YET` に残りの数を持つ。この数は減らすだけにする。

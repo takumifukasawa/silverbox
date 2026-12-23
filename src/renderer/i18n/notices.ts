@@ -2,15 +2,11 @@
  * What the store writes into a notice, an error or an undo label (it stays in the language it was
  * made in). `undo` holds the names of the edits the Undo / Redo buttons show.
  */
-import { labels, OPTION_NAMES_JA } from './labels';
-
-/**
- * Sentences the engine and main put together themselves, in English: they know no language, and
- * the same sentences go to the console and the CLI. Each row turns one of them into this language
- * (store/reasonText.ts); one without a row is shown as it came. What a command, the OS or a parser
- * reported inside such a sentence stays as it is.
- */
-type ReasonTexts = [pattern: RegExp, translated: (...groups: string[]) => string][];
+import type { GraphNodeKind } from '../engine/graph/graphDoc';
+import type { GradingRegion, GradingWheel, HslBand, HslBandParams, ToneCurveParams } from '../engine/graph/developNode';
+import type { inspector } from './inspector';
+import { labels, optionNameJa } from './labels';
+import { NODE_NAMES_JA } from './nodes';
 
 const s = (n: number) => (n === 1 ? '' : 's');
 
@@ -89,7 +85,6 @@ const undoEn = {
 
 const en = {
   undo: undoEn,
-  reasons: [] as ReasonTexts,
   unknownError: 'unknown error',
   /** Between the items of a list in a notice. */
   separator: ', ',
@@ -233,7 +228,7 @@ const en = {
   exportedWithoutSharedLook: (slug: string) =>
     `shared look "${slug}" is missing — exported with the values saved in this photo's look`,
 
-  // batch export: why it did not start (the reasons of store/batchExport.ts are in exportDialogs.ts)
+  // batch export: why it did not start (the reasons of store/batchExport.ts are in reasons.ts)
   saveNoPhoto: 'no photo is open',
   saveUnreadable: "this photo's look file could not be read, so saving would overwrite it — resolve the look file first",
   saveNoLookFile: 'this photo has no look file to save to',
@@ -243,15 +238,19 @@ const en = {
   editedWhileSaving: 'the open photo was edited while it was being saved — try again',
 };
 
-/** Node kinds by id; the two that no menu adds are only here. */
-const KINDS_JA: Record<string, string> = { ...labels.ja.kinds, develop: '現像', input: '入力', reroute: '中継点' };
-const kindJa = (kind: string) => KINDS_JA[kind] ?? kind;
-const FAMILIES_JA: Record<string, string> = labels.ja.families;
-const familyJa = (family: string) => FAMILIES_JA[family] ?? family;
-const optionJa = (id: string) => OPTION_NAMES_JA[id] ?? id;
+/*
+ * The names an undo label or a notice is made of. The tables are typed by what they name, so a new
+ * kind, parameter or band does not compile without its name; the ids arrive as plain strings.
+ */
+const nameIn = (table: Readonly<Record<string, string>>, id: string) => table[id] ?? id;
 
-const PARAMS_JA: Record<string, string> = {
-  // op nodes
+const KINDS_JA: Record<GraphNodeKind, string> = { ...labels.ja.kinds, ...NODE_NAMES_JA };
+const kindJa = (kind: string) => nameIn(KINDS_JA, kind);
+const familyJa = (family: string) => nameIn(labels.ja.families, family);
+const optionJa = (id: string) => optionNameJa(id) ?? id;
+
+/** The op nodes' parameters (engine/graph/ops.ts names them by plain strings: the test goes through them). */
+const OP_PARAMS_JA: Record<string, string> = {
   ev: '露光量',
   temp: '色温度',
   tint: '色かぶり補正',
@@ -259,7 +258,9 @@ const PARAMS_JA: Record<string, string> = {
   darks: 'ダーク',
   lights: 'ライト',
   highlights: 'ハイライト',
-  // Develop
+};
+/** The rows of the Develop node, with the section where the name alone would not say it. */
+const DEVELOP_PARAMS_JA: Record<keyof typeof inspector.en.developRows, string> = {
   'profile.amount': 'プロファイルの適用量',
   'basic.temp': '色温度',
   'basic.tint': '色かぶり補正',
@@ -298,8 +299,8 @@ const PARAMS_JA: Record<string, string> = {
   'effects.vignette': '周辺光量補正',
   'effects.vignetteMidpoint': '周辺光量補正の中心点',
 };
-const HSL_JA: Record<string, string> = { h: '色相', s: '彩度', l: '輝度' };
-const GRADING_JA: Record<string, string> = {
+const HSL_JA: Record<keyof HslBandParams, string> = { h: '色相', s: '彩度', l: '輝度' };
+const GRADING_JA: Record<GradingRegion | keyof GradingWheel, string> = {
   shadows: 'シャドウ',
   midtones: '中間調',
   highlights: 'ハイライト',
@@ -309,18 +310,18 @@ const GRADING_JA: Record<string, string> = {
   lum: '輝度',
 };
 /** The order of `bw.mix` (HSL_BANDS). */
-const BANDS = ['red', 'orange', 'yellow', 'green', 'aqua', 'blue', 'purple', 'magenta'];
+const BANDS: HslBand[] = ['red', 'orange', 'yellow', 'green', 'aqua', 'blue', 'purple', 'magenta'];
 
 function paramJa(key: string, kind: string): string {
   const [section, a = '', b = ''] = `${key}`.split('.');
   if (key === 'amount') return kindJa(kind);
-  if (section === 'hsl') return `${optionJa(a)}の${HSL_JA[b] ?? b}`;
+  if (section === 'hsl') return `${optionJa(a)}の${nameIn(HSL_JA, b)}`;
   if (section === 'bw' && a === 'mix') return `白黒ミックスの${optionJa(BANDS[Number(b)] ?? b)}`;
-  if (section === 'grading' && b) return `${GRADING_JA[a] ?? a}の${GRADING_JA[b] ?? b}`;
-  return PARAMS_JA[key] ?? key;
+  if (section === 'grading' && b) return `${nameIn(GRADING_JA, a)}の${nameIn(GRADING_JA, b)}`;
+  return nameIn({ ...OP_PARAMS_JA, ...DEVELOP_PARAMS_JA }, key);
 }
 
-const CHANNELS_JA: Record<string, string> = { rgb: 'RGB', r: 'レッド', g: 'グリーン', b: 'ブルー' };
+const CHANNELS_JA: Record<Exclude<keyof ToneCurveParams, 'parametric'>, string> = { rgb: 'RGB', r: 'レッド', g: 'グリーン', b: 'ブルー' };
 const cannotUndoJa = (action: 'undo' | 'redo', label: string) =>
   `「${label}」を${action === 'undo' ? '取り消せませんでした' : 'やり直せませんでした'}`;
 
@@ -368,7 +369,7 @@ const undoJa: typeof undoEn = {
   addLutNode: 'LUT のノードを追加',
   adjustLocalTone: 'ローカルトーンを調整',
   adjustDevelop: '現像の設定を調整',
-  editToneCurve: (channel) => `トーンカーブを編集（${CHANNELS_JA[channel] ?? channel}）`,
+  editToneCurve: (channel) => `トーンカーブを編集（${nameIn(CHANNELS_JA, channel)}）`,
   addShaderParam: 'シェーダーのパラメータを追加',
   removeShaderParam: 'シェーダーのパラメータを削除',
   adjustShaderParam: (name) => `シェーダーのパラメータ「${name}」を調整`,
@@ -387,7 +388,7 @@ const undoJa: typeof undoEn = {
   createSharedLook: (name) => `共通ルック「${name}」を作成`,
   linkPhotos: (n, look) => `${n} 枚を「${look}」にリンク`,
   revertFamily: (family) => `${familyJa(family)}を共通ルックに合わせる`,
-  resetToSharedLook: 'すべての項目を共通ルックに合わせる',
+  resetToSharedLook: '共通ルックにリセット',
   unlink: '共通ルックから外す',
   deleteSharedLook: (n) => `共通ルックを削除（${n} 枚のリンクを解除）`,
   publish: (look, n) => `共通ルック「${look}」に反映（${n} 枚を更新）`,
@@ -396,79 +397,11 @@ const undoJa: typeof undoEn = {
   sharedLookEditedOutside: (look) => `共通ルック「${look}」の変更を反映（アプリの外での編集）`,
 };
 
-/** A sentence of the table inside another one; anything else stays as it came. */
-function reasonJa(sentence: string): string {
-  for (const [pattern, translated] of reasonsJa) {
-    const match = pattern.exec(sentence);
-    if (match) return translated(...match.slice(1));
-  }
-  return sentence;
-}
-
-const reasonsJa: ReasonTexts = [
-  [/^unknown error$/, () => '原因不明のエラー'],
-  // a graph that cannot be rendered (buildPlan, parseGraphDoc)
-  [/^graph contains a cycle$/, () => 'ノードのつながりが循環しています'],
-  [/^graph has no output node$/, () => '出力のノードがありません'],
-  [/^graph has no input node$/, () => '入力のノードがありません'],
-  [/^node (\S+) needs exactly one input \(has (\d+)\)$/, (id, n) => `ノード ${id} の入力は 1 つだけ必要です（現在 ${n} つ）`],
-  [/^blend (\S+) needs exactly inputs a and b$/, (id) => `合成のノード ${id} には入力 a と b の両方が必要です`],
-  [/^edge references missing node (\S+)$/, (id) => `接続先のノード ${id} がありません`],
-  [/^unsupported sidecar schemaVersion (.+)$/, (v) => `このバージョンのアプリでは読めないサイドカーです（schemaVersion ${v}）`],
-  [/^unsupported project schemaVersion (.+)$/, (v) => `このバージョンのアプリでは読めないプロジェクトです（schemaVersion ${v}）`],
-  [/^unknown node kind (.+)$/, (kind) => `このバージョンのアプリにない種類のノードがあります（${kind}）`],
-  // snapshots
-  [/^a snapshot needs a name$/, () => 'スナップショットの名前を入力してください'],
-  [/^that snapshot does not exist$/, () => 'そのスナップショットは見つかりません'],
-  [
-    /^the look file holds a "snapshots" value this version cannot read$/,
-    () => 'この写真の編集のファイルに、このバージョンのアプリでは読めないスナップショットがあります',
-  ],
-  [
-    /^a photo can hold (\d+) snapshots — delete one first$/,
-    (n) => `スナップショットは 1 枚の写真に ${n} 個までです。先に 1 つ削除してください`,
-  ],
-  [/^the snapshot could not be read: (.*)$/s, (detail) => `スナップショットを読み込めません: ${reasonJa(detail)}`],
-  // the GPU
-  [/^(?:no WebGPU adapter found|WebGPU: no adapter available)$/, () => 'WebGPU で使える GPU が見つかりません'],
-  [/^WebGPU is not available(?: in this environment)?$/, () => 'この環境では WebGPU を使えません'],
-  // a DCP file
-  [/^file(.*) is not a DCP: (.+)$/s, (where, why) => `DCP ファイルではありません${where}: ${why}`],
-  [/^file(.*) is too small to be a DCP \((\d+) bytes\)$/, (where, n) => `DCP ファイルとしては小さすぎます${where}（${n} バイト）`],
-  // main: the external command
-  [/^empty command$/, () => 'コマンドが空です'],
-  [/^external tool timed out after (\d+)s$/, (sec) => `外部コマンドが ${sec} 秒以内に終わりませんでした`],
-  [/^external tool failed: (.*)$/s, (detail) => `外部コマンドが失敗しました: ${detail}`],
-  [/^external tool produced no readable output: (.*)$/s, (detail) => `外部コマンドの出力を読み込めません: ${detail}`],
-  [
-    /^external tool changed the image dimensions \((.+), expected (.+)\)/,
-    (got, want) => `外部コマンドが画像の大きさを変えました（${got}、必要な大きさは ${want}）。同じ解像度で出力してください`,
-  ],
-  [
-    /^external tool wrote a (\S+) TIFF/,
-    (depth) => `外部コマンドが ${depth} の TIFF を出力しました。読み込めるのは 8 ビットだけです。8 ビットで出力してください（gmic: -o {out},uint8）`,
-  ],
-  // main: the denoise model
-  [/^denoise model download failed: (.*)$/s, (detail) => `ノイズ除去のモデルをダウンロードできませんでした: ${detail}`],
-  [
-    /^downloaded denoise model failed hash verification/,
-    () => 'ダウンロードしたノイズ除去のモデルが正しいファイルではないため、使いません',
-  ],
-  [
-    /^denoise model not downloaded/,
-    () => 'ノイズ除去のモデルをダウンロードしていません。インスペクターからダウンロードしてください',
-  ],
-  // main: writing a file
-  [/^could not find a free file name for (.+)$/, (path) => `${path} に使えるファイル名が見つかりません`],
-  [/^reproduction info was not embedded: (.*)$/s, (detail) => `再現用の情報を埋め込めませんでした: ${detail}`],
-];
-
 const NOTHING_WRITTEN = 'この写真は書き出していません';
 const WOULD_NOT_OPEN = '適用した結果を開けなくなるため';
 
 const ja: typeof en = {
   undo: undoJa,
-  reasons: reasonsJa,
   unknownError: '原因不明のエラー',
   separator: '、',
   errors: (n) => `（${n} 件のエラー）`,
@@ -578,7 +511,7 @@ const ja: typeof en = {
   rendererFailed: (detail) => `描画の処理が失敗したため、${NOTHING_WRITTEN}（${detail}）`,
   previewRefused: (detail) => `プレビューでこの写真を扱えないため、${NOTHING_WRITTEN}（${detail}）`,
   otherPhotoOpened: '別の写真が開かれました',
-  lookUnreadable: (detail) => `編集のファイルを読み込めないため、${NOTHING_WRITTEN}（${detail}）`,
+  lookUnreadable: (detail) => `サイドカーを読み込めないため、${NOTHING_WRITTEN}（${detail}）`,
   photoChanged: `書き出し中に別の写真へ切り替わったため、${NOTHING_WRITTEN}`,
   outputsInterrupted: '書き出し中に別の写真が開かれたため、残りの出力は書き出していません',
   batchStopped: '一括書き出しが途中で止まりました',
@@ -597,8 +530,8 @@ const ja: typeof en = {
     `共通ルック「${slug}」が見つからないため、この写真に保存されている値で書き出しました`,
 
   saveNoPhoto: '写真を開いていません',
-  saveUnreadable: 'この写真の編集のファイルを読み込めません。保存すると上書きされるため、先にファイルを直してください',
-  saveNoLookFile: 'この写真には、編集を保存するファイルがありません',
+  saveUnreadable: 'この写真のサイドカーを読み込めません。保存すると上書きされるため、先にサイドカーを直してください',
+  saveNoLookFile: 'この写真には、編集を保存するサイドカーがありません',
   stillUnsaved: '保存した後も、開いている写真に保存していない編集が残っています',
   selectionKeptChanging: '保存先を確認している間に選択が変わり続けました。もう一度書き出してください',
   saveFailed: (detail) => `開いている写真を保存できませんでした: ${detail}`,

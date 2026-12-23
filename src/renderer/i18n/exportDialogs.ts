@@ -1,5 +1,5 @@
 /** ExportDialog, BatchExportDialog, ExportSettingsRows, batchExportText. */
-import { OPTION_NAMES_JA } from './labels';
+import { optionNameJa } from './labels';
 
 const photosEn = (n: number) => `${n} photo${n === 1 ? '' : 's'}`;
 const filesEn = (n: number) => `${n} file${n === 1 ? '' : 's'}`;
@@ -140,7 +140,7 @@ const ja: typeof en = {
   colorSpaceTip: '書き出すファイルの色空間と ICC プロファイルです',
   sharpenTip: 'サイズを変えた後にかける、出力用のシャープです',
   fullSize: '元のサイズ',
-  value: (id) => OPTION_NAMES_JA[id] ?? id,
+  value: (id) => optionNameJa(id) ?? id,
   outputSetting: (value) => `→ ${value}（出力の設定）`,
   removeOverride: '解除',
   removeOverrideOf: (setting) => `出力の設定を解除: ${setting}`,
@@ -235,37 +235,3 @@ export const OVERRIDE_BADGE_JA = {
   metadata: (id: string) => `メタデータ: ${ja.value(id)}`,
   sharpen: (id: string) => `シャープ: ${ja.value(id)}`,
 };
-
-const LUT_PARTS_JA: Record<string, string> = {
-  grain: '粒子',
-  vignette: '周辺光量補正',
-  'Detail (sharpen / noise reduction)': 'ディテール（シャープ / ノイズ軽減）',
-  'Effects (clarity / texture)': '効果（明瞭度 / テクスチャ）',
-};
-const lutParts = (list: string) => list.split(', ').map((p) => LUT_PARTS_JA[p] ?? p).join('、');
-
-/**
- * The reasons store/batchExport.ts and engine/color/lutExport.ts give as English sentences, with
- * their Japanese (ui/batchExportText.ts `reasonText`). batchExportText.test.ts fails when one of
- * them no longer reads like this; on the screen it would then stay English.
- */
-export const REASONS_JA: readonly [RegExp, (...groups: string[]) => string][] = [
-  [/^a batch export is already running$/, () => '一括書き出しを実行中です。'],
-  [/^select 2 or more photos to export them together$/, () => 'まとめて書き出すには、写真を 2 枚以上選んでください。'],
-  [/^a photo is still opening$/, () => '写真を開いている途中です。'],
-  [/^another export is running$/, () => 'ほかの書き出しを実行中です。'],
-  [/^the renderer is not ready$/, () => '描画の準備ができていません。'],
-  [/^document has no output nodes$/, () => '出力のノードがありません'],
-  [/^no output named "(.*)"$/, (name) => `「${name}」という名前の出力がありません`],
-
-  [/^(.+?): Effects \((.+)\) — position-dependent, not representable in a LUT$/, (id, parts) => `${id}: 効果（${lutParts(parts!)}）— 画素の位置で変わる処理`],
-  [/^(.+?): ((?:Detail|Effects) \([^)]*\)(?:, (?:Detail|Effects) \([^)]*\))*)$/, (id, parts) => `${id}: ${lutParts(parts!)}`],
-  [/^(.+?): custom shader node \(no CPU reference\)$/, (id) => `${id}: カスタムシェーダーのノード`],
-  [/^(.+?): spot removal \(position-dependent clone sampling, not representable in a LUT\)$/, (id) => `${id}: スポット修正 — 画素の位置で変わる処理`],
-  [/^(.+?): external tool node \(runs an out-of-process command, no CPU reference\) — not representable in a LUT$/, (id) => `${id}: 外部コマンドのノード`],
-  [/^(.+?): masked local adjustment \(position-dependent mask, skipped\)$/, (id) => `${id}: マスクを使う部分補正`],
-  [/^(.+?): image node \(reads pixels from another file, no CPU reference\) — not representable in a LUT$/, (id) => `${id}: 画像のノード`],
-  [/^(.+?): composited with an unrepresentable source on its 'b' input — not representable in a LUT$/, (id) => `${id}: 入力 b が LUT に含められないノード`],
-  [/^(.+?): fed directly by an unrepresentable node — not representable in a LUT$/, (id) => `${id}: 入力が LUT に含められないノード`],
-  [/^(.+?): its base \('a'\) input is itself unrepresentable — not representable in a LUT$/, (id) => `${id}: 入力 a が LUT に含められないノード`],
-];

@@ -270,7 +270,8 @@ try {
   check('…O', await S(() => window.__storeForVerify.getState().maskOverlay), null);
   await page.keyboard.press('o');
   await page.keyboard.press('u');
-  await sleep(300); // as pressAll: the flag of a photo that is not open is written to its file
+  // the flag of a photo that is not open is written to its file, some time after the key
+  for (let i = 0; i < 600 && longFlag() !== null; i++) await sleep(50);
   check('…U', longFlag() === null, longFlag());
   await page.keyboard.press('Meta+s');
   await waitClean().catch(() => {});

@@ -16,6 +16,12 @@ describe('scanFile', () => {
     expect(texts("const a = 'a（b）';")).toEqual(['a（b）']);
   });
 
+  it('finds a text written in escapes only, and not other escapes', () => {
+    expect(scanFile('src/renderer/ui/A.tsx', "// x\nconst a = '\\u4fdd\\u5b58';")).toEqual([{ line: 2, text: '保存' }]);
+    expect(texts("const a = '\\u{4fdd}';")).toEqual(['保']);
+    expect(texts("const a = '\\u00d7'; const b = /[\\u3000-\\u30ff]/;")).toEqual([]);
+  });
+
   it('skips comments, regular expressions and other scripts', () => {
     expect(texts("// 保存\n/* 保存 */ const a = <b>{/* 保存 */}Save — ⌘S · 100×100 …</b>;")).toEqual([]);
     expect(texts('const a = /共通ルック/;')).toEqual([]);
@@ -45,8 +51,8 @@ describe('checkFiles', () => {
   });
 
   it('fails on a new text and says where it goes', () => {
-    const failures = run({ [A]: "export const a = '保存';", 'src/main/index.ts': "const t = '開く';" });
-    expect(failures).toHaveLength(2);
+    const failures = run({ [A]: "export const a = '保存';", 'src/main/index.ts': "const t = '開く';", 'shared/ipc.ts': "const t = '開く';" });
+    expect(failures).toHaveLength(3);
     expect(failures.join('\n')).toMatch(/A\.tsx: 1 Japanese text\(s\), 0 allowed[\s\S]*src\/renderer\/i18n\//);
   });
 

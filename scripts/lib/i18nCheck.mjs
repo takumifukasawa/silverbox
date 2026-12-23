@@ -12,14 +12,15 @@ import ts from 'typescript';
 
 /** The dictionaries: src/renderer/i18n/ and main's own texts. */
 export const DICTIONARY = /^src\/(?:renderer\/i18n\/|main\/texts\.ts$)/;
-const ROOTS = ['src/renderer', 'src/main'];
+const ROOTS = ['src/renderer', 'src/main', 'shared'];
 
 /** Kana, kanji, and the full-width punctuation and forms that only Japanese text uses. */
 const JAPANESE = /[\u3000-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uff01-\uff9f]/;
 
 /** Every Japanese text in one file: [{ line, text }], one entry per literal, template or JSX text. */
 export function scanFile(path, code) {
-  if (!JAPANESE.test(code)) return []; // parsing is the slow part
+  // parsing is the slow part; a text can also be written in escapes only ('\\u4fdd\\u5b58')
+  if (!JAPANESE.test(code) && !/\\u/.test(code)) return [];
   const source = ts.createSourceFile(path, code, ts.ScriptTarget.Latest, false, path.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
   const found = [];
   const add = (node, text) => {

@@ -1,7 +1,7 @@
 /** What the batch export dialog says, apart from its fixed labels (BatchExportDialog.tsx). */
 import type { BatchExportPhotoResult, BatchExportPrecondition, BatchExportSummary } from '../store/batchExport';
-import { currentLanguage, text } from '../i18n';
-import { REASONS_JA } from '../i18n/exportDialogs';
+import { reasonText } from '../store/reasonText';
+import { text } from '../i18n';
 import { notices } from '../i18n/notices';
 
 export const fileName = (path: string) => path.slice(path.lastIndexOf('/') + 1);
@@ -11,17 +11,6 @@ const folderOf = (path: string) => path.slice(0, Math.max(path.lastIndexOf('/'),
 export function sentence(text: string): string {
   const plain = text.replace(/Error invoking remote method '[^']*': (?:Error: )?/, '');
   return plain.charAt(0).toUpperCase() + plain.slice(1);
-}
-
-/** A reason in the language shown now; one that is not in REASONS_JA (an error of the OS) stays as it is. */
-export function reasonText(reason: string): string {
-  if (currentLanguage() === 'ja') {
-    for (const [form, japanese] of REASONS_JA) {
-      const m = form.exec(reason);
-      if (m) return japanese(...m.slice(1));
-    }
-  }
-  return reason;
 }
 
 /** Why a run did not start: what happened, the folders it is about, and what to do. */
