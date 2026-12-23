@@ -36,6 +36,8 @@ vernia-ui のテーマに無い色は `src/renderer/styles/tokens.css` に `--sb
 | 用途 | 部品 | 備考 |
 |---|---|---|
 | パラメータの行 | `ParamRow`（ラベル + `NumberField`） | ラベルか欄のダブルクリック、欄の Backspace / Delete で既定値。def の `gradient` は欄の下端の色の帯、`scale: 'log'` は対数の範囲。入力した値はそのまま（範囲で clamp）、ドラッグとキーの値は def の刻みに丸める。undo のまとめ方は下の差分 |
+| ラベルのないパラメータ（ホイールの輝度など） | `ParamField` | `ParamRow` の欄だけ。確定する値の規則は同じ。`onChange` の 2 つ目の引数で変化の元が分かる |
+| 数値でない行（選択、ファイル名） | `Row` | ラベルの列の幅は `ParamRow` と同じ |
 | 範囲のない数値、行でない数値 | `NumberField` | `data-testid` は入力中も消えない外側の要素に付く。`onChange` の 2 つ目の引数で変化の元（drag / type / step / reset）が分かる |
 | 空にできる数値（書き出しの最大辺など） | `TextField numeric` | `NumberField` は空の値を持てない |
 | On / Off | `Checkbox`、設定は `Switch` | |

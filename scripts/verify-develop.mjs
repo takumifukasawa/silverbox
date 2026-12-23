@@ -12,7 +12,7 @@ import { join } from 'node:path';
 import { mkdirSync } from 'node:fs';
 import { _electron as electron } from 'playwright';
 import { ensureTestProjectEnv, rmLook } from './lib/testProject.mjs';
-import { setNumber } from './lib/ui.mjs';
+import { numberField, setNumber } from './lib/ui.mjs';
 
 // never steal focus while the suite runs (see testMode in src/main/index.ts)
 process.env.SILVERBOX_TEST = '1';
@@ -133,6 +133,16 @@ try {
     () => window.__debug.graphState().nodes.find((n) => n.id === 'dev')?.develop?.basic?.ev
   );
   check('double-clicking the row resets to default', evAfterReset === 0, evAfterReset);
+
+  // the entry shows 0.12; leaving it without typing must not write that back
+  await page.evaluate(() => window.__debug.updateNodeParam('dev', 'basic.ev', 0.123));
+  await numberField(evRow).locator('[role="spinbutton"]').click();
+  await numberField(evRow).locator('input').press('Enter');
+  const evAfterLook = await page.evaluate(
+    () => window.__debug.graphState().nodes.find((n) => n.id === 'dev')?.develop?.basic?.ev
+  );
+  check('opening and closing the text entry keeps a value finer than it shows', evAfterLook === 0.123, evAfterLook);
+  await evRow.dblclick();
 
   await page.evaluate(() => window.__debug.updateNodeParam('dev', 'basic.shadows', 60));
   await page.screenshot({ path: join(projectRoot, 'test-artifacts', 'develop.png') });

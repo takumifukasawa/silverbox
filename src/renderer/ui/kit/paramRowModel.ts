@@ -25,7 +25,8 @@ export type ParamDef = {
   min: number;
   max: number;
   step: number;
-  default: number;
+  /** Absent: the value has no default (a spot's radius), so there is nothing to reset to. */
+  default?: number;
   /** Logarithmic positions (Kelvin temperature); typed values and steps stay in real units. */
   scale?: 'log';
   /** A CSS gradient along the range (white balance, HSL): the colour the value moves towards,

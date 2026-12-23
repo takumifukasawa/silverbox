@@ -12,6 +12,8 @@
  *   and reset values as they are and puts the others on its step grid.
  * - `track` draws a colour ramp along the range instead of the accent bar; `scale: 'log'` lays
  *   the range out logarithmically (0 < min < max).
+ * - Opening the text entry and leaving it without typing changes nothing: vernia-ui commits the shown
+ *   text on blur, which would round a value finer than `precision` (a mask dragged on the photo).
  * - The wrapper has React Flow's `nokey` class: Backspace / Delete in a focused field must not delete
  *   the selected graph node (a focused number input never did).
  * - `precision` defaults to the decimals of `step`, `snap` to ten key steps.
@@ -71,6 +73,10 @@ export function numberSpec(
 export function NumberField(p: NumberFieldProps) {
   const root = useRef<HTMLSpanElement>(null);
   const dragging = useRef(false);
+  /** The open text entry was edited (reset when it opens, i.e. takes focus). */
+  const edited = useRef(false);
+  /** Inside a double-click's event, where vernia-ui resets. */
+  const doubleClick = useRef(false);
   const spec = numberSpec(p);
   return (
     <span
@@ -78,6 +84,18 @@ export function NumberField(p: NumberFieldProps) {
       className={`sb-num nokey${p.className ? ` ${p.className}` : ''}`}
       data-testid={p['data-testid']}
       data-value={p.value}
+      onFocusCapture={(ev) => {
+        if (ev.target instanceof HTMLInputElement) edited.current = false;
+      }}
+      onInputCapture={() => {
+        edited.current = true;
+      }}
+      onDoubleClickCapture={() => {
+        doubleClick.current = true;
+      }}
+      onDoubleClick={() => {
+        doubleClick.current = false;
+      }}
     >
       <VnNumberField
         label={p.label}
@@ -88,14 +106,17 @@ export function NumberField(p: NumberFieldProps) {
         track={p.track}
         defaultValue={p.defaultValue}
         onChange={(v) => {
-          // a reset is the one non-drag change to exactly the (clamped) default; vernia-ui commits
-          // typed text while its input is still mounted (it clears the typing state and calls
-          // onChange in the same handler), so the input marks a typed value
+          // vernia-ui commits typed text while its input is still mounted (it clears the typing
+          // state and calls onChange in the same handler), so the input marks a typed value; a
+          // double-click that closes the entry resets instead
+          const typing = !doubleClick.current && !!root.current?.querySelector('[data-typing]');
+          if (typing && !edited.current) return;
+          // a reset is the one non-drag change to exactly the (clamped) default
           const how: NumberChange = dragging.current
             ? 'drag'
             : p.defaultValue !== undefined && v === clampValue(spec, p.defaultValue)
               ? 'reset'
-              : root.current?.querySelector('[data-typing]')
+              : typing
                 ? 'type'
                 : 'step';
           p.onChange(v, how);

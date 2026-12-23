@@ -15,18 +15,23 @@
   display: contents;
 }
 
-/* ---- ParamRow (ParamRow.tsx): label | field ---- */
+/* ---- Row, ParamRow (Row.tsx): label | control ---- */
 
-/* two classes, so the row wins over the plain `.param-row` grid the hand-built rows use */
-.param-row.sb-param-row {
+:root {
+  /* the label column of every row: holds the longest name ("Luminance Contrast") */
+  --sb-label-width: 102px;
+}
+
+.param-row {
   display: grid;
-  grid-template-columns: 78px minmax(0, 1fr);
+  grid-template-columns: var(--sb-label-width) minmax(0, 1fr);
   gap: var(--vn-gap-related);
   align-items: center;
+  min-height: var(--vn-control-height);
   padding: calc(var(--vn-gap-control) / 2) 14px;
 }
 
-.sb-param-row .param-label {
+.param-label {
   color: var(--vn-text-muted);
   font-size: var(--vn-font-size);
   overflow: hidden;
@@ -35,7 +40,7 @@
 }
 
 /* a value away from its default: the label is brighter, nothing else is added */
-.sb-param-row .param-label.changed {
+.param-label.changed {
   color: var(--vn-text);
 }
 
