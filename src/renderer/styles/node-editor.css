@@ -138,6 +138,77 @@
   color: var(--vn-text-muted);
 }
 
+/* Reroute: a round dot (22 px: REROUTE_NODE_SIZE in nodeAutoLayout.ts) with a
+   port on each side. The ports' hit areas grow outward only, which leaves the
+   middle of the dot to drag it by. */
+.reroute-node {
+  position: relative;
+  box-sizing: border-box;
+  width: 22px;
+  height: 22px;
+  background: var(--vn-control);
+  border: 1px solid var(--vn-border);
+  border-radius: 50%;
+}
+
+.reroute-node.selected {
+  border-color: var(--vn-accent);
+  box-shadow: 0 0 0 1px var(--vn-accent);
+}
+
+.reroute-node .react-flow__handle {
+  width: 8px;
+  height: 8px;
+  min-width: 0;
+  min-height: 0;
+}
+
+.reroute-node .react-flow__handle-left::after {
+  inset: -8px 0 -8px -10px;
+}
+
+.reroute-node .react-flow__handle-right::after {
+  inset: -8px -10px -8px 0;
+}
+
+/* The button at a selected wire: above the nodes, whose layer comes later. */
+.node-wire-button {
+  position: absolute;
+  left: 0;
+  top: 0;
+  transform-origin: 0 0;
+  z-index: 1001;
+  pointer-events: auto;
+  border-radius: var(--vn-radius);
+  box-shadow: 0 0 0 1px var(--vn-border);
+}
+
+.node-wire-button .vn-icon-btn {
+  background: var(--vn-control);
+}
+
+/* The add menu of a dropped wire: at the pointer (PortAddMenu.tsx sets left /
+   top), and scrolling when the window is lower than the list. */
+.port-add-menu {
+  position: fixed;
+  max-height: calc(100vh - 16px);
+  overflow-y: auto;
+}
+
+.port-add-menu .vn-btn {
+  flex: none;
+}
+
+.port-add-menu .vn-btn:focus {
+  background: var(--vn-control-hover);
+}
+
+/* The pointer moves the focus along; a row it only rests on while the arrow
+   keys go elsewhere is not the chosen one. */
+.port-add-menu .vn-btn:hover:not(:focus, :disabled) {
+  background: none;
+}
+
 /* Generic op-kind node (per-node-preview pack): same footprint/selected
    treatment as .blend-node so the two read as one family in the graph. */
 .op-node {

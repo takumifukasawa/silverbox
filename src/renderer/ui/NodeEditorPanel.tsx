@@ -12,14 +12,16 @@ import {
   type NodeProps,
   type Edge,
   type EdgeChange,
+  type EdgeMouseHandler,
   type NodeMouseHandler,
+  type OnConnectEnd,
   type OnNodeDrag,
   type ReactFlowInstance,
 } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
 import { useAppStore } from '../store/appStore';
 import { BLEND_KIND, CUSTOM_KIND, isOpKind } from '../engine/graph/ops';
-import { DEVELOP_KIND, nodeLabel, type GraphDoc } from '../engine/graph/graphDoc';
+import { DEVELOP_KIND, nodeLabel, type AddableKind, type GraphDoc } from '../engine/graph/graphDoc';
 import { MASK_KIND } from '../engine/graph/maskNode';
 import { SPOTS_KIND } from '../engine/graph/spotsNode';
 import { IMAGE_KIND } from '../engine/graph/imageNode';
@@ -27,10 +29,14 @@ import { EXTERNAL_KIND } from '../engine/graph/externalNode';
 import { DENOISE_KIND } from '../engine/graph/denoiseNode';
 import { LUT_KIND } from '../engine/graph/lutNode';
 import { LOCALTONE_KIND } from '../engine/graph/localToneNode';
+import { REROUTE_KIND } from '../engine/graph/rerouteNode';
+import { addableKindsForPort, type InputHandle, type PortRef } from '../store/nodeEdits';
 import { Button, IconButton, controlOwnsKey } from './kit';
 import { computeAutoLayout, type LayoutEdgeInput, type LayoutNodeInput } from './nodeAutoLayout';
 import { applySelectChanges, EMPTY_SELECTION, type NodeSelection } from './nodeSelection';
 import { setNodeSelection, setNodeSelectionLive, useNodeSelection } from './nodeSelectionStore';
+import { insertRerouteAt, NodeWire } from './NodeWire';
+import { PortAddMenu, portAddMenuKey } from './PortAddMenu';
 import { isTextEntry } from './textEntry';
 
 /** The left button is not here: a left drag on empty space draws a selection box. */
@@ -194,7 +200,43 @@ function ImageSourceNode({ id, data, selected }: NodeProps) {
   );
 }
 
-const nodeTypes = { blend: BlendNode, op: OpNode, image: ImageSourceNode };
+/** Reroute: a dot on the wire. No thumbnail, bypass or inspect, since it passes its input on. */
+function RerouteNode({ selected }: NodeProps) {
+  return (
+    <div className={`reroute-node${selected ? ' selected' : ''}`} title="Reroute">
+      <Handle type="target" position={Position.Left} />
+      <Handle type="source" position={Position.Right} />
+    </div>
+  );
+}
+
+const nodeTypes = { blend: BlendNode, op: OpNode, image: ImageSourceNode, reroute: RerouteNode };
+const edgeTypes = { default: NodeWire };
+
+function asInputHandle(id: string | null | undefined): InputHandle | undefined {
+  return id === 'a' || id === 'b' || id === 'mask' ? id : undefined;
+}
+
+/** Drawn size of a freshly added node, near enough to put its port where the wire was dropped. */
+const DROPPED_NODE = { width: 92, height: 82 };
+const DROPPED_OUTPUT_HEIGHT = 38;
+
+/** Where a node added from `port` goes, so that the port it connects with is at `drop`. */
+function droppedNodePosition(kind: AddableKind, port: PortRef, drop: { x: number; y: number }): { x: number; y: number } {
+  const height = kind === 'output' ? DROPPED_OUTPUT_HEIGHT : DROPPED_NODE.height;
+  return { x: port.side === 'source' ? drop.x : drop.x - DROPPED_NODE.width, y: drop.y - height / 2 };
+}
+
+/** A wire dropped on empty space, waiting for the choice in the add menu. */
+interface DroppedWire {
+  port: PortRef;
+  kinds: readonly AddableKind[];
+  /** The drop in client coordinates (the menu) and in graph coordinates (the node). */
+  at: { x: number; y: number };
+  drop: { x: number; y: number };
+  /** The graph the menu was opened on; any change to it (undo, another photo) closes the menu. */
+  graph: GraphDoc;
+}
 
 /** Pure GraphDoc → React Flow Node[] projection, shared by the initial state and the resync effect below. */
 function buildNodes(
@@ -260,7 +302,7 @@ function buildNodes(
     return {
       id: n.id,
       type:
-        n.kind === 'input' ? 'input' : n.kind === 'output' ? 'output' : n.kind === BLEND_KIND ? 'blend' : n.kind === IMAGE_KIND ? 'image' : 'op',
+        n.kind === 'input' ? 'input' : n.kind === 'output' ? 'output' : n.kind === BLEND_KIND ? 'blend' : n.kind === IMAGE_KIND ? 'image' : n.kind === REROUTE_KIND ? 'reroute' : 'op',
       data: {
         label: nodeLabel(n, fileName),
         // Round-11 fix pack item 4: nodeThumbs is buildPlan-derived (nodeSteps
@@ -295,6 +337,7 @@ function buildNodes(
         n.kind === DENOISE_KIND ||
         n.kind === LUT_KIND ||
         n.kind === LOCALTONE_KIND ||
+        n.kind === REROUTE_KIND ||
         (n.kind === 'output' && outputCount > 1),
     };
   }) as Node[];
@@ -345,6 +388,7 @@ export function NodeEditorPanel() {
   const arrangeNodes = useAppStore((s) => s.arrangeNodes);
   const addOpNode = useAppStore((s) => s.addOpNode);
   const connectEdge = useAppStore((s) => s.connectEdge);
+  const addNodeFromPort = useAppStore((s) => s.addNodeFromPort);
   const removeNodesAndEdges = useAppStore((s) => s.removeNodesAndEdges);
   const connectNotice = useAppStore((s) => s.connectNotice);
   const graphBroken = useAppStore((s) => s.graphBroken);
@@ -589,14 +633,37 @@ export function NodeEditorPanel() {
   const onConnect = useCallback(
     (conn: Connection) => {
       if (!conn.source || !conn.target) return;
-      const handle =
-        conn.targetHandle === 'a' || conn.targetHandle === 'b' || conn.targetHandle === 'mask'
-          ? conn.targetHandle
-          : undefined;
-      connectEdge(conn.source, conn.target, handle);
+      connectEdge(conn.source, conn.target, asInputHandle(conn.targetHandle));
     },
     [connectEdge]
   );
+
+  const [droppedWire, setDroppedWire] = useState<DroppedWire | null>(null);
+  const openWire = droppedWire?.graph === graph ? droppedWire : null;
+  const menuListRef = useRef<HTMLDivElement>(null);
+  const menuOpenRef = useRef(false);
+  menuOpenRef.current = openWire !== null;
+  const closeMenu = useCallback(() => setDroppedWire(null), []);
+  const onConnectEnd: OnConnectEnd = useCallback((ev, { fromHandle, toHandle }) => {
+    const rf = rfInstanceRef.current;
+    const target = ev.target as HTMLElement;
+    // `toHandle` is set near a port too, also one that refuses the wire.
+    if (!rf || !fromHandle || toHandle || !target.closest('.react-flow__pane') || target.closest('.react-flow__node')) return;
+    const pointer = 'changedTouches' in ev ? ev.changedTouches[0] : ev;
+    if (!pointer) return;
+    const { nodeId } = fromHandle;
+    const port: PortRef =
+      fromHandle.type === 'source' ? { nodeId, side: 'source' } : { nodeId, side: 'target', handle: asInputHandle(fromHandle.id) };
+    const doc = useAppStore.getState().graph;
+    const kinds = addableKindsForPort(doc, port);
+    if (kinds.length === 0) return;
+    const at = { x: pointer.clientX, y: pointer.clientY };
+    setDroppedWire({ port, kinds, at, drop: rf.screenToFlowPosition(at), graph: doc });
+  }, []);
+  const onEdgeDoubleClick: EdgeMouseHandler = useCallback((ev, edge) => {
+    const rf = rfInstanceRef.current;
+    if (rf) insertRerouteAt(edge.id, rf.screenToFlowPosition({ x: ev.clientX, y: ev.clientY }));
+  }, []);
   // One handler for nodes and edges, so a mixed selection is one undo entry.
   // React Flow leaves out nodes that are not `deletable` and adds the edges
   // touching the deleted ones; the store lets those go with their node.
@@ -630,6 +697,12 @@ export function NodeEditorPanel() {
     // `F` belongs to the editor only while the user is working in it. DOM
     // focus cannot tell: a press on empty space focuses nothing.
     const onKeyDown = (ev: KeyboardEvent) => {
+      // Ahead of App.tsx's shortcuts on the same target and phase: a child's
+      // effects run before its parent's, so this listener was added first.
+      if (menuOpenRef.current) {
+        portAddMenuKey(ev, menuListRef.current, closeMenu);
+        return;
+      }
       if (ev.key.toLowerCase() !== 'f' || ev.metaKey || ev.ctrlKey || ev.altKey || ev.shiftKey) return;
       if (!lastPressInsideRef.current || controlOwnsKey(ev) || isTextEntry(ev.target)) return;
       ev.preventDefault();
@@ -645,7 +718,7 @@ export function NodeEditorPanel() {
       window.removeEventListener('pointercancel', onPointerEnd);
       window.removeEventListener('keydown', onKeyDown, { capture: true });
     };
-  }, [fitToSelection]);
+  }, [fitToSelection, closeMenu]);
 
   const onPointerDownCapture = useCallback((ev: React.PointerEvent) => {
     const target = ev.target as HTMLElement;
@@ -726,6 +799,7 @@ export function NodeEditorPanel() {
         nodes={displayNodes}
         edges={edges}
         nodeTypes={nodeTypes}
+        edgeTypes={edgeTypes}
         colorMode="dark"
         fitView
         fitViewOptions={AUTO_FIT}
@@ -743,6 +817,8 @@ export function NodeEditorPanel() {
         onNodeDragStop={onNodeDragStop}
         onDelete={onDelete}
         onConnect={onConnect}
+        onConnectEnd={onConnectEnd}
+        onEdgeDoubleClick={onEdgeDoubleClick}
         onPaneClick={() => setNodeSelection(EMPTY_SELECTION)}
       >
         <Background gap={16} />
@@ -773,6 +849,18 @@ export function NodeEditorPanel() {
           </Button>
         </div>
       </div>
+      {openWire && (
+        <PortAddMenu
+          at={openWire.at}
+          kinds={openWire.kinds}
+          listRef={menuListRef}
+          onClose={closeMenu}
+          onPick={(kind) => {
+            closeMenu();
+            addNodeFromPort(kind, openWire.port, droppedNodePosition(kind, openWire.port, openWire.drop));
+          }}
+        />
+      )}
     </div>
   );
 }
