@@ -2863,17 +2863,10 @@ export class GraphRenderer {
   }
 
   /**
-   * Run the chain over an arbitrary image (e.g. the full-resolution decode
-   * for export) and return tightly-packed RGBA8 pixels display-encoded in
-   * `colorSpace` (default 'srgb'; the canvas preview always stays sRGB —
-   * only this export path selects the P3 variant). Independent of the
-   * preview state; all GPU resources are transient.
+   * Export source upload shared by renderToPixels and renderToPixels16: the
+   * full-resolution decode as an rgba16float texture (caller owns/destroys it).
    */
-  async renderToPixels(
-    image: PreparedImage,
-    plan: RenderPlan,
-    colorSpace: ExportColorSpace = 'srgb'
-  ): Promise<{ data: Uint8ClampedArray<ArrayBuffer>; width: number; height: number }> {
+  private uploadExportSource(image: PreparedImage): GPUTexture {
     const { device } = this;
     const { data, width: srcWidth, height: srcHeight } = image;
     const source = this.createTexture({
@@ -2887,6 +2880,92 @@ export class GraphRenderer {
       srcWidth,
       srcHeight,
     ]);
+    return source;
+  }
+
+  /**
+   * Record the export chain (resample when geometry/lens is active, then the
+   * plan's steps) over `source` into `encoder`; returns the view holding the
+   * final LINEAR result. Shared verbatim by renderToPixels and
+   * renderToPixels16 so both exits encode the very same pixels; every
+   * texture/buffer it allocates goes through `makeTarget`/`tempBuffers`, so
+   * the caller's finally frees them.
+   */
+  private recordExportChain(
+    encoder: GPUCommandEncoder,
+    image: PreparedImage,
+    plan: RenderPlan,
+    source: GPUTexture,
+    steps: ExecStep[],
+    makeTarget: (format: GPUTextureFormat, usage: number) => GPUTexture,
+    tempBuffers: GPUBuffer[]
+  ): GPUTextureView {
+    const { device } = this;
+    const { width: srcWidth, height: srcHeight } = image;
+    let baseView = source.createView();
+    // Export uses the PASSED image's profile (this is a stateless render over
+    // `image`, independent of the preview's setImage()).
+    const lensActive = GraphRenderer.lensActiveFor(plan.lens, image.profile);
+    if (plan.geometry || lensActive) {
+      const base = makeTarget('rgba16float', GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT);
+      const uniform = this.createBuffer({ size: 48, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+      tempBuffers.push(uniform);
+      device.queue.writeBuffer(uniform, 0, this.resampleUniformData(plan.geometry, plan.lens, srcWidth, srcHeight));
+      const orient = plan.geometry?.orientation ?? { quarterTurns: 0 as const, flipH: false };
+      const od = orientedDims(srcWidth, srcHeight, orient);
+      const profileUniform = this.createBuffer({
+        size: (8 + 4 * LENS_PROFILE_KNOT_CAP) * 4,
+        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+      });
+      tempBuffers.push(profileUniform);
+      device.queue.writeBuffer(
+        profileUniform,
+        0,
+        GraphRenderer.profileUniformData(plan.lens, image.profile, od.width, od.height)
+      );
+      this.addPass(encoder, base.createView(), this.resamplePipeline(), [
+        { binding: 0, resource: source.createView() },
+        { binding: 1, resource: this.resampleSampler() },
+        { binding: 2, resource: { buffer: uniform } },
+        { binding: 3, resource: { buffer: profileUniform } },
+      ]);
+      baseView = base.createView();
+    }
+    const stepTextures = plan.steps.map(() =>
+      makeTarget('rgba16float', GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT)
+    );
+    const scratch = steps.some((s) => s.phases.length > 1)
+      ? makeTarget('rgba16float', GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT)
+      : null;
+    const linear = GraphRenderer.recordSteps(
+      this.addPass.bind(this),
+      this.addComputePass.bind(this),
+      steps,
+      plan.output,
+      baseView,
+      stepTextures,
+      scratch,
+      encoder,
+      this.resampleSampler()
+    );
+    return linear;
+  }
+
+  /**
+   * Run the chain over an arbitrary image (e.g. the full-resolution decode
+   * for export) and return tightly-packed RGBA8 pixels display-encoded in
+   * `colorSpace` (default 'srgb'; the canvas preview always stays sRGB —
+   * only this export path selects the P3 variant). Independent of the
+   * preview state; all GPU resources are transient.
+   */
+  async renderToPixels(
+    image: PreparedImage,
+    plan: RenderPlan,
+    colorSpace: ExportColorSpace = 'srgb'
+  ): Promise<{ data: Uint8ClampedArray<ArrayBuffer>; width: number; height: number }> {
+    const { device } = this;
+    const { width: srcWidth, height: srcHeight } = image;
+    const source = this.uploadExportSource(image);
     // Output dims: the crop rectangle at THIS image's resolution when
     // geometry is active (so a full-res export crops at full-res dims, same
     // normalized fraction as the preview) — else the source dims, unchanged.
@@ -2907,52 +2986,7 @@ export class GraphRenderer {
     const steps = this.resolveSteps(plan, width, height);
     try {
       const encoder = device.createCommandEncoder();
-      let baseView = source.createView();
-      // Export uses the PASSED image's profile (this is a stateless render over
-      // `image`, independent of the preview's setImage()).
-      const lensActive = GraphRenderer.lensActiveFor(plan.lens, image.profile);
-      if (plan.geometry || lensActive) {
-        const base = makeTarget('rgba16float', GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT);
-        const uniform = this.createBuffer({ size: 48, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
-        tempBuffers.push(uniform);
-        device.queue.writeBuffer(uniform, 0, this.resampleUniformData(plan.geometry, plan.lens, srcWidth, srcHeight));
-        const orient = plan.geometry?.orientation ?? { quarterTurns: 0 as const, flipH: false };
-        const od = orientedDims(srcWidth, srcHeight, orient);
-        const profileUniform = this.createBuffer({
-          size: (8 + 4 * LENS_PROFILE_KNOT_CAP) * 4,
-          usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-        });
-        tempBuffers.push(profileUniform);
-        device.queue.writeBuffer(
-          profileUniform,
-          0,
-          GraphRenderer.profileUniformData(plan.lens, image.profile, od.width, od.height)
-        );
-        this.addPass(encoder, base.createView(), this.resamplePipeline(), [
-          { binding: 0, resource: source.createView() },
-          { binding: 1, resource: this.resampleSampler() },
-          { binding: 2, resource: { buffer: uniform } },
-          { binding: 3, resource: { buffer: profileUniform } },
-        ]);
-        baseView = base.createView();
-      }
-      const stepTextures = plan.steps.map(() =>
-        makeTarget('rgba16float', GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT)
-      );
-      const scratch = steps.some((s) => s.phases.length > 1)
-        ? makeTarget('rgba16float', GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT)
-        : null;
-      const linear = GraphRenderer.recordSteps(
-        this.addPass.bind(this),
-        this.addComputePass.bind(this),
-        steps,
-        plan.output,
-        baseView,
-        stepTextures,
-        scratch,
-        encoder,
-        this.resampleSampler()
-      );
+      const linear = this.recordExportChain(encoder, image, plan, source, steps, makeTarget, tempBuffers);
       const target = makeTarget('rgba8unorm', GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC);
       const bytesPerRow = Math.ceil((width * 4) / 256) * 256;
       const buffer = this.createBuffer({
