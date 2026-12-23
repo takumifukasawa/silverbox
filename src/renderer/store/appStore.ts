@@ -3957,6 +3957,9 @@ export const useAppStore = create<AppState>((rawSet, get) => {
    * the DCP/acrlook refresh's profile-curve swap; omitted (the interactive
    * exports) it is the open document as it is when this export starts.
    * Either way it is taken before the external/denoise rewrites below.
+   *
+   * `doc`: render this document instead of the open one (an export of
+   * several outputs passes the one it started with to each of them).
    */
   const exportOnePath = async (
     targetPath: string,
@@ -3964,10 +3967,12 @@ export const useAppStore = create<AppState>((rawSet, get) => {
     opts?: ExportOverrides,
     allowExternal = true,
     batch?: { assertCurrent: () => void; externalWarning: string },
-    lookDoc?: GraphDoc
+    lookDoc?: GraphDoc,
+    doc?: GraphDoc
   ): Promise<{ path: string; width: number; height: number; bytes: number; warnings?: string[]; reproduction?: ReproductionInfo }> => {
     batch?.assertCurrent();
-    const { imagePath, fileName, graph, renderer } = get();
+    const { imagePath, fileName, renderer } = get();
+    const graph = doc ?? get().graph;
     const hashDoc = lookDoc ?? graph;
     if (!imagePath || !fileName || !renderer) throw new Error('no image open');
     // Resolve which output node this export actually targets — same
@@ -9088,7 +9093,11 @@ export const useAppStore = create<AppState>((rawSet, get) => {
         let outPath = targets.length > 1 ? suffixExportPath(basePath, outputName(node)) : basePath;
         for (let n = 2; used.has(outPath); n++) outPath = suffixExportPath(basePath, `${outputName(node)}-${n}`);
         used.add(outPath);
-        const { warnings = [], ...written } = await exportOnePath(outPath, node.id, opts);
+        // Every file comes from the photo and the document this export
+        // started with: an undo, or an open from the Finder, can change both
+        // between two files.
+        if (get().imagePath !== imagePath) throw new Error('another photo was opened during the export — the remaining outputs were not written');
+        const { warnings = [], ...written } = await exportOnePath(outPath, node.id, opts, true, undefined, undefined, graph);
         last = written;
         paths.push(outPath);
         exportWarnings.push(...(targets.length > 1 ? warnings.map((w) => `${outputName(node)}: ${w}`) : warnings));

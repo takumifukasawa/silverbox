@@ -5,7 +5,8 @@
  *  1. ⌘-clicked photos: the Export button's tip and the dialog say how many. While a dialog is
  *     open no shortcut acts on the photo or the graph (focus on <body>, on a filmstrip cell, in
  *     the dialog), Esc closes only the dialog and keeps the selection; the same keys act again
- *     after it. Settings behaves the same way.
+ *     after it. Settings behaves the same way, also for the brush size keys of the spot mode. An
+ *     Escape that ends an input-method composition is not a shortcut.
  *  2. Unwritable folders: not started, each folder with its error and what to do.
  *  3. A run with one failing photo and one warning, TIFF, into a chosen folder: progress, photo
  *     name, no closing, no native dialog, no drop; then counts, reasons, and a normal dialog.
@@ -133,6 +134,8 @@ try {
         undo: s.undoStack.undo.length,
         dirty: s.graphDirty,
         crop: s.cropMode,
+        maskOverlay: s.maskOverlay,
+        brush: s.spotBrushRadius,
         compare: s.compareMode,
         before: s.showBefore,
         gray: s.grayscaleView,
@@ -207,9 +210,24 @@ try {
   const tip = await byId('export-button').getAttribute('title');
   check('the Export button tells the count', /\b3\b/.test(tip ?? ''), tip);
   const selected = await selection();
-  // a selected node: M and Delete would act on it
-  await page.locator('.react-flow__node', { hasText: 'Develop' }).first().click();
+  // A state in which every key below would act: unsaved edits (⌘S), a selected mask node (M, O and
+  // Delete), and among the selected photos one flagged (U) and one not (P).
+  await setAutosave(false);
+  await S(() => window.__debug.addLocalAdjustment());
+  await S((p) => {
+    const s = window.__storeForVerify.getState();
+    return s.setFlag(s.lookPathForPhoto(p), 'pick');
+  }, LONG);
+  const longLook = await S((p) => window.__storeForVerify.getState().lookPathForPhoto(p), LONG);
+  const longFlag = () => JSON.parse(readFileSync(longLook, 'utf8')).flag ?? null;
+  const maskId = await S(() => window.__debug.graphState().nodes.find((n) => n.kind === 'mask').id);
+  await page.locator(`.react-flow__node[data-id="${maskId}"]`).click();
   await blur();
+  check(
+    'the state is one where ⌘S, O and U would act',
+    (await S(() => window.__debug.graphDirty())) && (await S(() => window.__storeForVerify.getState().selectedNodeId)) === maskId && longFlag() === 'pick',
+    longFlag()
+  );
   await page.keyboard.press('Meta+e');
   await dialog.waitFor();
   check('3 photos: "Export 3 photos"', (await title()) === 'Export 3 photos', await title());
@@ -248,6 +266,40 @@ try {
   await page.keyboard.press('g');
   check('without a dialog the same keys act again', (await photoState()) !== before, null);
   await page.keyboard.press('g');
+  await page.keyboard.press('o');
+  check('…O', await S(() => window.__storeForVerify.getState().maskOverlay), null);
+  await page.keyboard.press('o');
+  await page.keyboard.press('u');
+  await sleep(300); // as pressAll: the flag of a photo that is not open is written to its file
+  check('…U', longFlag() === null, longFlag());
+  await page.keyboard.press('Meta+s');
+  await waitClean().catch(() => {});
+  check('…⌘S', !(await S(() => window.__debug.graphDirty())), null);
+
+  await S(() => window.__storeForVerify.getState().setSpotMode(true));
+  const brush = () => S(() => window.__storeForVerify.getState().spotBrushRadius);
+  const brush0 = await brush();
+  await byId('settings-button').click();
+  await byId('settings-dialog').waitFor();
+  await blur();
+  await pressAll(['[', ']', ']', 'Meta+]']);
+  await byId('settings-dialog').locator('button').first().focus();
+  await pressAll([']', 'Meta+]']);
+  check('spot mode behind a dialog: [ and ], with ⌘ too, leave the brush size', (await brush()) === brush0, [brush0, await brush()]);
+  await page.keyboard.press('Escape');
+  await byId('settings-dialog').waitFor({ state: 'detached' });
+  await blur();
+  await page.keyboard.press(']');
+  check('without a dialog ] changes it', (await brush()) > brush0, [brush0, await brush()]);
+
+  const escape = (isComposing) => S((c) => void document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', isComposing: c, bubbles: true, cancelable: true })), isComposing);
+  const escapeState = () => S(() => [window.__storeForVerify.getState().spotMode, window.__storeForVerify.getState().filmstripSelection.length]);
+  await escape(true);
+  check('Esc that ends a composition keeps the mode and the selection', JSON.stringify(await escapeState()) === '[true,2]', await escapeState());
+  await escape(false);
+  check('any other Esc ends both', JSON.stringify(await escapeState()) === '[false,0]', await escapeState());
+  await setAutosave(true);
+  await select(A, LONG, EXT);
 
   // ---------------------------------------------------------------------
   console.log('verify-batchexport-ui (2. unwritable folders):');
@@ -448,7 +500,15 @@ try {
   await shot('8-restore-error');
   await closeResult();
   await openCell(A);
-  check('another photo opens as usual', true, null);
+  await byId('export-button').click();
+  await dialog.waitFor();
+  check(
+    'another photo opens as usual, and the dialog is the plain one for it',
+    (await S(() => window.__storeForVerify.getState().imagePath)) === A && lookEv(await lookPath()) === (await S(() => window.__debug.graphState().nodes.find((n) => n.kind === 'Develop')?.develop?.basic?.ev)) && (await batch()) === null && (await title()) === 'Export',
+    [await S(() => window.__storeForVerify.getState().imagePath), await title()]
+  );
+  await page.keyboard.press('Escape');
+  await dialog.waitFor({ state: 'detached' });
 
   if (process.env.SILVERBOX_SHOT_DIR) {
     await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(420, 480));
