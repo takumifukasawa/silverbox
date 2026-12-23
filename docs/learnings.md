@@ -24,3 +24,18 @@
 - 症状: 非公開フォルダ名を検査スクリプトに書くと、それ自体が漏洩になる。
 - 原因: 検査対象と検査定義が同じリポジトリにある。
 - 対処 / 再発したら: 汎用パターン（ホームディレクトリ配下の絶対パス等）だけ `scripts/check-no-personal-paths.sh` に置き、固有名は gitignore 済みの `.harness/private-patterns.local`（1 行 1 ERE）へ。別 PC では空なので、その PC で作り直す。
+
+## 2026-12-23 アプリの `button {}` が vernia-ui のボタンを上書きする
+- 症状: vernia-ui の CSS を `@import ... layer(vernia)` で読むと、`base.css` の要素セレクタ `button { background; border; padding }` が vernia-ui のボタン（◂ ▸、Button、Checkbox）の見た目を消す。
+- 原因: layer に入っていない CSS は、詳細度に関係なく layer の中の CSS に勝つ。
+- 対処 / 再発したら: アプリ側の要素セレクタは `button:where(:not([class*='vn-']))` のように vernia-ui の要素を外す。`:where()` で詳細度を上げないので、画面ごとの上書きは今までどおり効く。生の `input` / `select` に要素セレクタを足すときも同じ形にする。
+
+## 2026-12-23 フォーカスした NumberField で Backspace がノードを消す
+- 症状: vernia-ui の NumberField は `<div role="spinbutton">` なので、フォーカスがあっても React Flow は入力欄と見なさず、Backspace / Delete で選択中のノードを消す。
+- 原因: React Flow は `input` / `select` / `textarea` / contenteditable と `.nokey` の中のキーだけを無視する。
+- 対処 / 再発したら: kit の NumberField と Checkbox / Switch の外側に `nokey` を付けている。kit に新しいフォーカスを取る部品を足すときも `nokey` を付け、`kit/keys.ts` にその部品のキーを足す。
+
+## 2026-12-23 verify-ms4 が Arrange の後の autosave 待ちで止まる
+- 症状: `npm run verify:ms4` が「autosave persists the arranged positions」の前の `waitForFunction(!graphDirty)` で timeout する。
+- 原因: 未調査。vernia-ui の作業の前のコミット（13e4c3d）をそのまま build しても同じ場所で止まるので、UI の変更とは関係しない。
+- 対処 / 再発したら: まず 13e4c3d でも再現するか確かめる。autosave の subscribe（appStore.ts の `lastAutosaveGraph`）が Arrange の後に timer を張っているかを見る。
