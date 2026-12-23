@@ -166,13 +166,13 @@ try {
   const exportLut = async () => {
     const basePath = join(lutDir, `lut-${++lutRun}`);
     await page.evaluate((p) => window.__debug.exportLutTo(p), basePath);
-    await page.waitForFunction(() => window.__debug.exportState().status !== 'working', { timeout: 120_000 });
+    await page.waitForFunction(() => window.__debug.exportState().status !== 'working', null, { timeout: 120_000 });
     const cube = `${basePath}.cube`;
     return existsSync(cube) ? readFileSync(cube, 'utf8').replace(/^(#|TITLE).*\n/gm, '') : null;
   };
   const save = async () => {
     await page.keyboard.press('Meta+s');
-    await page.waitForFunction(() => !window.__debug.graphDirty(), { timeout: 10_000 });
+    await page.waitForFunction(() => !window.__debug.graphDirty(), null, { timeout: 30_000 });
   };
   const toggleBypass = (id) => page.evaluate((nodeId) => window.__storeForVerify.getState().toggleNodeDisabled(nodeId), id);
 

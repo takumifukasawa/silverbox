@@ -102,6 +102,27 @@ LR のトーンカーブの Region 操作: highlights / lights / darks / shadows
   2. 同じ値で、霞のある写真に対する効きが霞の無い写真より大きい（領域平均で確認できる検査画像を用意する）。
   3. LUT 書き出しの扱い（焼き込み）が現状から変わらない。
 
+## A1 AdobeRGB 書き出し
+
+R3 の調査（docs/brief-bank/icc-profiles.md）に従う。書き出しの色空間の選択肢に AdobeRGB 互換を足す。
+
+- 同梱するのは Compact-ICC-Profiles の `AdobeCompat-v2.icc`（CC0）。画面の表記は「Adobe RGB (1998) compatible」とし、Adobe 純正プロファイルは同梱しない。
+- 変換は既存の sRGB / Display P3 と同じ経路（作業空間 Rec.2020 から行列 + ガンマ 2.2 で自前変換し、ICC はタグとして付ける）。R3 の注意: sharp の `withIccProfile(ファイル)` に変換させると二重変換になる。タグ付けだけをさせる方式（検証済みの keepIccProfile 方式）にする。
+- 受け入れ:
+  1. 一様な色のパッチを書き出すと、自前変換の期待値と画素が一致する（二重変換が起きていない）。
+  2. 書き出した JPEG / PNG / TIFF が ICC プロファイルを持ち、`AdobeCompat-v2.icc` と一致する。
+  3. CLI の色空間引数でも選べる。
+  4. sRGB / Display P3 の書き出し画素はバイト単位で変わらない。
+- 範囲外: ソフトプルーフ（W5）との統合、Adobe 純正プロファイル、CMYK。
+
+## H1 HDR 書き出し（gain map JPEG）
+
+R2 の調査（docs/brief-bank/hdr-gainmap-export.md）に従う。SDR JPEG を本体にし、gain map を自前の TypeScript で結合する（追加依存なし、ISO 21496-1 と Adobe XMP の両方を書く）。
+
+- H1a（結合モジュール。配線しない）: SDR JPEG + gain map JPEG + メタデータ（ヘッドルーム等）から 1 つの gain map JPEG を作る純粋なモジュールと、その構造の unit テスト（MPF / XMP / ISO 21496-1 ボックスのパースで確認。固定入力でバイト再現）。書き出し画面・CLI への配線はしない。
+  - 受け入れ: 結合結果が JPEG として開ける / MPF と XMP の構造がパースで確認できる / SDR 本体のバイト列が改変されない（EXIF 等の挿入位置を除き画素データ無変更）。
+- H1b（HDR の元データと配線。**着手前にユーザーの判断**: 元データの作り方 案 A = 描画の clamp 除去 / 案 B = SDR + 輝度倍率、推奨 B。ヘッドルーム上限、HDR プレビューの有無）。
+
 ## 調査タスク（結果は docs/brief-bank/ のブリーフにする）
 
 - R1 AI マスクと内容を理解する修復: 外部ツール（被写体・空のセグメンテーション、inpainting）の出力を image node / external node で取り込む設計。DESIGN.md「文書にラスターマスクを入れない」と両立する形（マスクはファイル参照で持つ）。候補ツールの調査（ライセンス・CLI の有無・macOS で動くか）と、ワンクリックで「被写体マスクの rig を組む」UX の設計。

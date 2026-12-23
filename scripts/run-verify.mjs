@@ -120,6 +120,7 @@ const ALL_SCRIPTS = [
   { name: 'grading', file: 'verify-grading.mjs' },
   { name: 'scopes', file: 'verify-scopes.mjs' },
   { name: 'effects', file: 'verify-effects.mjs' },
+  { name: 'dehaze', file: 'verify-dehaze.mjs' },
   { name: 'grain', file: 'verify-grain.mjs' },
   { name: 'crop', file: 'verify-crop.mjs' },
   { name: 'lens', file: 'verify-lens.mjs' },
@@ -147,6 +148,7 @@ const ALL_SCRIPTS = [
   { name: 'preview', file: 'verify-preview.mjs' },
   { name: 'filmstrip', file: 'verify-filmstrip.mjs' },
   { name: 'compare', file: 'verify-compare.mjs' },
+  { name: 'wipe', file: 'verify-wipe.mjs' },
   { name: 'nodepreview', file: 'verify-nodepreview.mjs' },
   { name: 'ratings', file: 'verify-ratings.mjs' },
   { name: 'flags', file: 'verify-flags.mjs' },
@@ -173,6 +175,7 @@ const ALL_SCRIPTS = [
   { name: 'linkedlooks3', file: 'verify-linkedlooks3.mjs' },
   { name: 'linkedlooks-forkbug', file: 'verify-linkedlooks-forkbug.mjs' },
   { name: 'snapshots', file: 'verify-snapshots.mjs' },
+  { name: 'snapshots-ui', file: 'verify-snapshots-ui.mjs' },
   { name: 'library', file: 'verify-library.mjs' },
   { name: 'repairsheet', file: 'verify-repairsheet.mjs' },
   { name: 'develop-thumbnails', file: 'verify-develop-thumbnails.mjs' },
@@ -185,6 +188,7 @@ const ALL_SCRIPTS = [
   { name: 'batchexport-ui', file: 'verify-batchexport-ui.mjs' },
   { name: 'nodeeditor-ux', file: 'verify-nodeeditor-ux.mjs' },
   { name: 'tiff', file: 'verify-tiff.mjs' },
+  { name: 'adobergb', file: 'verify-adobergb.mjs' },
   { name: 'ms14', file: 'verify-ms14-package.mjs', exclusive: true },
 ];
 

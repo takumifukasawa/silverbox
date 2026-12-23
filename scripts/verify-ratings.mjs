@@ -180,7 +180,7 @@ try {
         const s = window.__debug?.imageState();
         return s?.status === 'ready' || s?.status === 'error';
       },
-      { timeout: 120_000 }
+      null, { timeout: 120_000 }
     );
   const openImageFireAndForget = (path) =>
     page.evaluate((p) => {
@@ -197,7 +197,7 @@ try {
 
   await openImageFireAndForget(arwMain);
   await waitReadyOrError();
-  await page.waitForFunction(() => window.__debug.histogramState() !== null, { timeout: 15_000 });
+  await page.waitForFunction(() => window.__debug.histogramState() !== null, null, { timeout: 30_000 });
 
   // === 1. Fresh open is unrated ===
   console.log('verify-ratings (1. a fresh open — no sidecar — is unrated):');
@@ -213,7 +213,7 @@ try {
   console.log('verify-ratings (2. keys 1-5/0 set/clear the rating; marks the doc dirty; each change is its own undo entry):');
   const histBefore = await historyState();
   await page.keyboard.press('4');
-  await page.waitForFunction(() => window.__debug.sidecarState().rating === 4, { timeout: 5_000 });
+  await page.waitForFunction(() => window.__debug.sidecarState().rating === 4, null, { timeout: 30_000 });
   check('pressing 4 sets rating to 4', (await rating()) === 4, await rating());
   check('toolbar reflects 4 (data-rating + filled-star count)', (await toolbarRatingAttr()) === '4' && (await toolbarFilledStars()) === 4, {
     attr: await toolbarRatingAttr(),
@@ -222,11 +222,11 @@ try {
   check('rating edit marks graphDirty', (await dirty()) === true, await dirty());
 
   await page.keyboard.press('2');
-  await page.waitForFunction(() => window.__debug.sidecarState().rating === 2, { timeout: 5_000 });
+  await page.waitForFunction(() => window.__debug.sidecarState().rating === 2, null, { timeout: 30_000 });
   check('pressing 2 changes rating to 2', (await rating()) === 2, await rating());
 
   await page.keyboard.press('0');
-  await page.waitForFunction(() => window.__debug.sidecarState().rating === 0, { timeout: 5_000 });
+  await page.waitForFunction(() => window.__debug.sidecarState().rating === 0, null, { timeout: 30_000 });
   check('pressing 0 clears the rating', (await rating()) === 0, await rating());
 
   await page.keyboard.press('9'); // outside 0-5 — not bound to anything
@@ -245,14 +245,14 @@ try {
   console.log('verify-ratings (2b. clicking a toolbar star sets the rating; clicking it again clears to 0):');
   const histBeforeStarClick = await historyState();
   await page.locator('[data-testid="toolbar-star-3"]').click();
-  await page.waitForFunction(() => window.__debug.sidecarState().rating === 3, { timeout: 5_000 });
+  await page.waitForFunction(() => window.__debug.sidecarState().rating === 3, null, { timeout: 30_000 });
   check('clicking star 3 sets rating to 3', (await rating()) === 3, await rating());
   check('toolbar reflects 3 after the click', (await toolbarRatingAttr()) === '3' && (await toolbarFilledStars()) === 3, {
     attr: await toolbarRatingAttr(),
     filled: await toolbarFilledStars(),
   });
   await page.locator('[data-testid="toolbar-star-3"]').click();
-  await page.waitForFunction(() => window.__debug.sidecarState().rating === 0, { timeout: 5_000 });
+  await page.waitForFunction(() => window.__debug.sidecarState().rating === 0, null, { timeout: 30_000 });
   check('clicking star 3 again (== current rating) clears it to 0 (LR-style toggle)', (await rating()) === 0, await rating());
   const histAfterStarClick = await historyState();
   check(
@@ -263,17 +263,17 @@ try {
 
   // set to 3 for the next sections (via a star click — keeps both input paths exercised across the file)
   await page.locator('[data-testid="toolbar-star-3"]').click();
-  await page.waitForFunction(() => window.__debug.sidecarState().rating === 3, { timeout: 5_000 });
+  await page.waitForFunction(() => window.__debug.sidecarState().rating === 3, null, { timeout: 30_000 });
 
   // === 2c. Clear-rating button (UX pack, hand-test 2026-07-17 item 2 —
   // "setting rating back to 0 is awkward"): a mouse path for exactly what
   // the '0' key already does, sitting left of the 5 stars. ===
   console.log('verify-ratings (2c. the clear-rating button sets rating to 0):');
   await page.keyboard.press('3'); // self-contained: set via the KEY, not carried over from 2b's click above
-  await page.waitForFunction(() => window.__debug.sidecarState().rating === 3, { timeout: 5_000 });
+  await page.waitForFunction(() => window.__debug.sidecarState().rating === 3, null, { timeout: 30_000 });
   check('rating is 3 before clicking the clear control', (await rating()) === 3, await rating());
   await page.locator('[data-testid="toolbar-star-clear"]').click();
-  await page.waitForFunction(() => window.__debug.sidecarState().rating === 0, { timeout: 5_000 });
+  await page.waitForFunction(() => window.__debug.sidecarState().rating === 0, null, { timeout: 30_000 });
   check('clicking the clear-rating control sets rating to 0', (await rating()) === 0, await rating());
   check('toolbar reflects 0 after the click', (await toolbarRatingAttr()) === '0' && (await toolbarFilledStars()) === 0, {
     attr: await toolbarRatingAttr(),
@@ -283,7 +283,7 @@ try {
 
   // restore 3 for the sections below, which assume it
   await page.keyboard.press('3');
-  await page.waitForFunction(() => window.__debug.sidecarState().rating === 3, { timeout: 5_000 });
+  await page.waitForFunction(() => window.__debug.sidecarState().rating === 3, null, { timeout: 30_000 });
 
   // === 3. isTextEntry guard ===
   console.log('verify-ratings (3. digit keys are ignored while a text input is focused):');
@@ -305,14 +305,14 @@ try {
 
   await openImageFireAndForget(arwMain);
   await waitReadyOrError();
-  await page.waitForFunction(() => window.__debug.sidecarState().rating === 3, { timeout: 10_000 });
+  await page.waitForFunction(() => window.__debug.sidecarState().rating === 3, null, { timeout: 30_000 });
   check('rating survives a fresh reopen (restored from the sidecar)', (await rating()) === 3, await rating());
 
   await page.keyboard.press('1');
-  await page.waitForFunction(() => window.__debug.sidecarState().rating === 1, { timeout: 5_000 });
+  await page.waitForFunction(() => window.__debug.sidecarState().rating === 1, null, { timeout: 30_000 });
   check('graphDirty true right after a rating-only edit', (await dirty()) === true, await dirty());
   await page.keyboard.press('Meta+s');
-  await page.waitForFunction(() => !window.__debug.graphDirty(), { timeout: 10_000 });
+  await page.waitForFunction(() => !window.__debug.graphDirty(), null, { timeout: 30_000 });
   check('rating 1 is on disk right after an explicit ⌘S', readDiskRating() === 1, readDiskRating());
 
   // === 5. Hot-reload: an external rating-only edit auto-reloads on a clean session ===
@@ -320,7 +320,7 @@ try {
   check('session is clean before the external edit', (await dirty()) === false, await dirty());
   const histBeforeHotReload = await historyState();
   externalWriteRating(5);
-  await page.waitForFunction(() => window.__debug.hotReloadState()?.kind === 'reloaded', { timeout: 5_000 });
+  await page.waitForFunction(() => window.__debug.hotReloadState()?.kind === 'reloaded', null, { timeout: 30_000 });
   check('rating updates from the external, rating-only edit', (await rating()) === 5, await rating());
   const histAfterHotReload = await historyState();
   check(
@@ -375,8 +375,8 @@ try {
     cellUnrated,
     { timeout: 120_000 }
   );
-  await page.waitForFunction(() => document.querySelectorAll('[data-testid="filmstrip-cell"]').length === 4, {
-    timeout: 15_000,
+  await page.waitForFunction(() => document.querySelectorAll('[data-testid="filmstrip-cell"]').length === 4, null, {
+    timeout: 30_000,
   });
 
   const folderRatings = await page.evaluate(() =>
@@ -408,8 +408,8 @@ try {
 
   const filterSelect = page.locator('[data-testid="filmstrip-rating-filter"]');
   await filterSelect.selectOption('3');
-  await page.waitForFunction(() => document.querySelectorAll('[data-testid="filmstrip-cell"]').length === 2, {
-    timeout: 5_000,
+  await page.waitForFunction(() => document.querySelectorAll('[data-testid="filmstrip-cell"]').length === 2, null, {
+    timeout: 30_000,
   });
   const filtered3 = (await page.$$eval('[data-testid="filmstrip-cell"]', (els) => els.map((e) => e.dataset.path))).sort();
   check(
@@ -419,15 +419,15 @@ try {
   );
 
   await filterSelect.selectOption('5');
-  await page.waitForFunction(() => document.querySelectorAll('[data-testid="filmstrip-cell"]').length === 1, {
-    timeout: 5_000,
+  await page.waitForFunction(() => document.querySelectorAll('[data-testid="filmstrip-cell"]').length === 1, null, {
+    timeout: 30_000,
   });
   const filtered5 = await page.$$eval('[data-testid="filmstrip-cell"]', (els) => els.map((e) => e.dataset.path));
   check('★5+ filter narrows the strip to the 5-star cell only', JSON.stringify(filtered5) === JSON.stringify([cellFive]), filtered5);
 
   await filterSelect.selectOption('0');
-  await page.waitForFunction(() => document.querySelectorAll('[data-testid="filmstrip-cell"]').length === 4, {
-    timeout: 5_000,
+  await page.waitForFunction(() => document.querySelectorAll('[data-testid="filmstrip-cell"]').length === 4, null, {
+    timeout: 30_000,
   });
   check('back to "All" shows every cell again', true, null);
 } finally {

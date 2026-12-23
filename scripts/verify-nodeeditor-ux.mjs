@@ -131,7 +131,7 @@ try {
   // Two photos in the playlist, for the Delete-precedence checks.
   await open(ARW_PATH);
   await open(JPG_PATH);
-  await page.waitForFunction(() => document.querySelectorAll('.react-flow__node').length === 5, { timeout: 10_000 });
+  await page.waitForFunction(() => document.querySelectorAll('.react-flow__node').length === 5, null, { timeout: 30_000 });
 
   const settle = () => page.waitForTimeout(150);
   const node = (id) => page.locator(`.react-flow__node[data-id="${id}"]`);
@@ -243,7 +243,7 @@ try {
     const before = await view();
     await page.keyboard.press('Space');
     const fitted = await page
-      .waitForFunction(() => window.__debug.canvasView().mode === 'fit', { timeout: 2_000 })
+      .waitForFunction(() => window.__debug.canvasView().mode === 'fit', null, { timeout: 30_000 })
       .then(() => true, () => false);
     check('Space right after a box select still fits the preview', zoomed !== 'fit' && fitted && (await view()) === before, { zoomed, fitted });
   }
@@ -496,7 +496,7 @@ try {
     check('with nothing selected in the graph, Delete removes the photo as before', (await photoCount()) === photos - 1, await photoCount());
     await page.locator('body').press('Meta+z');
     await page.waitForFunction((n) => window.__debug.projectState().photoCount === n, photos, { timeout: 20_000 });
-    await page.waitForFunction(() => window.__debug.imageState().status === 'ready', { timeout: 120_000 });
+    await page.waitForFunction(() => window.__debug.imageState().status === 'ready', null, { timeout: 120_000 });
   }
 
   console.log('verify-nodeeditor-ux (4. a wire dropped on empty space):');
@@ -507,7 +507,7 @@ try {
     .evaluateAll((bs) => bs.map((b) => b.dataset.testid.slice('add-node-'.length)).filter((k) => k !== 'duplicate-output'));
   await page.locator('.add-node-menu-backdrop').click({ position: { x: 5, y: 5 } });
   await open(WIRES_PATH);
-  await page.waitForFunction(() => document.querySelectorAll('.react-flow__node').length === 6, { timeout: 10_000 });
+  await page.waitForFunction(() => document.querySelectorAll('.react-flow__node').length === 6, null, { timeout: 30_000 });
   await settle();
   const wiring = async () => (await graph()).edges.map((e) => `${e.source}->${e.target}${e.targetHandle ? `:${e.targetHandle}` : ''}`).sort();
   const wires0 = await wiring();

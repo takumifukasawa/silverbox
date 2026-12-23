@@ -78,7 +78,7 @@ try {
         const s = window.__debug?.imageState();
         return s?.status === 'ready' || s?.status === 'error';
       },
-      { timeout: 120_000 }
+      null, { timeout: 120_000 }
     );
 
   // Installs a fast (5ms) in-page poller that latches the FIRST

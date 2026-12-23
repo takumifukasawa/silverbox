@@ -1151,7 +1151,8 @@ function packSharpen(d: DetailParams, scale: number): ArrayBuffer {
 // session. Recalibrate HERE only — the passes and CPU mirrors consume these
 // named constants, so the formulas never need to change.
 /**
- * Dehaze ±100 → black-point shift k = ±this (encoded units; must stay < 1).
+ * Dehaze ±100 → black-point shift k = ±this (encoded units), times the
+ * photo's own strength (dehazeAdaptation.ts). The product must stay < 1.
  * LR-calibrated 2026-07-12 (0.3 → 0.14): measured on three scenes, our +50
  * darkened mids 2-3× more than LR Classic's (+50 mid-L delta ours −5..−15 vs
  * LR −2..−8); 0.14 puts the luminance response in LR's band.
@@ -1332,11 +1333,11 @@ fn grainValueNoise(pos: vec2f, cell: f32, salt: u32) -> f32 {
 const FX_PIXEL_WGSL = nodePassWgsl({
   uniformDecl: /* wgsl */ `
 struct FxPixelParams {
-  // x = dehaze k (±FX_DEHAZE_STRENGTH), y = vignette exponent scale,
+  // x = dehaze k (±FX_DEHAZE_STRENGTH × the photo's adaptation), y = vignette exponent scale,
   // z = vignette midpoint, w = grain amplitude
   p0: vec4f,
   // x = fine grain cell size (render px, >= 1; coarse = 2x), y = dehaze
-  // saturation lift (±FX_DEHAZE_SAT), z/w = coarse/fine octave weights
+  // saturation lift (±FX_DEHAZE_SAT × the same), z/w = coarse/fine octave weights
   // (energy-normalized: z² + w² = 1)
   p1: vec4f,
 }
@@ -1386,15 +1387,16 @@ struct FxPixelParams {
 `,
 });
 
-function packFxPixel(e: EffectsParams): Float32Array {
+/** `dehazeAdaptation`: the photo's own multiplier on the dehaze strength (dehazeAdaptation.ts). */
+function packFxPixel(e: EffectsParams, dehazeAdaptation: number): Float32Array {
   const f = new Float32Array(8); // p0 (4) + p1 (4)
-  f[0] = FX_DEHAZE_STRENGTH * (e.dehaze / 100);
+  f[0] = FX_DEHAZE_STRENGTH * (e.dehaze / 100) * dehazeAdaptation;
   f[1] = FX_VIGNETTE_STOPS * (e.vignette / 100);
   f[2] = e.vignetteMidpoint;
   f[3] = (e.grain / 100) * FX_GRAIN_AMPLITUDE;
   // nothing finer than 1 px: the fine octave's cell never drops below a pixel
   f[4] = Math.max(1, e.grainSize);
-  f[5] = FX_DEHAZE_SAT * (e.dehaze / 100);
+  f[5] = FX_DEHAZE_SAT * (e.dehaze / 100) * dehazeAdaptation;
   const rough = Math.min(Math.max(e.grainRoughness / 100, 0), 1);
   const norm = Math.hypot(1 - rough, rough); // >= 1/√2, never 0
   f[6] = (1 - rough) / norm;
@@ -1497,7 +1499,9 @@ export function compileDevelop(
   /** Per-camera profile residual (buildPlan resolves it via profileForModel); defaults to the fallback so callers without a model still render correctly. */
   profileLattice: readonly number[] = DEFAULT_PROFILE,
   /** Profile-lattice look-up domain (stage base-4) — `profileDomain(profileSource(params.profile))`, defaulting to `'linear'` so every caller that predates this parameter (tests, the CLI mirror path, etc.) keeps the builtin-lattice behavior byte-identical. */
-  profileLatticeDomain: 'linear' | 'encoded' = 'linear'
+  profileLatticeDomain: 'linear' | 'encoded' = 'linear',
+  /** This photo's dehaze strength multiplier (dehazeAdaptation.ts, resolved by buildPlan); 1 = the calibrated FX_DEHAZE_* strength. */
+  dehazeAdaptation = 1
 ): CompiledDevelop {
   const b = params.basic;
   const profileActive = !isIdentityProfile(params.profile);
@@ -1532,7 +1536,7 @@ export function compileDevelop(
   const hslBands = hslActive ? packHsl(params.hsl) : null;
   const bwBands = bwActive ? packBw(params.bw) : null;
   const grading = gradingActive ? packGrading(params.grading) : null;
-  const fxPixel = fxPixelActive ? packFxPixel(e) : null;
+  const fxPixel = fxPixelActive ? packFxPixel(e, dehazeAdaptation) : null;
   const profile = profileActive ? packProfileLattice(profileLattice, params.profile.amount) : null;
   const passes: PassSpec[] = [];
   if (profile) {

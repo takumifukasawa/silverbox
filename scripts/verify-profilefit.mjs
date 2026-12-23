@@ -67,7 +67,7 @@ async function withApp(env, fn) {
     await page.waitForSelector('.app-layout', { timeout: 15_000 });
     const openImage = async (p) => {
       await page.evaluate((path) => void window.__openImageByPath(path), p);
-      await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', { timeout: 120_000 });
+      await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', null, { timeout: 120_000 });
     };
     const gpuMean = () => page.evaluate(() => window.__debug.readbackMean());
     const cpuMean = () => page.evaluate(() => window.__debug.cpuReferenceMean());
@@ -128,7 +128,7 @@ await withApp({ SILVERBOX_TEST_BASE_CURVE_DEFAULT: '1' }, async ({ page, openIma
   const graphDirty = () => page.evaluate(() => window.__debug.graphDirty());
   const saveSidecar = async () => {
     await page.keyboard.press('Meta+s');
-    await page.waitForFunction(() => !window.__debug.graphDirty(), { timeout: 10_000 });
+    await page.waitForFunction(() => !window.__debug.graphDirty(), null, { timeout: 30_000 });
   };
 
   await openImage(ARW_PATH);

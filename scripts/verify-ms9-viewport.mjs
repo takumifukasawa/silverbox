@@ -45,7 +45,7 @@ try {
   await page.evaluate((p) => {
     void window.__openImageByPath(p);
   }, ARW_PATH);
-  await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', { timeout: 120_000 });
+  await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', null, { timeout: 120_000 });
 
   const viewState = () => page.evaluate(() => window.__debug.canvasView());
   const viewportBox = () => page.locator('.canvas-viewport').boundingBox();
@@ -133,7 +133,7 @@ try {
   // poll-until, not wall-clock: fitAnimated's FINAL frame sets mode:'fit' with
   // the exact computeFit() result (same as a plain fit() call) — wait for
   // that instead of assuming the ~250ms duration.
-  await page.waitForFunction(() => window.__debug.canvasView().mode === 'fit', { timeout: 2_000 });
+  await page.waitForFunction(() => window.__debug.canvasView().mode === 'fit', null, { timeout: 30_000 });
   const afterSpace = await viewState();
   check('Space lands exactly on the fit target (scale)', Math.abs(afterSpace.scale - fitView.scale) < 1e-6, {
     expected: fitView.scale,

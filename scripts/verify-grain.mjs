@@ -156,10 +156,10 @@ try {
     await page.evaluate((p) => {
       void window.__openImageByPath(p);
     }, JPG_PATH);
-    await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', { timeout: 120_000 });
+    await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', null, { timeout: 120_000 });
   };
   await openImage();
-  await page.waitForFunction(() => window.__debug.histogramState() !== null, { timeout: 15_000 });
+  await page.waitForFunction(() => window.__debug.histogramState() !== null, null, { timeout: 30_000 });
 
   const gpuMean = () => page.evaluate(() => window.__debug.readbackMean());
   const cpuMean = () => page.evaluate(() => window.__debug.cpuReferenceMean());
@@ -317,7 +317,7 @@ try {
   await setNumber(page.locator('.param-row', { has: page.locator('.param-label', { hasText: /^Roughness$/ }) }), 20);
   const edited = await gpuMean();
   await page.keyboard.press('Meta+s');
-  await page.waitForFunction(() => !window.__debug.graphDirty(), { timeout: 10_000 });
+  await page.waitForFunction(() => !window.__debug.graphDirty(), null, { timeout: 30_000 });
   const savedRoughness = /"grainRoughness"\s*:\s*(-?[\d.]+)/.exec(readFileSync(SIDECAR, 'utf8'))?.[1];
   check('saved sidecar stores effects.grainRoughness', savedRoughness === '20', savedRoughness);
   await openImage();

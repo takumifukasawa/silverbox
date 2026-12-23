@@ -70,7 +70,7 @@ try {
     .waitForSelector('[data-testid="drop-overlay"]', { state: 'detached', timeout: 3_000 })
     .then(() => true, () => false);
   check('the drop clears the overlay', overlayGone, overlayGone);
-  await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', { timeout: 120_000 });
+  await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', null, { timeout: 120_000 });
   const jpgState = await page.evaluate(() => window.__debug.imageState());
   check('dropping the JPG opens it', jpgState.fullWidth === 4608 && jpgState.fullHeight === 3072, jpgState);
 

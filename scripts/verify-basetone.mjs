@@ -60,7 +60,7 @@ async function openFresh(env) {
   await page.evaluate((p) => {
     void window.__openImageByPath(p);
   }, ARW_PATH);
-  await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', { timeout: 120_000 });
+  await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', null, { timeout: 120_000 });
   return { app, page };
 }
 
@@ -130,12 +130,12 @@ try {
   await setTone('agx');
   const beforeSave = await gpuMean();
   await page.keyboard.press('Meta+s');
-  await page.waitForFunction(() => !window.__debug.graphDirty(), { timeout: 10_000 });
+  await page.waitForFunction(() => !window.__debug.graphDirty(), null, { timeout: 30_000 });
   check('sidecar file written', existsSync(SIDECAR), SIDECAR);
   await page.evaluate((p) => {
     void window.__openImageByPath(p);
   }, ARW_PATH);
-  await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', { timeout: 120_000 });
+  await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', null, { timeout: 120_000 });
   const restored = await devOf(page);
   check("reopen restores baseTone 'agx'", restored?.profile?.baseTone === 'agx', restored?.profile);
   check('restored render matches the pre-save render', meansMatch(await gpuMean(), beforeSave), null);

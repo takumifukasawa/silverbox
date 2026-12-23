@@ -94,14 +94,14 @@ try {
         const s = window.__debug?.imageState();
         return s?.status === 'ready' || s?.status === 'error';
       },
-      { timeout: 120_000 }
+      null, { timeout: 120_000 }
     );
   const openImageFireAndForget = (path, opts) => page.evaluate(({ p, o }) => void window.__openImageByPath(p, o), { p: path, o: opts });
   const openFolderFireAndForget = (dir) => page.evaluate((d) => void window.__openFolderByPath(d), dir);
   const openImageAndWait = async (path) => {
     await openImageFireAndForget(path, { keepFolderContext: true });
     await waitReadyOrError();
-    await page.waitForFunction(() => window.__debug.histogramState() !== null, { timeout: 15_000 });
+    await page.waitForFunction(() => window.__debug.histogramState() !== null, null, { timeout: 30_000 });
   };
   const graphState = () => page.evaluate(() => window.__debug.graphState());
   const undoStackState = () => page.evaluate(() => window.__debug.undoStackState());
@@ -154,11 +154,11 @@ try {
     EV_TEST,
     { timeout: 120_000 }
   );
-  await page.waitForFunction(() => document.querySelectorAll('[data-testid="filmstrip-cell"]').length === 4, { timeout: 15_000 });
+  await page.waitForFunction(() => document.querySelectorAll('[data-testid="filmstrip-cell"]').length === 4, null, { timeout: 30_000 });
 
   // ---------------------------------------------------------------------
   console.log('verify-autotone (1. dark render raises exposure, bright render lowers it):');
-  await page.waitForFunction(() => window.__debug?.settingsState() != null, { timeout: 15_000 });
+  await page.waitForFunction(() => window.__debug?.settingsState() != null, null, { timeout: 30_000 });
   const defaultEV = await page.evaluate(() => window.__debug.settingsState().baselineExposureEV);
   // Source-of-truth default (same technique verify-cst.mjs/fit-base-curve.mjs
   // use) — never hand-copied, so a future LR-calibration bump to

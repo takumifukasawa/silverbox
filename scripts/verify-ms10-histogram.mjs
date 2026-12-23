@@ -45,7 +45,7 @@ try {
   await page.evaluate((p) => {
     void window.__openImageByPath(p);
   }, ARW_PATH);
-  await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', { timeout: 120_000 });
+  await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', null, { timeout: 120_000 });
 
   // the histogram refreshes debounced after each render
   const histogramAfter = async (mutate) => {
@@ -63,7 +63,7 @@ try {
   };
 
   console.log('verify-ms10 (histogram accounts for the render):');
-  await page.waitForFunction(() => window.__debug.histogramState() !== null, { timeout: 15_000 });
+  await page.waitForFunction(() => window.__debug.histogramState() !== null, null, { timeout: 30_000 });
   const hist = await page.evaluate(() => window.__debug.histogramState());
   const sums = ['r', 'g', 'b'].map((c) => hist[c].reduce((a, v) => a + v, 0));
   check(

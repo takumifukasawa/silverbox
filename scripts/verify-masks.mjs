@@ -78,8 +78,8 @@ try {
     await page.evaluate((p) => {
       void window.__openImageByPath(p);
     }, path);
-    await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', { timeout: 120_000 });
-    await page.waitForFunction(() => window.__debug.histogramState() !== null, { timeout: 15_000 });
+    await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', null, { timeout: 120_000 });
+    await page.waitForFunction(() => window.__debug.histogramState() !== null, null, { timeout: 30_000 });
   };
   const gpuMean = () => page.evaluate(() => window.__debug.readbackMean());
   const cpuMean = () => page.evaluate(() => window.__debug.cpuReferenceMean());
@@ -484,7 +484,7 @@ try {
   // ---------------------------------------------------------------------
   console.log('verify-masks (8. sidecar v3: save/reload, v2 fixture, unknown-key passthrough):');
   await page.keyboard.press('Meta+s');
-  await page.waitForFunction(() => !window.__debug.graphDirty(), { timeout: 10_000 });
+  await page.waitForFunction(() => !window.__debug.graphDirty(), null, { timeout: 30_000 });
   const savedRaw = readFileSync(SIDECAR, 'utf8');
   const savedJson = JSON.parse(savedRaw);
   check('saved sidecar is schemaVersion 4', savedJson.schemaVersion === 4, savedJson.schemaVersion);
@@ -594,9 +594,9 @@ try {
   // benign edit so ⌘S actually writes (and waitForFunction has a real
   // transition to wait for), without touching the mask coords under test.
   await updateNodeParam('dev', 'basic.ev', 0.01);
-  await page.waitForFunction(() => window.__debug.graphDirty(), { timeout: 5_000 });
+  await page.waitForFunction(() => window.__debug.graphDirty(), null, { timeout: 30_000 });
   await page.keyboard.press('Meta+s');
-  await page.waitForFunction(() => !window.__debug.graphDirty(), { timeout: 10_000 });
+  await page.waitForFunction(() => !window.__debug.graphDirty(), null, { timeout: 30_000 });
   const v4Saved = JSON.parse(readFileSync(SIDECAR, 'utf8'));
   check('re-saving the migrated doc writes schemaVersion 4', v4Saved.schemaVersion === 4, v4Saved.schemaVersion);
   const savedMaskShape = v4Saved.graph.nodes.find((n) => n.id === 'mask-1')?.mask?.shapes?.[0];
@@ -683,7 +683,7 @@ try {
   const exportAndWait = async (path, outputId) => {
     await page.locator('[data-testid="output-selector"]').selectOption(outputId);
     await page.evaluate((p) => window.__debug.exportImageTo(p, { quality: 95 }), path);
-    await page.waitForFunction(() => window.__debug.exportState().status !== 'working', { timeout: 300_000 });
+    await page.waitForFunction(() => window.__debug.exportState().status !== 'working', null, { timeout: 300_000 });
     return page.evaluate(() => window.__debug.exportState());
   };
   const mainExportState = await exportAndWait(OUT_MAIN, 'out');

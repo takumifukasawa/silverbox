@@ -69,7 +69,7 @@ try {
   await page.evaluate((p) => {
     void window.__openImageByPath(p);
   }, ARW_PATH);
-  await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', { timeout: 120_000 });
+  await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', null, { timeout: 120_000 });
 
   console.log('verify-cst (working-space identity):');
   const info = await page.evaluate(() => window.__debug.workingSpaceInfo());
@@ -105,7 +105,7 @@ try {
     await page.evaluate((p) => {
       void window.__openImageByPath(p);
     }, path);
-    await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', { timeout: 120_000 });
+    await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', null, { timeout: 120_000 });
   };
   const imageMean = () =>
     page.evaluate(() => {
@@ -121,7 +121,7 @@ try {
       return sum / n;
     });
 
-  await page.waitForFunction(() => window.__debug?.settingsState() != null, { timeout: 15_000 });
+  await page.waitForFunction(() => window.__debug?.settingsState() != null, null, { timeout: 30_000 });
   const defaultEV = await page.evaluate(() => window.__debug.settingsState().baselineExposureEV);
   // Read the source-of-truth default straight from shared/ipc.ts so a future
   // Lightroom calibration that bumps DEFAULT_SETTINGS never has to touch this

@@ -139,7 +139,7 @@ try {
     await page.evaluate((p) => {
       void window.__openImageByPath(p);
     }, path);
-    await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', { timeout: 120_000 });
+    await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', null, { timeout: 120_000 });
   };
   const presetsState = () => page.evaluate(() => window.__debug.presetsState());
   const sharedLooksState = () => page.evaluate(() => window.__debug.sharedLooksState());

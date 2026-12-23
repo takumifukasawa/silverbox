@@ -327,14 +327,14 @@ let cameraModel = null;
 try {
   const page = await app.firstWindow();
   await page.waitForSelector('.app-layout', { timeout: 15_000 });
-  await page.waitForFunction(() => window.__debug?.settingsState() != null, { timeout: 15_000 });
+  await page.waitForFunction(() => window.__debug?.settingsState() != null, null, { timeout: 30_000 });
   await page.evaluate((ev) => window.__debug.updateSettings({ baselineExposureEV: ev }), DEFAULT_EV);
 
   const openAndSample = async (path) => {
     await page.evaluate((p) => {
       void window.__openImageByPath(p);
     }, path);
-    await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', { timeout: 120_000 });
+    await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', null, { timeout: 120_000 });
     // pull the decoded linear buffer out as a plain array (stride-capped).
     // `idx` parallels `rgb` (one entry per triple) with the ORIGINAL flat
     // pixel index, so the node side can recover (x, y) = (idx%width,

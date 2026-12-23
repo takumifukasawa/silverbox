@@ -43,6 +43,7 @@ import { GraphRenderer, setShaderDiagnosticsEnabled } from './graphRenderer';
 import { buildPlan, type CompileContext, type GraphDoc, type RenderPlan } from '../graph/graphDoc';
 import { setCustomShaderArtifact, clearCustomShaderArtifacts } from '../graph/customShaderNode';
 import { createWbModel, type WbModel } from '../color/whiteBalance';
+import { DEHAZE_NEUTRAL_ADAPTATION, dehazeAdaptationOf } from '../color/dehazeAdaptation';
 import type { CubeLut } from '../color/lutCube';
 import type { PreparedImage } from '../decoder/decodeWorker';
 import type { RenderWorkerCommand, RenderWorkerRequest, RenderWorkerResponse } from './renderProtocol';
@@ -91,6 +92,8 @@ let compareRendererReady: Promise<GraphRenderer> | null = null;
 let currentCompareGen = 0;
 /** Most recently received 'image' command's payload, replayed onto the compare renderer if it initializes AFTER an image is already loaded (the ordinary case: the main canvas/image load first, compare mode is a later toggle). */
 let lastImage: PreparedImage | null = null;
+/** Preview photo's dehaze strength, for every preview/compare buildPlan() ctx (measured on first use, then memoized per image). */
+const previewDehazeAdaptation = (): number => (lastImage ? dehazeAdaptationOf(lastImage) : DEHAZE_NEUTRAL_ADAPTATION);
 
 /**
  * Image node (composite/mask-by-another-file feature): every 'imageNode'
@@ -235,6 +238,7 @@ async function handleRequest(req: RenderWorkerRequest): Promise<void> {
           srcWidth: req.image.width,
           srcHeight: req.image.height,
           cameraModel: req.image.capture?.cameraModel ?? null,
+          dehazeAdaptation: () => dehazeAdaptationOf(req.image),
           dcpLattice: currentDcpLattice,
           acrLookLattice: currentAcrLookLattice,
           wbColorMatrixCorrection: currentWbColorMatrixCorrection,
@@ -266,6 +270,7 @@ async function handleRequest(req: RenderWorkerRequest): Promise<void> {
           srcWidth: req.image.width,
           srcHeight: req.image.height,
           cameraModel: req.image.capture?.cameraModel ?? null,
+          dehazeAdaptation: () => dehazeAdaptationOf(req.image),
           dcpLattice: currentDcpLattice,
           acrLookLattice: currentAcrLookLattice,
           wbColorMatrixCorrection: currentWbColorMatrixCorrection,
@@ -425,6 +430,7 @@ self.onmessage = (ev: MessageEvent<RenderWorkerCommand | RenderWorkerRequest>) =
               srcWidth: currentImageDims?.width,
               srcHeight: currentImageDims?.height,
               cameraModel: currentCameraModel,
+              dehazeAdaptation: previewDehazeAdaptation,
               dcpLattice: currentDcpLattice,
               acrLookLattice: currentAcrLookLattice,
               wbColorMatrixCorrection: currentWbColorMatrixCorrection,
@@ -578,6 +584,7 @@ self.onmessage = (ev: MessageEvent<RenderWorkerCommand | RenderWorkerRequest>) =
               srcWidth: currentImageDims?.width,
               srcHeight: currentImageDims?.height,
               cameraModel: currentCameraModel,
+              dehazeAdaptation: previewDehazeAdaptation,
               dcpLattice: currentDcpLattice,
               acrLookLattice: currentAcrLookLattice,
               wbColorMatrixCorrection: currentWbColorMatrixCorrection,

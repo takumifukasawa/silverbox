@@ -95,7 +95,7 @@ try {
   page.on('pageerror', (err) => console.log('[pageerror]', err.message));
 
   await page.goto(`http://localhost:${PORT}/`);
-  await page.waitForFunction(() => document.title === 'DONE' || document.title === 'ERROR', {
+  await page.waitForFunction(() => document.title === 'DONE' || document.title === 'ERROR', null, {
     timeout: 120_000,
   });
 

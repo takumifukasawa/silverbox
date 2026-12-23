@@ -83,7 +83,7 @@ try {
   await page.evaluate((p) => {
     void window.__openImageByPath(p);
   }, WHITE_JPG);
-  await page.waitForFunction(() => window.__debug?.imageState().status === 'ready' && window.__debug.histogramState() !== null, { timeout: 60_000 });
+  await page.waitForFunction(() => window.__debug?.imageState().status === 'ready' && window.__debug.histogramState() !== null, null, { timeout: 60_000 });
 
   const id = (testId) => page.locator(`[data-testid="${testId}"]`);
   const V = id('crop-vertical');

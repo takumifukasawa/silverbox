@@ -83,7 +83,7 @@ try {
   await page.evaluate((p) => {
     void window.__openImageByPath(p);
   }, ARW_PATH);
-  await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', { timeout: 120_000 });
+  await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', null, { timeout: 120_000 });
   const neutral = await page.evaluate(() => window.__debug.readbackMean());
   const neutralSharp = await page.evaluate(() => window.__debug.readbackSharpness());
   const setDev = (path, value) =>
@@ -241,7 +241,7 @@ try {
   await page.evaluate((p) => {
     void window.__openImageByPath(p);
   }, ARW_PATH);
-  await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', { timeout: 120_000 });
+  await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', null, { timeout: 120_000 });
   const prePackMean = await gpuMean();
   const prePackSharp = await sharpness();
 
@@ -254,7 +254,7 @@ try {
   await page.evaluate((p) => {
     void window.__openImageByPath(p);
   }, ARW_PATH);
-  await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', { timeout: 120_000 });
+  await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', null, { timeout: 120_000 });
   const explicitDefaultsMean = await gpuMean();
   const explicitDefaultsSharp = await sharpness();
 
@@ -276,7 +276,7 @@ try {
   await setDev('detail.noiseLuminance.amount', 40);
   const outPath = join(tmpdir(), `silverbox-detail-export-${Date.now()}.jpg`);
   await page.evaluate((p) => window.__debug.exportImageTo(p), outPath);
-  await page.waitForFunction(() => window.__debug.exportState().status !== 'working', { timeout: 300_000 });
+  await page.waitForFunction(() => window.__debug.exportState().status !== 'working', null, { timeout: 300_000 });
   const exportState = await page.evaluate(() => window.__debug.exportState());
   check(
     'export with Detail active completes',

@@ -53,7 +53,7 @@ try {
   await page.evaluate((p) => {
     void window.__openImageByPath(p);
   }, ARW_PATH);
-  await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', { timeout: 120_000 });
+  await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', null, { timeout: 120_000 });
   const neutral = await page.evaluate(() => window.__debug.readbackMean());
 
   const shaderState = () =>
@@ -153,6 +153,68 @@ try {
     gainedExpected,
   });
 
+  console.log('verify-ms7 (two sources close together: the newer one stays):');
+  // The editor applies typed text 400ms later. Showing a source that came
+  // from outside must not count as typing, or it is applied again over a
+  // newer source that arrived in between.
+  const pairs = await page.evaluate(
+    async ({ id, gaps }) => {
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      const model = window.__monaco.editor.getModels()[0];
+      const srcOf = () => window.__debug.graphState().nodes.find((n) => n.id === id)?.shader?.code?.src;
+      const until = async (cond) => {
+        for (let i = 0; i < 2000 && !cond(); i++) await wait(5);
+      };
+      const run = async (kind, gap, first, second) => {
+        const older = `return color * ${first};`;
+        const newer = `return color * ${second};`;
+        if (kind === 'typed, undo') {
+          // undo replaces the source at once, with no validation in between
+          const [x, y] = [older, newer];
+          const typed = 'return color * 0.9;';
+          await window.__debug.applyShaderSource(id, x);
+          await window.__debug.applyShaderSource(id, y);
+          await until(() => model.getValue() === y);
+          model.setValue(typed);
+          await wait(gap);
+          // on a slow machine the typed text may have landed already; undo then removes that
+          const left = srcOf() === typed ? y : x;
+          await window.__debug.undo();
+          await wait(900);
+          return { kind, gap, ok: srcOf() === left && model.getValue() === left, src: srcOf(), editor: model.getValue(), newer: left };
+        }
+        if (kind === 'outside, outside') {
+          await window.__debug.applyShaderSource(id, older);
+          await until(() => model.getValue() === older);
+        } else {
+          model.setValue(older);
+        }
+        await wait(gap);
+        if (kind === 'typed, typed') model.setValue(newer);
+        else await window.__debug.applyShaderSource(id, newer);
+        await until(() => srcOf() === newer);
+        await wait(900); // longer than the editor's own delay
+        return { kind, gap, ok: srcOf() === newer && model.getValue() === newer, src: srcOf(), editor: model.getValue(), newer };
+      };
+      const out = [];
+      let n = 1;
+      for (const gap of gaps) out.push(await run('outside, outside', gap, `0.${100 + n++}`, `0.${100 + n++}`));
+      for (const gap of [50, 200, 300]) out.push(await run('typed, undo', gap, `0.${100 + n++}`, `0.${100 + n++}`));
+      for (const gap of [390, 400, 410, 420]) out.push(await run('typed, typed', gap, `0.${100 + n++}`, `0.${100 + n++}`));
+      // no pause at all: the older validation is still running
+      const [a, b] = ['return color * 0.31;', 'return color * 0.32;'];
+      await Promise.all([window.__debug.applyShaderSource(id, a), window.__debug.applyShaderSource(id, b)]);
+      await wait(900);
+      out.push({ kind: 'both validating', gap: 0, ok: srcOf() === b && model.getValue() === b, src: srcOf(), editor: model.getValue(), newer: b });
+      return out;
+    },
+    { id: customId, gaps: [340, 350, 360, 370, 380, 385, 390, 395, 400, 410, 420] }
+  );
+  for (const kind of [...new Set(pairs.map((p) => p.kind))]) {
+    const lost = pairs.filter((p) => p.kind === kind && !p.ok);
+    check(`${kind}: the newer source stays, at every interval`, lost.length === 0, lost);
+  }
+
   console.log('verify-ms7 (editing in Monaco auto-applies after 400ms):');
   // drive the editor model directly (same onDidChangeModelContent → debounce
   // path as typing; raw synthetic keystrokes are flaky against Monaco)
@@ -187,11 +249,11 @@ try {
 
   console.log('verify-ms7 (sidecar round-trip):');
   await page.keyboard.press('Meta+s');
-  await page.waitForFunction(() => !window.__debug.graphDirty(), { timeout: 10_000 });
+  await page.waitForFunction(() => !window.__debug.graphDirty(), null, { timeout: 30_000 });
   await page.evaluate((p) => {
     void window.__openImageByPath(p);
   }, ARW_PATH);
-  await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', { timeout: 120_000 });
+  await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', null, { timeout: 120_000 });
   const restoredShader = await shaderState();
   check(
     'reopen restores code and params',

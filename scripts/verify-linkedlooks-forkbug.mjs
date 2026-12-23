@@ -110,7 +110,7 @@ try {
         const s = window.__debug?.imageState();
         return s?.status === 'ready' || s?.status === 'error';
       },
-      { timeout: 120_000 }
+      null, { timeout: 120_000 }
     );
   const openImageFireAndForget = (path, opts) => page.evaluate(({ p, o }) => void window.__openImageByPath(p, o), { p: path, o: opts });
   const openFolderFireAndForget = (dir) => page.evaluate((d) => void window.__openFolderByPath(d), dir);
@@ -166,7 +166,7 @@ try {
     PHOTOS.off[0],
     { timeout: 120_000 }
   );
-  await page.waitForFunction(() => document.querySelectorAll('[data-testid="filmstrip-cell"]').length === 4, { timeout: 15_000 });
+  await page.waitForFunction(() => document.querySelectorAll('[data-testid="filmstrip-cell"]').length === 4, null, { timeout: 30_000 });
 
   /**
    * Run the full fork+switch+publish scenario for one autosave setting.

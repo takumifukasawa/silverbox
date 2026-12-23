@@ -89,7 +89,7 @@ try {
     await page.evaluate((p) => {
       void window.__openImageByPath(p, { keepFolderContext: false });
     }, path);
-    await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', { timeout: 120_000 });
+    await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', null, { timeout: 120_000 });
   };
   const devEv = () => page.evaluate(() => window.__debug.graphState().nodes.find((n) => n.id === 'dev')?.develop?.basic?.ev);
   const setEv = (ev) => page.evaluate((v) => window.__debug.updateNodeParam('dev', 'basic.ev', v), ev);
@@ -123,13 +123,13 @@ try {
 
   // First undo: B is already open — no jump, just reverts in place.
   await doUndo();
-  await page.waitForFunction(() => window.__debug.graphState().nodes.find((n) => n.id === 'dev')?.develop?.basic?.ev === 0, { timeout: 5_000 });
+  await page.waitForFunction(() => window.__debug.graphState().nodes.find((n) => n.id === 'dev')?.develop?.basic?.ev === 0, null, { timeout: 30_000 });
   check('undo #1 reverts B in place (still B open, no jump needed)', (await currentLook()) === lookB, await currentLook());
   check("B's ev is back to its pre-edit value (0)", (await devEv()) === 0, await devEv());
 
   // Second undo: the next entry targets A, which is NOT open — a genuine JUMP.
   await doUndo();
-  await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', { timeout: 15_000 });
+  await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', null, { timeout: 30_000 });
   await page.waitForFunction((p) => window.__debug.projectState().currentLookPath === p, lookA, { timeout: 15_000 });
   check('undo #2 JUMPS to A (screen state now shows A — projectState().currentLookPath)', (await currentLook()) === lookA, await currentLook());
   check("A's ev is back to its pre-edit value (0) after the jump", (await devEv()) === 0, await devEv());
@@ -137,14 +137,14 @@ try {
   // === 2. Redo is symmetric — jumps back the other way ===
   console.log('verify-undo (2. redo is symmetric — jumps back the other way):');
   await doRedoByButton(); // redoes the MOST recently undone entry first (A's)
-  await page.waitForFunction(() => window.__debug.graphState().nodes.find((n) => n.id === 'dev')?.develop?.basic?.ev === 0.5, { timeout: 5_000 });
+  await page.waitForFunction(() => window.__debug.graphState().nodes.find((n) => n.id === 'dev')?.develop?.basic?.ev === 0.5, null, { timeout: 30_000 });
   check('redo #1 re-applies A\'s edit, staying on A (already open)', (await currentLook()) === lookA && (await devEv()) === 0.5, {
     look: await currentLook(),
     ev: await devEv(),
   });
 
   await doRedoByButton(); // redoes B's entry — a jump forward to B
-  await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', { timeout: 15_000 });
+  await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', null, { timeout: 30_000 });
   await page.waitForFunction((p) => window.__debug.projectState().currentLookPath === p, lookB, { timeout: 15_000 });
   check('redo #2 JUMPS forward to B', (await currentLook()) === lookB, await currentLook());
   check("B's ev is re-applied (0.7) after the jump", (await devEv()) === 0.7, await devEv());
@@ -155,33 +155,33 @@ try {
   const flagState = () => page.evaluate(() => window.__debug.sidecarState().flag);
 
   await page.evaluate(() => window.__debug.setRating(4));
-  await page.waitForFunction(() => window.__debug.sidecarState().rating === 4, { timeout: 5_000 });
+  await page.waitForFunction(() => window.__debug.sidecarState().rating === 4, null, { timeout: 30_000 });
   const stackAfterRating = await undoState();
   check("setRating pushed a 'rating' entry onto the SAME stack", stackAfterRating.undo.at(-1)?.kind === 'rating', stackAfterRating.undo.at(-1));
 
   await doUndo();
-  await page.waitForFunction(() => window.__debug.sidecarState().rating === 0, { timeout: 5_000 });
+  await page.waitForFunction(() => window.__debug.sidecarState().rating === 0, null, { timeout: 30_000 });
   check('undo reverts the rating', (await ratingState()) === 0, await ratingState());
   await doRedoByButton();
-  await page.waitForFunction(() => window.__debug.sidecarState().rating === 4, { timeout: 5_000 });
+  await page.waitForFunction(() => window.__debug.sidecarState().rating === 4, null, { timeout: 30_000 });
   check('redo restores the rating', (await ratingState()) === 4, await ratingState());
 
   await page.keyboard.press('p'); // pick
-  await page.waitForFunction(() => window.__debug.sidecarState().flag === 'pick', { timeout: 5_000 });
+  await page.waitForFunction(() => window.__debug.sidecarState().flag === 'pick', null, { timeout: 30_000 });
   const stackAfterFlag = await undoState();
   check("pressing p pushed a 'flag' entry onto the SAME stack", stackAfterFlag.undo.at(-1)?.kind === 'flag', stackAfterFlag.undo.at(-1));
 
   await doUndo();
-  await page.waitForFunction(() => window.__debug.sidecarState().flag === null, { timeout: 5_000 });
+  await page.waitForFunction(() => window.__debug.sidecarState().flag === null, null, { timeout: 30_000 });
   check('undo reverts the flag', (await flagState()) === null, await flagState());
   await doRedoByButton();
-  await page.waitForFunction(() => window.__debug.sidecarState().flag === 'pick', { timeout: 5_000 });
+  await page.waitForFunction(() => window.__debug.sidecarState().flag === 'pick', null, { timeout: 30_000 });
   check('redo restores the flag', (await flagState()) === 'pick', await flagState());
 
   // === 4. Truncation: a new op drops whatever was on the redo branch ===
   console.log('verify-undo (4. a new edit truncates the redo branch):');
   await doUndo(); // undo the flag pick again -> one entry now sits on redo
-  await page.waitForFunction(() => window.__debug.sidecarState().flag === null, { timeout: 5_000 });
+  await page.waitForFunction(() => window.__debug.sidecarState().flag === null, null, { timeout: 30_000 });
   const stackWithRedo = await undoState();
   check('redo branch has at least one entry before the new op', stackWithRedo.redo.length > 0, stackWithRedo.redo.length);
 
@@ -229,7 +229,7 @@ try {
 
   // Retrying now that the file is back: the SAME undo() call succeeds.
   await doUndo();
-  await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', { timeout: 15_000 });
+  await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', null, { timeout: 30_000 });
   await page.waitForFunction((p) => window.__debug.projectState().currentLookPath === p, lookC, { timeout: 15_000 });
   check('retrying the undo after the file is restored succeeds — jumps to C and reverts', (await currentLook()) === lookC && (await devEv()) === 0, {
     look: await currentLook(),
@@ -252,11 +252,11 @@ try {
   };
   // Wait for the pre-undo edit itself to autosave first, so the undo below
   // is reverting a genuinely-saved state, not racing the FIRST debounce.
-  await page.waitForFunction(() => !window.__debug.graphDirty(), { timeout: 10_000 });
+  await page.waitForFunction(() => !window.__debug.graphDirty(), null, { timeout: 30_000 });
   check("E's edit (2.2) reached disk before the undo", evOf(lookE) === 2.2, evOf(lookE));
 
   await doUndo();
-  await page.waitForFunction(() => window.__debug.graphState().nodes.find((n) => n.id === 'dev')?.develop?.basic?.ev === 0, { timeout: 5_000 });
+  await page.waitForFunction(() => window.__debug.graphState().nodes.find((n) => n.id === 'dev')?.develop?.basic?.ev === 0, null, { timeout: 30_000 });
   check('undo reverts E in memory immediately', (await devEv()) === 0, await devEv());
   // The debounce (1000ms) plus slack — poll rather than a fixed sleep.
   const start = Date.now();

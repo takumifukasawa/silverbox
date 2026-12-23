@@ -184,7 +184,7 @@ try {
   await page.evaluate(() => window.__debug.updateNodeParam('dev', 'toneCurve.parametric.shadowSplit', 25));
   await setParam('darks', 60);
   await page.evaluate((p) => window.__debug.exportLutTo(p), LUT_BASE);
-  await page.waitForFunction(() => window.__debug.exportState().status !== 'working', { timeout: 120_000 });
+  await page.waitForFunction(() => window.__debug.exportState().status !== 'working', null, { timeout: 120_000 });
   const grey = existsSync(`${LUT_BASE}.cube`) ? cubeGreyAxis(readFileSync(`${LUT_BASE}.cube`, 'utf8')) : [];
   const worst = Math.max(...grey.flatMap(({ x, rgb }) => rgb.map((v) => Math.abs(v - darksCurve(x, 60)))));
   check('the .cube grey axis follows the curve (within 1e-3)', grey.length === 33 && worst < 1e-3, { entries: grey.length, worst });
@@ -194,7 +194,7 @@ try {
   const saved = await parametric();
   const beforeSave = await gpuMean();
   await page.keyboard.press('Meta+s');
-  await page.waitForFunction(() => !window.__debug.graphDirty(), { timeout: 10_000 });
+  await page.waitForFunction(() => !window.__debug.graphDirty(), null, { timeout: 30_000 });
   const onDisk = readLook(PHOTO1).graph.nodes.find((n) => n.id === 'dev');
   check('the file has parametricCurve beside develop', JSON.stringify(onDisk.parametricCurve) === JSON.stringify(saved), onDisk.parametricCurve);
   check('and nothing new inside develop.toneCurve', Object.keys(onDisk.develop.toneCurve).join() === 'rgb,r,g,b', onDisk.develop.toneCurve);

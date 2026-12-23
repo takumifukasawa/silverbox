@@ -77,7 +77,7 @@ const app = await electron.launch({ args: [projectRoot] });
 try {
   const page = await app.firstWindow();
   await page.waitForSelector('.app-layout', { timeout: 15_000 });
-  await page.waitForFunction(() => window.__debug?.settingsState() != null, { timeout: 15_000 });
+  await page.waitForFunction(() => window.__debug?.settingsState() != null, null, { timeout: 30_000 });
   // reopening must always start from "no look file on disk"
   await page.evaluate(() => window.__debug.updateSettings({ autosaveSidecar: false }));
   const libraryDir = await page.evaluate(() => window.__debug.settingsState().libraryDir);
