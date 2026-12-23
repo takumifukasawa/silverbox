@@ -34,7 +34,7 @@ single-window, non-catalog tool.
 - **Right inspector**: becomes COLLAPSIBLE SECTIONS with disclosure
   headers (LRC's panel discipline): Lens / Develop-Basic / Tone Curve /
   Color Mixer / Color Grading / Detail / Effects / per-node sections
-  (Mask, Spots, Export overrides…). Sections remember open/closed state
+  (Mask, Spots, Export Overrides…). Sections remember open/closed state
   (settings.json `ui.` namespace). Today's InspectorPanel renders one
   long scroll — the content is right, only the chrome changes.
 - **Toolbar diet**: keep Open ▾, Save+dirty dot, undo/redo, the MODE

@@ -1,7 +1,9 @@
 import { useEffect, useState } from 'react';
 import { useAppStore } from '../store/appStore';
 import { FamilyScopeDialog } from './FamilyScopeDialog';
+import { keepInWindow } from './keepInWindow';
 import { Button, TextField } from './kit';
+import { CaretIcon } from './toolbarIcons';
 import { isDevelopFamily, isKnownFamilyId, PRESET_FAMILY_DEFS, type PresetFamilyId } from '../engine/graph/presetFamilies';
 import { parsePresetFile } from '../engine/graph/presetDoc';
 
@@ -98,15 +100,16 @@ export function SharedLookMenu() {
       <Button
         data-testid="shared-look-button"
         disabled={!project}
-        tip="共通ルック — a shared develop look, followed by 1+ photos in this project (linked-looks-stage-b.md)"
+        tip="共通ルック — a shared develop look, followed by 1+ photos in this project"
         onClick={() => setOpen(!open)}
       >
-        共通ルック ▾
+        共通ルック
+        <CaretIcon />
       </Button>
       {open && (
         <>
           <div className="add-node-menu-backdrop" onClick={() => setOpen(false)} />
-          <div className="shared-look-menu-list" data-testid="shared-look-menu">
+          <div ref={keepInWindow} className="shared-look-menu-list" data-testid="shared-look-menu">
             <div className="preset-rows" data-testid="shared-look-select" role="listbox" title="This project's shared looks">
               {sharedLooks.length === 0 && <div className="preset-row preset-row--empty">No shared looks yet</div>}
               {sharedLooks.map((p) => (
@@ -177,7 +180,7 @@ export function SharedLookMenu() {
             <div className="presets-menu-row">
               <TextField
                 aria-label="Shared look name"
-                placeholder="shared look name"
+                placeholder="Shared look name"
                 value={createName}
                 data-testid="shared-look-create-name"
                 onChange={(ev) => setCreateName(ev.target.value)}

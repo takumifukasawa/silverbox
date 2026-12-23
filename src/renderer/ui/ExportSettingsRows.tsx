@@ -10,6 +10,7 @@ import type { ExportFormat } from '../../../shared/exportFormat';
 import type { ExportOverrides } from '../engine/graph/graphDoc';
 import { useAppStore } from '../store/appStore';
 import { Button, DialogRow, NumberField, Segmented, Select, TextField } from './kit';
+import { capitalized } from './labels';
 
 /**
  * The settings rows both faces of the export dialog share (one photo: ExportDialog.tsx, the
@@ -17,15 +18,15 @@ import { Button, DialogRow, NumberField, Segmented, Select, TextField } from './
  */
 
 const METADATA_ITEMS = [
-  { id: 'all', label: 'all' },
-  { id: 'minimal', label: 'minimal' },
-  { id: 'none', label: 'none' },
+  { id: 'all', label: 'All' },
+  { id: 'minimal', label: 'Minimal' },
+  { id: 'none', label: 'None' },
 ];
 const COLOR_SPACE_ITEMS = [
   { id: 'srgb', label: 'sRGB' },
   { id: 'p3', label: 'Display P3' },
 ];
-const SHARPEN_ITEMS = EXPORT_SHARPEN_VALUES.map((id) => ({ id, label: id }));
+const SHARPEN_ITEMS = EXPORT_SHARPEN_VALUES.map((id) => ({ id, label: capitalized(id) }));
 
 export type SettingKey = keyof ExportOverrides;
 
@@ -113,7 +114,7 @@ function LongEdgeRow({ value, disabled, onChange, override }: FieldRowProps<stri
       <TextField
         id="export-maxdim"
         numeric
-        placeholder="full"
+        placeholder="Full"
         value={value}
         invalid={value.trim() !== '' && parseMaxDim(value) === null}
         data-testid="export-maxdim"
@@ -314,7 +315,7 @@ export function ExportPresetRows({ form, disabled }: { form: ExportForm; disable
       <DialogRow>
         <TextField
           aria-label="Preset name"
-          placeholder="preset name"
+          placeholder="Preset name"
           value={presetName}
           data-testid="export-preset-name"
           disabled={disabled}

@@ -10,9 +10,20 @@
   min-width: 0;
 }
 
+/* the value line stays visible at the end of the range: at `left: 100%` it is outside the box,
+   which clips it */
+.sb-num .vn-num-line[style*='left: 100%'] {
+  translate: -100%;
+}
+
 /* Checkbox / Switch wrapper: only there for React Flow's `nokey`, no box of its own */
 .sb-toggle {
   display: contents;
+}
+
+/* the 12 px glyph, not the 18 px box around it, lines up with the text above and below */
+.sb-toggle .vn-toggle-checkbox {
+  margin-left: calc(-1 * var(--vn-toggle-pad));
 }
 
 /* ---- Row, ParamRow (Row.tsx): label | control ---- */
@@ -20,6 +31,11 @@
 :root {
   /* the label column of every row: holds the longest name ("Luminance Contrast") */
   --sb-label-width: 102px;
+  /* the caret of a field that opens a list, as background layers: two gradients (no image, no
+     colour literal) */
+  --sb-select-caret:
+    linear-gradient(45deg, transparent 50%, var(--vn-text-muted) 50%) right 9px center / 4px 4px no-repeat,
+    linear-gradient(-45deg, transparent 50%, var(--vn-text-muted) 50%) right 5px center / 4px 4px no-repeat;
 }
 
 .param-row {
@@ -27,7 +43,7 @@
   grid-template-columns: var(--sb-label-width) minmax(0, 1fr);
   gap: var(--vn-gap-related);
   align-items: center;
-  min-height: var(--vn-control-height);
+  min-height: calc(var(--vn-control-height) + var(--vn-gap-control));
   padding: calc(var(--vn-gap-control) / 2) 14px;
 }
 
@@ -53,11 +69,7 @@
   padding: 0 calc(var(--vn-padding) + 10px) 0 var(--vn-padding);
   border: 0;
   border-radius: var(--vn-radius);
-  /* a caret drawn with two gradients (no image, no colour literal) */
-  background:
-    linear-gradient(45deg, transparent 50%, var(--vn-text-muted) 50%) right 9px center / 4px 4px no-repeat,
-    linear-gradient(-45deg, transparent 50%, var(--vn-text-muted) 50%) right 5px center / 4px 4px no-repeat,
-    var(--vn-input);
+  background: var(--sb-select-caret), var(--vn-input);
   color: var(--vn-text);
   font: inherit;
   font-size: var(--vn-font-size);

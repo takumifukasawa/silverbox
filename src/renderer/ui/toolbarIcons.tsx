@@ -1,5 +1,5 @@
 /**
- * The toolbar's icons: 12 px glyphs in `currentColor` for the kit's IconButton
+ * The toolbar's and the graph nodes' icons: 12 px glyphs in `currentColor` for the kit's IconButton
  * (docs/design/guidelines/inputs.md "ボタン"). Drawn here rather than typed as
  * characters (↩ ⚑ ★ ✕): the bundled Geist has none of them, so each came out in
  * whatever size and weight the OS fallback face had.
@@ -70,5 +70,21 @@ export const CrossIcon = () => (
 export const CaretIcon = () => (
   <Icon>
     <path d="M6 9l6 7 6-7z" fill="currentColor" stroke="none" />
+  </Icon>
+);
+
+/** A node's bypass button: a ring with a dot, struck through while the node is bypassed. */
+export const BypassIcon = ({ bypassed }: { bypassed: boolean }) => (
+  <Icon>
+    <circle cx="12" cy="12" r="9" />
+    {bypassed ? <path d="M5.6 18.4L18.4 5.6" /> : <circle cx="12" cy="12" r="1.6" fill="currentColor" />}
+  </Icon>
+);
+
+/** A node's inspect button: an empty ring, filled while the canvas shows that node's output. */
+export const InspectIcon = ({ inspecting }: { inspecting: boolean }) => (
+  <Icon>
+    <circle cx="12" cy="12" r="9" />
+    {inspecting && <circle cx="12" cy="12" r="4.5" fill="currentColor" stroke="none" />}
   </Icon>
 );

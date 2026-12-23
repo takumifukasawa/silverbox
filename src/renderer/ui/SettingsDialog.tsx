@@ -89,7 +89,7 @@ export function SettingsDialog() {
         </Button>
       }
     >
-      <div title="Debounced (1s) sidecar autosave while an image is open — persisted in settings.json">
+      <div title="Saves the edits 1 second after the last change, while an image is open">
         <Switch
           checked={settings.autosaveSidecar}
           data-testid="settings-autosave-checkbox"
@@ -100,7 +100,7 @@ export function SettingsDialog() {
       </div>
       <DialogRow
         label="Preset on RAW open"
-        title="Preset applied when a RAW with no saved edits is opened (like Lightroom's raw defaults). Also what Reset all edits returns to, and what the CLI renders. Photos you have already edited keep their own look."
+        title="Applied to a RAW with no saved edits, from the next open; also what Reset and the CLI start from. Edited photos keep their look"
         htmlFor="settings-raw-open-preset"
       >
         <Select
@@ -118,10 +118,9 @@ export function SettingsDialog() {
           {openPresetMissing && <option value={openPreset}>{openPreset} (missing)</option>}
         </Select>
       </DialogRow>
-      <span className="toolbar-dim dialog-hint">unedited RAWs only; applies from the next open</span>
       <DialogRow
         label="Baseline exposure"
-        title="Baseline exposure applied to RAW decodes (EV) — the linear first stage of the default look; the per-camera base curve is the second. Re-decodes the open image immediately (round-10 fix); will be calibrated against Lightroom."
+        title="Exposure added to every RAW before the develop settings; applies at once to the open image"
       >
         <SettingNumber
           label="Baseline exposure"
@@ -135,10 +134,9 @@ export function SettingsDialog() {
           save={(v) => updateSettings({ baselineExposureEV: v })}
         />
       </DialogRow>
-      <span className="toolbar-dim dialog-hint">applies immediately to the open image; will be calibrated against Lightroom</span>
       <DialogRow
         label="Preview long edge"
-        title="Long-edge cap (px) for the interactive decode preview. Applies from the next open; export always decodes full-res."
+        title="Size of the preview while editing, from the next open; an export always uses the full resolution"
       >
         <SettingNumber
           label="Preview long edge"
@@ -154,10 +152,9 @@ export function SettingsDialog() {
           save={(v) => updateSettings({ previewLongEdge: v })}
         />
       </DialogRow>
-      <span className="toolbar-dim dialog-hint">applies from the next open</span>
       <DialogRow
         label="Quick project folder"
-        title="Where a photo lands when no project is active yet — a real, visible folder you can open in Finder/git, never a hidden app cache. Only takes effect for a NEW quick project (an already-active one doesn't move — 'Save as project…' is planned separately)."
+        title="Where photos go when no project is open; applies to the next new quick project, not to the open one"
         htmlFor="settings-quick-project-dir"
       >
         <TextField
@@ -167,10 +164,9 @@ export function SettingsDialog() {
           onChange={(ev) => void updateSettings({ quickProjectDir: ev.target.value })}
         />
       </DialogRow>
-      <span className="toolbar-dim dialog-hint">only affects a NEW quick project, not the one already active</span>
       <DialogRow
         label="Library folder"
-        title="Where saved presets and shared-look templates live (docs/brief-bank/linked-looks-stage-e.md) — a real, visible folder you can open in Finder/git, never a hidden app cache. Changing this re-runs the one-time legacy-presets migration for the new location and re-arms its folder watch."
+        title="Where presets and shared looks are saved and read; presets in the old presets folder are still read"
         htmlFor="settings-library-dir"
       >
         <TextField
@@ -180,9 +176,6 @@ export function SettingsDialog() {
           onChange={(ev) => void updateSettings({ libraryDir: ev.target.value })}
         />
       </DialogRow>
-      <span className="toolbar-dim dialog-hint">
-        presets/shared-look templates read from here + the legacy presets dir, written here only
-      </span>
     </Dialog>
   );
 }

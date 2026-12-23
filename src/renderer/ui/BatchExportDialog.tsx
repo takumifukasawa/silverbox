@@ -200,7 +200,7 @@ function BatchForm({ photoCount, form, choices, onChoices }: BatchFormProps) {
               onChange={(ev) => change({ name: ev.target.value })}
             />
           </DialogRow>
-          <span className="toolbar-dim dialog-hint">a photo without an output of this name is reported as failed</span>
+          <span className="toolbar-dim dialog-hint">A photo without an output of this name is reported as failed</span>
         </>
       )}
       <DialogRow label="Destination" title="Existing files are never replaced: a new file gets a number instead">

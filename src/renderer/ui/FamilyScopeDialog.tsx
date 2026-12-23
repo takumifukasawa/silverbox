@@ -155,7 +155,7 @@ export function FamilyScopeDialog({
           <Button data-testid="family-scope-cancel" onClick={onCancel}>
             Cancel
           </Button>
-          <Button className="family-scope-confirm" variant="primary" data-testid="family-scope-confirm" onClick={handleConfirm}>
+          <Button variant="primary" data-testid="family-scope-confirm" onClick={handleConfirm}>
             {confirmLabel}
           </Button>
         </>
@@ -169,7 +169,7 @@ export function FamilyScopeDialog({
             data-testid="family-scope-structural-divider"
             title="Graph-shaped structure — rarely what you want to carry along, so these default off"
           >
-            structural (rarely what you want)
+            Structural (rarely what you want)
           </div>
           <div className="family-scope-list">{structuralFamilies.map(renderRow)}</div>
         </>

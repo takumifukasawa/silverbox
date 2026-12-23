@@ -38,6 +38,7 @@ import { setNodeSelection, setNodeSelectionLive, useNodeSelection } from './node
 import { insertRerouteAt, NodeWire } from './NodeWire';
 import { PortAddMenu, portAddMenuKey } from './PortAddMenu';
 import { isTextEntry } from './textEntry';
+import { BypassIcon, InspectIcon } from './toolbarIcons';
 
 /** The left button is not here: a left drag on empty space draws a selection box. */
 const PAN_BUTTONS = [2];
@@ -112,7 +113,7 @@ function NodeThumb({
             toggleNodeDisabled(id);
           }}
         >
-          {disabled ? '⊘' : '⊙'}
+          <BypassIcon bypassed={disabled === true} />
         </IconButton>
       )}
       <IconButton
@@ -125,7 +126,7 @@ function NodeThumb({
           setInspectNode(inspecting ? null : id);
         }}
       >
-        {inspecting ? '◉' : '○'}
+        <InspectIcon inspecting={inspecting} />
       </IconButton>
     </div>
   );

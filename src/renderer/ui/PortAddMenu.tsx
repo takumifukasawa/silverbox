@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, type RefObject } from 'react';
 import type { AddableKind } from '../engine/graph/graphDoc';
-import { CUSTOM_KIND } from '../engine/graph/ops';
+import { addKindLabel } from './labels';
 import { Button } from './kit';
 
 const WINDOW_MARGIN = 8;
@@ -58,7 +58,7 @@ export function PortAddMenu({
             onPointerMove={(ev) => ev.currentTarget.focus({ preventScroll: true })}
             onClick={() => onPick(kind)}
           >
-            {kind === CUSTOM_KIND ? 'customShader' : kind}
+            {addKindLabel(kind)}
           </Button>
         ))}
       </div>

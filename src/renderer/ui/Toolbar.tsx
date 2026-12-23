@@ -13,6 +13,8 @@ import { LUT_KIND } from '../engine/graph/lutNode';
 import { LOCALTONE_KIND } from '../engine/graph/localToneNode';
 import { PresetsMenu } from './PresetsMenu';
 import { SharedLookMenu } from './SharedLookMenu';
+import { keepInWindow } from './keepInWindow';
+import { addKindLabel } from './labels';
 import { isRemovableNode } from '../store/nodeEdits';
 import { useNodeSelection } from './nodeSelectionStore';
 import { Button, IconButton, Select } from './kit';
@@ -57,7 +59,8 @@ function AddNodeMenu() {
         tip="Insert a node right before output (rewire freely afterwards)"
         onClick={() => setOpen(!open)}
       >
-        Add node ▾
+        Add node
+        <CaretIcon />
       </Button>
       {/* LUT import node (docs/brief-bank/lut-import-node.md): the "+ LUT…"
           one-click picker — opens the native .cube dialog and, on a real
@@ -77,7 +80,7 @@ function AddNodeMenu() {
       {open && (
         <>
           <div className="add-node-menu-backdrop" onClick={() => setOpen(false)} />
-          <div className="add-node-menu-list" data-testid="add-node-menu">
+          <div ref={keepInWindow} className="add-node-menu-list" data-testid="add-node-menu">
             {kinds.map((kind) => (
               <Button
                 key={kind}
@@ -87,7 +90,7 @@ function AddNodeMenu() {
                   setOpen(false);
                 }}
               >
-                {kind === CUSTOM_KIND ? 'customShader' : kind}
+                {addKindLabel(kind)}
               </Button>
             ))}
             <Button
@@ -98,7 +101,7 @@ function AddNodeMenu() {
                 setOpen(false);
               }}
             >
-              duplicate output
+              Duplicate output
             </Button>
           </div>
         </>
@@ -158,7 +161,7 @@ function OpenMenu() {
       {open && (
         <>
           <div className="add-node-menu-backdrop" onClick={() => setOpen(false)} />
-          <div className="add-node-menu-list" data-testid="open-menu">
+          <div ref={keepInWindow} className="add-node-menu-list" data-testid="open-menu">
             <Button
               data-testid="open-folder-button"
               tip="Open a folder — thumbnail strip, click to switch images (no database, nothing persisted)"
@@ -170,7 +173,7 @@ function OpenMenu() {
                 })();
               }}
             >
-              Open Folder…
+              Open folder…
             </Button>
             <Button
               data-testid="import-sidecars-folder-button"
@@ -205,13 +208,13 @@ function OpenMenu() {
             </Button>
             <Button
               data-testid="new-project-button"
-              tip="Close the current project/photo and start a fresh quick-project session (item A)"
+              tip="Close the current project/photo and start a fresh quick-project session"
               onClick={() => {
                 setOpen(false);
                 void newProject();
               }}
             >
-              New Project
+              New project
             </Button>
           </div>
         </>
@@ -241,7 +244,7 @@ function CompareStrip() {
   const current = compareOutputId && candidates.some((n) => n.id === compareOutputId) ? compareOutputId : '';
   return (
     <label className="toolbar-output-select" title="Compare the active output against Before or a second output">
-      compare vs
+      Compare vs
       <Select
         data-testid="compare-output-selector"
         value={current}
@@ -359,7 +362,7 @@ function OutputSelector() {
   const current = activeOutputId && outputs.some((n) => n.id === activeOutputId) ? activeOutputId : outputs[0]!.id;
   return (
     <label className="toolbar-output-select" title="Which output the preview renders and export uses">
-      output
+      Output
       <Select
         data-testid="output-selector"
         value={current}
@@ -579,7 +582,7 @@ export function Toolbar() {
         data-testid="settings-button"
         tip="App settings (autosave, baseline exposure, preview size)"
       >
-        ⚙ Settings…
+        Settings…
       </Button>
       <div className="toolbar-info">
         {sidecarHotReloadNotice && (

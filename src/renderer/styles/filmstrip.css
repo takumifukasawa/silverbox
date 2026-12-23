@@ -104,8 +104,8 @@ button.filmstrip-cell {
 }
 
 /* The strip's two popups: the "Remove from project" cell context menu (item
-   C, `.filmstrip-cell-menu`) and the output names (`.filmstrip-output-
-   popover`). Filmstrip.tsx positions them INLINE (`position:fixed`, anchored
+   C, `.filmstrip-cell-menu`) and the output names, with the look of the
+   toolbar's menus. Filmstrip.tsx positions them INLINE (`position:fixed`, anchored
    to the pointer, growing upward via `translateY(-100%)`), not absolutely
    relative to the cell — the strip itself clips overflow vertically
    (`.filmstrip`'s `overflow-y: hidden`), which would clip an absolutely-
@@ -124,9 +124,11 @@ button.filmstrip-cell {
   flex-direction: column;
   min-width: 140px;
   padding: 4px;
-  border-radius: calc(var(--vn-radius) + 4px);
-  background: var(--vn-input);
-  box-shadow: 0 4px 14px var(--sb-overlay-shadow);
+  border-radius: var(--vn-radius-popup);
+  background: var(--vn-panel);
+  box-shadow:
+    0 0 0 1px var(--vn-border),
+    0 8px 24px var(--sb-overlay-shadow);
 }
 
 .filmstrip-cell-menu .vn-btn {

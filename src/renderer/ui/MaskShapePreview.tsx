@@ -49,7 +49,7 @@ export function MaskShapePreview({
     const r = shape.radius * maxDim;
     const rInner = Math.max(0, r * (1 - shape.feather));
     return (
-      <g className="mask-area-preview" data-testid="mask-area-radial">
+      <g data-testid="mask-area-radial">
         <circle className="mask-area-fill" cx={cx} cy={cy} r={r} />
         <circle className="mask-area-outline-under" cx={cx} cy={cy} r={r} />
         <circle className="mask-area-outline" cx={cx} cy={cy} r={r} />
@@ -87,7 +87,7 @@ export function MaskShapePreview({
   );
 
   return (
-    <g className="mask-area-preview" data-testid="mask-area-linear">
+    <g data-testid="mask-area-linear">
       <defs>
         <linearGradient id={gradId} gradientUnits="userSpaceOnUse" x1={x0} y1={y0} x2={x1} y2={y1}>
           {/* red = affected area, matching .mask-area-fill / the 'O' overlay (a
@@ -132,7 +132,7 @@ export function MaskShapePerspectivePreview({
     const rim = circle(shape.radius);
     const outline = openPath(rim.lines);
     return (
-      <g className="mask-area-preview" data-testid="mask-area-radial">
+      <g data-testid="mask-area-radial">
         <path className="mask-area-fill" d={areaPath(rim.area)} />
         <path className="mask-area-outline-under" d={outline} />
         <path className="mask-area-outline" d={outline} />
@@ -148,7 +148,7 @@ export function MaskShapePerspectivePreview({
 
   const { lines, steps } = linearOutline(shape, geometry, orientedWidth, orientedHeight, canvas, LINEAR_AREA_OPACITY);
   return (
-    <g className="mask-area-preview" data-testid="mask-area-linear">
+    <g data-testid="mask-area-linear">
       <g className="mask-area-gradient">
         {steps.map((step, i) => (
           <path key={i} className="mask-area-gradient-step" d={areaPath(step.area)} fillOpacity={step.opacity} />
