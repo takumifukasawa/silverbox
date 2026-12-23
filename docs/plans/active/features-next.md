@@ -71,6 +71,8 @@ spec は [../../spec/features-next-3.md](../../spec/features-next-3.md)。衝突
 
 第 2 段階の候補との対応: #5=R3→A1、#7=W1、#8=W4、#9=W3、#11=R2→H1。スナップショットは「外す候補」だったが、2026-12-24 にユーザーが欲しいと明言したので入れる。ソフトプルーフは sRGB / P3 に絞る。ブラシマスク（#10）とソニー以外のレンズ補正は第 4 波へ。
 
+- 2026-12-24: i18n セッション（branch i18n、docs/spec/i18n.md）と調整。i18n の merge まで features-next-spec へ画面の文言・src/renderer/ui/ を変える merge を入れない（エンジン・docs のみ可）。i18n 後の新しい UI 文言は src/renderer/i18n/ の辞書 + useText() で書く。W4 の merge は i18n の後にし、W4 が直書きした文言は merge 時に辞書へ移す。W5 は i18n 後のコミットから切る。
+
 ## 決定ログ
 
 - 2026-12-23: 対象 4 件と候補を進めることをユーザーが決定。
