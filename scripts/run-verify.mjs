@@ -181,6 +181,7 @@ const ALL_SCRIPTS = [
   { name: 'batchexport', file: 'verify-batchexport.mjs' },
   { name: 'batchexport-ui', file: 'verify-batchexport-ui.mjs' },
   { name: 'nodeeditor-ux', file: 'verify-nodeeditor-ux.mjs' },
+  { name: 'i18n', file: 'verify-i18n.mjs' },
   { name: 'tiff', file: 'verify-tiff.mjs' },
   { name: 'ms14', file: 'verify-ms14-package.mjs', exclusive: true },
 ];

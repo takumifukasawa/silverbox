@@ -213,7 +213,7 @@ try {
   await selectPresetRow('Selection Test');
   const applySelectionButton = page.locator('[data-testid="preset-apply-selection"]');
   await applySelectionButton.scrollIntoViewIfNeeded();
-  check('the button is visible with the target-count label (visible-path principle)', (await applySelectionButton.textContent()) === '選択中の3枚に適用', await applySelectionButton.textContent());
+  check('the button is visible with the target-count label (visible-path principle)', (await applySelectionButton.textContent()) === 'Apply to 3 selected photos', await applySelectionButton.textContent());
   check('the button is enabled (a preset row is selected, 2+ are selected)', !(await applySelectionButton.isDisabled()), null);
 
   const stackBeforeApply = await undoStackState();
