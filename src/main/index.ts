@@ -251,6 +251,23 @@ const testBatchWriteDelayMs =
   process.env['SILVERBOX_TEST'] === '1' ? Number.parseInt(process.env['SILVERBOX_TEST_BATCH_WRITE_DELAY_MS'] ?? '', 10) || 0 : 0;
 const delay = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 /**
+ * Verify-harness lever (test mode only): SILVERBOX_TEST_SLOW_READ =
+ * "<suffix>:<ms>[,<suffix>:<ms>…]" holds every readFile of a path ending in
+ * <suffix> that long — a slow disk for the files a look refers to (.cube,
+ * image-node sources), so a check can tell "waited for the load" from
+ * "won the race".
+ */
+const testSlowReads: { suffix: string; ms: number }[] =
+  process.env['SILVERBOX_TEST'] === '1'
+    ? (process.env['SILVERBOX_TEST_SLOW_READ'] ?? '')
+        .split(',')
+        .map((entry) => {
+          const at = entry.lastIndexOf(':');
+          return { suffix: entry.slice(0, at), ms: Number.parseInt(entry.slice(at + 1), 10) || 0 };
+        })
+        .filter((e) => e.suffix !== '' && e.ms > 0)
+    : [];
+/**
  * Verify-harness lever (test mode only): SILVERBOX_TEST_EXPORT_FAULT =
  * 'encoded' | 'icc-attached' fails every TIFF write right after that stage
  * (encodeExport's `hooks.onStage`); 'reproduction' makes every encode
@@ -544,6 +561,8 @@ function registerIpc(): void {
 
   ipcMain.handle(IPC.readFile, async (_ev, path: unknown): Promise<ArrayBuffer> => {
     if (typeof path !== 'string') throw new Error('readFile: path must be a string');
+    const slow = testSlowReads.find((e) => path.endsWith(e.suffix));
+    if (slow) await delay(slow.ms);
     const buf = await readFile(path);
     return buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength) as ArrayBuffer;
   });

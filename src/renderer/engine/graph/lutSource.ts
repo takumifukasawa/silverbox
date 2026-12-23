@@ -36,8 +36,8 @@ export function lutSourceDecodeCount(): number {
 type PathStatus = 'ok' | 'bad';
 /** Settled outcome per RAW path (as-authored `lut.path`) — present once a load attempt has finished, either way. */
 const pathStatus = new Map<string, PathStatus>();
-/** Paths with a load currently in flight — prevents a second concurrent attempt for the same path. */
-const inFlight = new Set<string>();
+/** Loads currently in flight, by path — prevents a second concurrent attempt for the same path, and is what loadLutSources awaits. */
+const inFlight = new Map<string, Promise<void>>();
 /**
  * MAIN-THREAD copy of every parsed table, keyed by raw path — the render
  * worker gets its own copy via renderClient.ts's setLutTable (see
@@ -94,9 +94,24 @@ async function loadAndPost(
       client.setLutTable(rawPath, null);
       onSettled();
     }
-  } finally {
-    inFlight.delete(rawPath);
   }
+}
+
+/** Start one path's load and register it as in flight until it settles (a load from before a cache clear never unregisters a newer one). */
+function startLoad(rawPath: string, sidecarDir: string | null, client: LutSourceClient, stale: () => boolean, onSettled: () => void): void {
+  const load: Promise<void> = loadAndPost(rawPath, sidecarDir, client, stale, onSettled).finally(() => {
+    if (inFlight.get(rawPath) === load) inFlight.delete(rawPath);
+  });
+  inFlight.set(rawPath, load);
+}
+
+/** Every distinct non-empty `lut.path` in `doc`. */
+function lutPathsOf(doc: GraphDoc): string[] {
+  const paths = new Set<string>();
+  for (const node of doc.nodes) {
+    if (node.kind === LUT_KIND && node.lut?.path) paths.add(node.lut.path);
+  }
+  return [...paths];
 }
 
 /**
@@ -129,11 +144,36 @@ export function syncLutSources(
     }
     if (!seen.has(path)) {
       seen.add(path);
-      if (!pathStatus.has(path) && !inFlight.has(path)) {
-        inFlight.add(path);
-        void loadAndPost(path, sidecarDir, client, stale, onSettled);
-      }
+      if (!pathStatus.has(path) && !inFlight.has(path)) startLoad(path, sidecarDir, client, stale, onSettled);
     }
     onMissing(node.id, pathStatus.get(path) === 'bad');
   }
+}
+
+/**
+ * The awaitable form of syncLutSources, for a one-shot render (batch export,
+ * CLI) that must not run before its tables are in the render worker: start
+ * any of `doc`'s loads not yet settled or in flight (sharing the cache and
+ * the in-flight loads with the preview's syncLutSources, so nothing loads
+ * twice), wait until every one has settled, and resolve to the paths that
+ * did NOT load (missing, unreadable or unparsable — rendered as
+ * pass-through). A table is posted to the worker before its load settles,
+ * so a render requested after this resolves sees it. The wait is bounded
+ * only by the loads themselves. Call it only once the worker has the main
+ * image the render is for: a later main-image switch clears the worker's
+ * tables. A load dropped as stale counts as not loaded.
+ */
+export async function loadLutSources(
+  doc: GraphDoc,
+  sidecarDir: string | null,
+  client: LutSourceClient,
+  stale: () => boolean,
+  onSettled: () => void
+): Promise<string[]> {
+  const paths = lutPathsOf(doc);
+  for (const path of paths) {
+    if (!pathStatus.has(path) && !inFlight.has(path)) startLoad(path, sidecarDir, client, stale, onSettled);
+  }
+  await Promise.all(paths.map((path) => inFlight.get(path)));
+  return paths.filter((path) => pathStatus.get(path) !== 'ok');
 }
