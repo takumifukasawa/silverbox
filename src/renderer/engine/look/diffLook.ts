@@ -156,6 +156,7 @@ const EFFECTS_KEYS: (keyof EffectsParams)[] = [
   'texture',
   'grain',
   'grainSize',
+  'grainRoughness',
   'vignette',
   'vignetteMidpoint',
 ];

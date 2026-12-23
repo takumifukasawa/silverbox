@@ -152,6 +152,13 @@ export interface EffectsParams {
   texture: number;
   grain: number;
   grainSize: number;
+  /**
+   * 0–100 (default 50): the grain's octave mix — 0 = only the coarse octave
+   * (cell 2·grainSize), 100 = only the fine one (cell grainSize). Inert
+   * while `grain` is 0 (not part of the identity test). Absent in pre-F1
+   * docs → mergeDevelopParams fills the default 50.
+   */
+  grainRoughness: number;
   vignette: number;
   vignetteMidpoint: number;
 }
@@ -292,6 +299,7 @@ export function defaultDevelopParams(): DevelopParams {
       texture: 0,
       grain: 0,
       grainSize: 1.5,
+      grainRoughness: 50,
       vignette: 0,
       vignetteMidpoint: 0.5,
     },
@@ -331,7 +339,7 @@ export function isIdentityGrading(g: GradingParams): boolean {
   return GRADING_REGIONS.every((r) => g[r].sat === 0 && g[r].lum === 0);
 }
 
-/** Per-pixel Effects ops (dehaze/vignette/grain) — the fx-pixel pass. */
+/** Per-pixel Effects ops (dehaze/vignette/grain) — the fx-pixel pass. grainSize/grainRoughness only shape an active grain. */
 export function isIdentityEffectsPixel(e: EffectsParams): boolean {
   return e.dehaze === 0 && e.grain === 0 && e.vignette === 0;
 }
@@ -1115,8 +1123,18 @@ const FX_CLARITY_SIGMA_FULL = 15.0;
 const FX_TEXTURE_GAIN = 0.15;
 /** Texture gaussian sigma in FULL-RESOLUTION pixels. */
 const FX_TEXTURE_SIGMA_FULL = 3.0;
-/** Grain 100 → ±this noise amplitude in encoded units. */
-const FX_GRAIN_AMPLITUDE = 0.25;
+/**
+ * Grain 100 → this × the (unit-hash, energy-normalized) value noise, in
+ * encoded units, at full midtone weight.
+ * Calibrated 2026-12-23 (spec features-next.md §C3) by measurement on a flat
+ * mid-gray patch, roughness 50, grainSize 1.5 (developNode.grain.test.ts):
+ * the old per-cell speckle (±0.25 uniform) measured RMS 0.0718 at grain 50;
+ * bilinear interpolation lowers the value noise's RMS to ~0.68× the hash's,
+ * so 0.37 puts the new grain at RMS 0.0723 (ratio 1.007, spec band ±20%).
+ */
+const FX_GRAIN_AMPLITUDE = 0.37;
+/** Hash salt that decorrelates the fine grain octave from the coarse one (any odd-ish u32 works; WGSL copy below). */
+const FX_GRAIN_FINE_SALT = 0x68e31da4;
 /** Kernel radius caps (render px) — perf guard, same convention as Detail. */
 const FX_CLARITY_KERNEL_RADIUS_MAX = 32;
 const FX_TEXTURE_KERNEL_RADIUS_MAX = 10;
@@ -1218,6 +1236,30 @@ fn pcgHash(v: u32) -> u32 {
 }
 `;
 
+/**
+ * Grain value noise: one pcg-hash value in [-1, 1] per lattice point of a
+ * `cell`-px grid, bilinearly interpolated at the pixel center — band-limited
+ * (no per-pixel speckle) and continuous across cell edges, so an f32-vs-f64
+ * floor() disagreement right on an edge cannot open a GPU/CPU gap. Mirrored
+ * by grainLatticeCpu/grainValueNoiseCpu (same hash, same mix order).
+ */
+const WGSL_GRAIN_NOISE = /* wgsl */ `
+fn grainLattice(ix: u32, iy: u32, salt: u32) -> f32 {
+  let h = pcgHash(ix + pcgHash(iy + salt));
+  return (f32(h) / 4294967295.0 - 0.5) * 2.0;
+}
+fn grainValueNoise(pos: vec2f, cell: f32, salt: u32) -> f32 {
+  let q = pos / cell;
+  let i = floor(q);
+  let t = q - i;
+  let ix = u32(i32(i.x));
+  let iy = u32(i32(i.y));
+  let n0 = mix(grainLattice(ix, iy, salt), grainLattice(ix + 1u, iy, salt), t.x);
+  let n1 = mix(grainLattice(ix, iy + 1u, salt), grainLattice(ix + 1u, iy + 1u, salt), t.x);
+  return mix(n0, n1, t.y);
+}
+`;
+
 // fx-pixel: dehaze → vignette → grain (grain intentionally last), all in
 // DISPLAY (sRGB-encoded) space, one pass, one uniform buffer.
 const FX_PIXEL_WGSL = nodePassWgsl({
@@ -1226,13 +1268,14 @@ struct FxPixelParams {
   // x = dehaze k (±FX_DEHAZE_STRENGTH), y = vignette exponent scale,
   // z = vignette midpoint, w = grain amplitude
   p0: vec4f,
-  // x = grain cell size (render px), y = dehaze saturation lift
-  // (±FX_DEHAZE_SAT), zw unused
+  // x = fine grain cell size (render px, >= 1; coarse = 2x), y = dehaze
+  // saturation lift (±FX_DEHAZE_SAT), z/w = coarse/fine octave weights
+  // (energy-normalized: z² + w² = 1)
   p1: vec4f,
 }
 @group(0) @binding(1) var<uniform> u: FxPixelParams;
 `,
-  helpers: WGSL_SRGB_ENCODE + WGSL_SRGB_DECODE + WGSL_PCG_HASH + WGSL_LUMA,
+  helpers: WGSL_SRGB_ENCODE + WGSL_SRGB_DECODE + WGSL_PCG_HASH + WGSL_GRAIN_NOISE + WGSL_LUMA,
   body: /* wgsl */ `
   {
     var e = srgbEncode(clamp(c, vec3f(0.0), vec3f(1.0)));
@@ -1257,15 +1300,19 @@ struct FxPixelParams {
     let gain = exp2(u.p0.y * falloff);
     e = clamp(e * gain, vec3f(0.0), vec3f(1.0));
 
-    // 3. Grain: monochrome integer-hash noise, applied at RENDER resolution
-    // (no renderScale compensation — grain is a stylistic texture, not a
-    // measurement, so preview and full-res export show different apparent
-    // grain scale).
-    let p = vec2i(in.pos.xy);
-    let cell = vec2u(vec2i(floor(vec2f(p) / u.p1.x)));
-    let h = pcgHash(cell.x + pcgHash(cell.y));
-    let n = (f32(h) / 4294967295.0 - 0.5) * 2.0;
-    e = clamp(e + vec3f(n * u.p0.w), vec3f(0.0), vec3f(1.0));
+    // 3. Grain: monochrome film-like grain — two value-noise octaves
+    // (coarse cell 2·size, fine cell size) mixed by roughness, weighted
+    // toward the midtones by 4·Y·(1−Y) of the encoded (post-vignette) luma.
+    // Applied at RENDER resolution (no renderScale compensation — grain is
+    // a stylistic texture, not a measurement, so preview and full-res
+    // export show different apparent grain scale).
+    let pos = vec2f(vec2i(in.pos.xy)) + vec2f(0.5);
+    let fine = u.p1.x;
+    let n = u.p1.z * grainValueNoise(pos, 2.0 * fine, 0u)
+      + u.p1.w * grainValueNoise(pos, fine, ${FX_GRAIN_FINE_SALT}u);
+    let yG = luma(e);
+    let wG = clamp(4.0 * yG * (1.0 - yG), 0.0, 1.0);
+    e = clamp(e + vec3f(n * u.p0.w * wG), vec3f(0.0), vec3f(1.0));
 
     c = srgbDecode(e);
   }
@@ -1278,8 +1325,13 @@ function packFxPixel(e: EffectsParams): Float32Array {
   f[1] = FX_VIGNETTE_STOPS * (e.vignette / 100);
   f[2] = e.vignetteMidpoint;
   f[3] = (e.grain / 100) * FX_GRAIN_AMPLITUDE;
-  f[4] = e.grainSize;
+  // nothing finer than 1 px: the fine octave's cell never drops below a pixel
+  f[4] = Math.max(1, e.grainSize);
   f[5] = FX_DEHAZE_SAT * (e.dehaze / 100);
+  const rough = Math.min(Math.max(e.grainRoughness / 100, 0), 1);
+  const norm = Math.hypot(1 - rough, rough); // >= 1/√2, never 0
+  f[6] = (1 - rough) / norm;
+  f[7] = rough / norm;
   return f;
 }
 
@@ -1291,6 +1343,26 @@ function pcgHashCpu(v: number): number {
   const t = ((s >>> shift) ^ s) >>> 0;
   const w = Math.imul(t, 277803737) >>> 0;
   return ((w >>> 22) ^ w) >>> 0;
+}
+
+/** CPU mirror of grainLattice (u32 wraparound via >>> 0). */
+function grainLatticeCpu(ix: number, iy: number, salt: number): number {
+  const h = pcgHashCpu((ix + pcgHashCpu((iy + salt) >>> 0)) >>> 0);
+  return (h / 4294967295 - 0.5) * 2;
+}
+
+/** CPU mirror of grainValueNoise — WGSL mix(a, b, t) = a·(1−t) + b·t, same order. */
+function grainValueNoiseCpu(px: number, py: number, cell: number, salt: number): number {
+  const qx = px / cell;
+  const qy = py / cell;
+  const ix = Math.floor(qx);
+  const iy = Math.floor(qy);
+  const tx = qx - ix;
+  const ty = qy - iy;
+  const mix = (a: number, b: number, t: number) => a * (1 - t) + b * t;
+  const n0 = mix(grainLatticeCpu(ix, iy, salt), grainLatticeCpu(ix + 1, iy, salt), tx);
+  const n1 = mix(grainLatticeCpu(ix, iy + 1, salt), grainLatticeCpu(ix + 1, iy + 1, salt), tx);
+  return mix(n0, n1, ty);
 }
 
 /**
@@ -1325,13 +1397,14 @@ function cpuFxPixel(px: Rgb, u: Float32Array, x: number, y: number, width: numbe
   const gain = Math.pow(2, u[1]! * falloff);
   const vig = (v: number) => Math.min(Math.max(v * gain, 0), 1);
   e = [vig(e[0]), vig(e[1]), vig(e[2])];
-  // 3. Grain
-  const grainSize = u[4]!;
-  const cellX = Math.floor(x / grainSize) >>> 0;
-  const cellY = Math.floor(y / grainSize) >>> 0;
-  const h = pcgHashCpu((cellX + pcgHashCpu(cellY)) >>> 0);
-  const n = (h / 4294967295 - 0.5) * 2;
-  const g = n * u[3]!;
+  // 3. Grain: two value-noise octaves × the midtone weight
+  const fine = u[4]!;
+  const n =
+    u[6]! * grainValueNoiseCpu(x + 0.5, y + 0.5, 2 * fine, 0) +
+    u[7]! * grainValueNoiseCpu(x + 0.5, y + 0.5, fine, FX_GRAIN_FINE_SALT);
+  const yG = lumaCpu(e[0], e[1], e[2]);
+  const wG = Math.min(Math.max(4 * yG * (1 - yG), 0), 1);
+  const g = n * u[3]! * wG;
   const grain = (v: number) => Math.min(Math.max(v + g, 0), 1);
   e = [grain(e[0]), grain(e[1]), grain(e[2])];
   return [srgbDecode(e[0]), srgbDecode(e[1]), srgbDecode(e[2])];

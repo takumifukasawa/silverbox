@@ -154,6 +154,15 @@ describe('computeLookConsensus', () => {
     expect(result.params.bw.enabled).toBe(true);
   });
 
+  it('effects.grainRoughness is a consensus field (medianed with the rest of effects)', () => {
+    const looks = [20, 22, 24, 26].map((grainRoughness) => makeLook({ effects: { grain: 30, grainRoughness } }));
+    const result = computeLookConsensus(looks);
+    const effects = result.reports.find((r) => r.family === 'effects')!;
+    expect(effects.fields.some((f) => f.label === 'effects.grainRoughness')).toBe(true);
+    expect(result.includes).toContain('effects');
+    expect(result.params.effects.grainRoughness).toBeCloseTo(23, 6);
+  });
+
   it('throws on an empty input list', () => {
     expect(() => computeLookConsensus([])).toThrow();
   });

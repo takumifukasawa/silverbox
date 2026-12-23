@@ -136,6 +136,7 @@ const FIELD_SPECS: FieldSpec[] = [
   linField('effects.texture', 'effects', -100, 100, (p) => p.effects.texture, (p, v) => (p.effects.texture = v)),
   linField('effects.grain', 'effects', 0, 100, (p) => p.effects.grain, (p, v) => (p.effects.grain = v)),
   linField('effects.grainSize', 'effects', 1, 3, (p) => p.effects.grainSize, (p, v) => (p.effects.grainSize = v)),
+  linField('effects.grainRoughness', 'effects', 0, 100, (p) => p.effects.grainRoughness, (p, v) => (p.effects.grainRoughness = v)),
   linField('effects.vignette', 'effects', -100, 100, (p) => p.effects.vignette, (p, v) => (p.effects.vignette = v)),
   linField('effects.vignetteMidpoint', 'effects', 0, 1, (p) => p.effects.vignetteMidpoint, (p, v) => (p.effects.vignetteMidpoint = v)),
   // detail
