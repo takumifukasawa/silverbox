@@ -55,15 +55,14 @@ import { createDefaultCustomShaderParams } from '../engine/graph/customShaderNod
 import { ShaderEditor } from './ShaderEditor';
 import { ToneCurveEditor } from './ToneCurveEditor';
 import { showAcrLookOption } from './profileSourceOptions';
+import { ParamRow } from './kit';
 
 /**
- * Common parameter row (UI spec §6): label / range / number in a grid;
- * double-clicking the row resets to the default. `defaultValue` overrides
- * the static def.default (WB resets to the image's as-shot values). A 'log'
- * scale rides a hidden 0..1000 position axis (Kelvin travel); the number
- * input always speaks real units.
+ * A node parameter as a kit ParamRow (label + number field; double-click resets). Commits through
+ * updateNodeParam(nodeId, def.key, v) unless `setValue` takes over. `defaultValue` overrides the
+ * static def.default (WB resets to the image's as-shot values).
  */
-function ParamSlider({
+function NodeParamRow({
   nodeId,
   def,
   value,
@@ -77,47 +76,18 @@ function ParamSlider({
   defaultValue?: number;
   /** Overrides the default updateNodeParam(nodeId, def.key, v) commit (e.g. the input node's lens, which isn't stored under node.params). */
   setValue?: (v: number) => void;
-  /** Optional data-testid on the range input (spot-inspector-radius precedent) — most rows are found by label/position instead. */
+  /** Optional data-testid on the number field — most rows are found by label/position instead. */
   testId?: string;
 }) {
   const updateNodeParam = useAppStore((s) => s.updateNodeParam);
-  const set = (v: number) => {
-    const clamped = Math.min(def.max, Math.max(def.min, v));
-    if (setValue) setValue(clamped);
-    else updateNodeParam(nodeId, def.key, clamped);
-  };
-  const resetTo = defaultValue ?? def.default;
-  const changed = value !== resetTo;
-  const isLog = def.scale === 'log';
-  const toPos = (v: number) => (1000 * Math.log(v / def.min)) / Math.log(def.max / def.min);
-  const fromPos = (p: number) => Math.round(def.min * Math.exp((p / 1000) * Math.log(def.max / def.min)));
   return (
-    <div className="param-row" title="Double-click to reset" onDoubleClick={() => set(resetTo)}>
-      <span className={`param-label${changed ? ' changed' : ''}`}>{def.label}</span>
-      <input
-        type="range"
-        data-testid={testId}
-        className={def.gradient ? 'param-range--gradient' : undefined}
-        style={def.gradient ? { background: def.gradient } : undefined}
-        min={isLog ? 0 : def.min}
-        max={isLog ? 1000 : def.max}
-        step={isLog ? 1 : def.step}
-        value={isLog ? toPos(Math.max(def.min, value)) : value}
-        onChange={(ev) => set(isLog ? fromPos(Number(ev.target.value)) : Number(ev.target.value))}
-      />
-      <input
-        type="number"
-        className="param-number"
-        min={def.min}
-        max={def.max}
-        step={def.step}
-        value={value}
-        onChange={(ev) => {
-          const v = Number(ev.target.value);
-          if (Number.isFinite(v)) set(v);
-        }}
-      />
-    </div>
+    <ParamRow
+      def={def}
+      value={value}
+      defaultValue={defaultValue}
+      data-testid={testId}
+      onChange={(v) => (setValue ? setValue(v) : updateNodeParam(nodeId, def.key, v))}
+    />
   );
 }
 
@@ -192,7 +162,7 @@ function HslSection({ node, params }: { node: GraphNode; params: DevelopParams }
         ))}
       </div>
       {HSL_BANDS.map((band) => (
-        <ParamSlider
+        <NodeParamRow
           key={`${band}.${channel}`}
           nodeId={node.id}
           def={{
@@ -240,7 +210,7 @@ function BwSection({ node, params }: { node: GraphNode; params: DevelopParams })
       </label>
       {bw.enabled &&
         HSL_BANDS.map((band, i) => (
-          <ParamSlider
+          <NodeParamRow
             key={band}
             nodeId={node.id}
             def={{
@@ -580,7 +550,7 @@ function DevelopInspector({ node }: { node: GraphNode }) {
       )}
       <Section title="Profile">
         <DcpSourceControls nodeId={node.id} profile={params.profile} />
-        <ParamSlider
+        <NodeParamRow
           nodeId={node.id}
           def={{ key: 'profile.amount', label: 'Amount', min: 0, max: 100, step: 1, default: 0 }}
           value={params.profile.amount}
@@ -607,7 +577,7 @@ function DevelopInspector({ node }: { node: GraphNode }) {
           </button>
         </div>
         {wbDefs.map((def) => (
-          <ParamSlider
+          <NodeParamRow
             key={def.key}
             nodeId={node.id}
             def={def}
@@ -616,7 +586,7 @@ function DevelopInspector({ node }: { node: GraphNode }) {
           />
         ))}
         {DEVELOP_BASIC_DEFS.map((def) => (
-          <ParamSlider key={def.key} nodeId={node.id} def={def} value={basic[def.key.split('.')[1]!] ?? def.default} />
+          <NodeParamRow key={def.key} nodeId={node.id} def={def} value={basic[def.key.split('.')[1]!] ?? def.default} />
         ))}
       </Section>
       <Section title="Tone Curve" badge={familyBadge('curves')}>
@@ -634,12 +604,12 @@ function DevelopInspector({ node }: { node: GraphNode }) {
             <ColorWheel key={region} nodeId={node.id} region={region} wheel={params.grading[region]} />
           ))}
         </div>
-        <ParamSlider
+        <NodeParamRow
           nodeId={node.id}
           def={{ key: 'grading.blending', label: 'Blending', min: 0, max: 100, step: 1, default: 50 }}
           value={params.grading.blending}
         />
-        <ParamSlider
+        <NodeParamRow
           nodeId={node.id}
           def={{ key: 'grading.balance', label: 'Balance', min: -100, max: 100, step: 1, default: 0 }}
           value={params.grading.balance}
@@ -647,51 +617,51 @@ function DevelopInspector({ node }: { node: GraphNode }) {
       </Section>
       <Section title="Detail" badge={familyBadge('detail')}>
         <div className="detail-group-label">Sharpening</div>
-        <ParamSlider
+        <NodeParamRow
           nodeId={node.id}
           def={{ key: 'detail.sharpen.amount', label: 'Amount', min: 0, max: 150, step: 1, default: 0 }}
           value={params.detail.sharpen.amount}
         />
-        <ParamSlider
+        <NodeParamRow
           nodeId={node.id}
           def={{ key: 'detail.sharpen.radius', label: 'Radius', min: 0.5, max: 3, step: 0.1, default: 1 }}
           value={params.detail.sharpen.radius}
         />
-        <ParamSlider
+        <NodeParamRow
           nodeId={node.id}
           def={{ key: 'detail.sharpen.masking', label: 'Masking', min: 0, max: 100, step: 1, default: 0 }}
           value={params.detail.sharpen.masking}
         />
         <div className="detail-group-label">Noise Reduction</div>
-        <ParamSlider
+        <NodeParamRow
           nodeId={node.id}
           def={{ key: 'detail.noiseLuminance.amount', label: 'Luminance', min: 0, max: 100, step: 1, default: 0 }}
           value={params.detail.noiseLuminance.amount}
         />
-        <ParamSlider
+        <NodeParamRow
           nodeId={node.id}
           def={{ key: 'detail.noiseLuminance.detail', label: 'Luminance Detail', min: 0, max: 100, step: 1, default: 50 }}
           value={params.detail.noiseLuminance.detail}
           testId="detail-noise-luminance-detail"
         />
-        <ParamSlider
+        <NodeParamRow
           nodeId={node.id}
           def={{ key: 'detail.noiseLuminance.contrast', label: 'Luminance Contrast', min: 0, max: 100, step: 1, default: 0 }}
           value={params.detail.noiseLuminance.contrast}
           testId="detail-noise-luminance-contrast"
         />
-        <ParamSlider
+        <NodeParamRow
           nodeId={node.id}
           def={{ key: 'detail.noiseColor.amount', label: 'Color', min: 0, max: 100, step: 1, default: 0 }}
           value={params.detail.noiseColor.amount}
         />
-        <ParamSlider
+        <NodeParamRow
           nodeId={node.id}
           def={{ key: 'detail.noiseColor.detail', label: 'Color Detail', min: 0, max: 100, step: 1, default: 50 }}
           value={params.detail.noiseColor.detail}
           testId="detail-noise-color-detail"
         />
-        <ParamSlider
+        <NodeParamRow
           nodeId={node.id}
           def={{ key: 'detail.noiseColor.smoothness', label: 'Color Smoothness', min: 0, max: 100, step: 1, default: 50 }}
           value={params.detail.noiseColor.smoothness}
@@ -702,37 +672,37 @@ function DevelopInspector({ node }: { node: GraphNode }) {
         </div>
       </Section>
       <Section title="Effects" badge={familyBadge('effects')}>
-        <ParamSlider
+        <NodeParamRow
           nodeId={node.id}
           def={{ key: 'effects.dehaze', label: 'Dehaze', min: -100, max: 100, step: 1, default: 0 }}
           value={params.effects.dehaze}
         />
-        <ParamSlider
+        <NodeParamRow
           nodeId={node.id}
           def={{ key: 'effects.clarity', label: 'Clarity', min: -100, max: 100, step: 1, default: 0 }}
           value={params.effects.clarity}
         />
-        <ParamSlider
+        <NodeParamRow
           nodeId={node.id}
           def={{ key: 'effects.texture', label: 'Texture', min: -100, max: 100, step: 1, default: 0 }}
           value={params.effects.texture}
         />
-        <ParamSlider
+        <NodeParamRow
           nodeId={node.id}
           def={{ key: 'effects.grain', label: 'Grain', min: 0, max: 100, step: 1, default: 0 }}
           value={params.effects.grain}
         />
-        <ParamSlider
+        <NodeParamRow
           nodeId={node.id}
           def={{ key: 'effects.grainSize', label: 'Grain Size', min: 1, max: 3, step: 0.1, default: 1.5 }}
           value={params.effects.grainSize}
         />
-        <ParamSlider
+        <NodeParamRow
           nodeId={node.id}
           def={{ key: 'effects.vignette', label: 'Vignette', min: -100, max: 100, step: 1, default: 0 }}
           value={params.effects.vignette}
         />
-        <ParamSlider
+        <NodeParamRow
           nodeId={node.id}
           def={{ key: 'effects.vignetteMidpoint', label: 'Midpoint', min: 0, max: 1, step: 0.01, default: 0.5 }}
           value={params.effects.vignetteMidpoint}
@@ -906,7 +876,7 @@ function LensSection({ node }: { node: GraphNode }) {
             sessionRef.current[d.key] = null;
           }}
         >
-          <ParamSlider
+          <NodeParamRow
             nodeId={node.id}
             def={{ key: `lens.${d.key}`, label: d.label, min: d.min, max: d.max, step: 1, default: 0 }}
             value={lens[d.key]}
@@ -1844,7 +1814,7 @@ function NodeContent({ node }: { node: GraphNode | undefined }) {
       <>
         <div className="inspector-title">Blend</div>
         {BLEND_PARAM_DEFS.map((p) => (
-          <ParamSlider key={p.key} nodeId={node.id} def={p} value={node.params?.[p.key] ?? p.default} />
+          <NodeParamRow key={p.key} nodeId={node.id} def={p} value={node.params?.[p.key] ?? p.default} />
         ))}
       </>
     );
@@ -1895,7 +1865,7 @@ function NodeContent({ node }: { node: GraphNode | undefined }) {
       <div className="inspector-title">{def.label}</div>
       {node.kind === 'tonecurve' && <CurvePreview node={node} />}
       {def.params.map((p) => (
-        <ParamSlider
+        <NodeParamRow
           key={p.key}
           nodeId={node.id}
           def={p}

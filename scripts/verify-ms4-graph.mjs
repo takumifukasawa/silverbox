@@ -11,6 +11,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { _electron as electron } from 'playwright';
 import { ensureTestProjectEnv, readLook, rmLook, writeLookFixture } from './lib/testProject.mjs';
+import { NUMBER_FIELD, focusNumber, readNumberText } from './lib/ui.mjs';
 
 // never steal focus while the suite runs (see testMode in src/main/index.ts)
 process.env.SILVERBOX_TEST = '1';
@@ -113,23 +114,25 @@ try {
   console.log('verify-ms4 (inspector UI):');
   await page.locator('.react-flow__node[data-id="dev"]').click();
   const basicSection = page.locator('.inspector-section').filter({ hasText: 'Basic' }).first();
-  const slider = basicSection.locator('input[type="range"]').nth(2); // Temp, Tint, then Exposure
+  const slider = basicSection.locator(NUMBER_FIELD).nth(2); // Temp, Tint, then Exposure
   check(
     'clicking the Develop node shows the Basic sliders',
-    (await basicSection.locator('input[type="range"]').count()) === 10,
-    await basicSection.locator('input[type="range"]').count()
+    (await basicSection.locator(NUMBER_FIELD).count()) === 10,
+    await basicSection.locator(NUMBER_FIELD).count()
   );
 
-  await slider.focus();
-  await page.keyboard.press('ArrowRight');
+  // a focused number field steps by 1 % of its range on ↑; Alt (Option) + ↑ is
+  // a tenth of that, which for Exposure (±5 EV) is its 0.01 step
+  await focusNumber(slider);
+  await page.keyboard.press('Alt+ArrowUp');
   const evAfterKey = await page.evaluate(
     () => window.__debug.graphState().nodes.find((n) => n.id === 'dev')?.develop?.basic?.ev
   );
   check('arrow key on the slider updates the graph param', evAfterKey === 0.01, evAfterKey);
   check(
     'inspector number input shows the updated value',
-    (await basicSection.locator('.param-row').nth(2).locator('input[type="number"]').inputValue()) === '0.01',
-    await basicSection.locator('.param-row').nth(2).locator('input[type="number"]').inputValue()
+    (await readNumberText(basicSection.locator('.param-row').nth(2))) === '0.01',
+    await readNumberText(basicSection.locator('.param-row').nth(2))
   );
 
   console.log('verify-ms4 (item 1, round-12 fix pack — fitView reframes on image switch):');

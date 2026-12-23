@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { existsSync, unlinkSync } from 'node:fs';
 import { _electron as electron } from 'playwright';
 import { ensureTestProjectEnv, lookPathFor } from './lib/testProject.mjs';
+import { setNumber } from './lib/ui.mjs';
 
 // never steal focus while the suite runs (see testMode in src/main/index.ts)
 process.env.SILVERBOX_TEST = '1';
@@ -127,7 +128,7 @@ try {
   const bandRows = page.locator('.inspector-section', { hasText: 'HSL' }).locator('.param-row');
   check('saturation tab shows 8 band sliders', (await bandRows.count()) === 8, await bandRows.count());
   const greenRow = bandRows.nth(3); // red, orange, yellow, green…
-  await greenRow.locator('input[type="number"]').fill('-50');
+  await setNumber(greenRow, -50);
   const uiValue = await page.evaluate(
     () => window.__debug.graphState().nodes.find((n) => n.id === 'dev')?.develop?.hsl?.green?.s
   );

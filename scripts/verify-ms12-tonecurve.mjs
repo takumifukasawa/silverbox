@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import { mkdirSync } from 'node:fs';
 import { _electron as electron } from 'playwright';
 import { ensureTestProjectEnv, rmLook } from './lib/testProject.mjs';
+import { NUMBER_FIELD } from './lib/ui.mjs';
 
 // never steal focus while the suite runs (see testMode in src/main/index.ts)
 process.env.SILVERBOX_TEST = '1';
@@ -59,7 +60,7 @@ try {
     'tone curve node shows sliders and the curve preview',
     (await page.locator('.inspector-title').textContent()) === 'Tone Curve' &&
       (await page.locator('[data-testid="curve-preview"]').count()) === 1 &&
-      (await page.locator('.inspector input[type="range"]').count()) === 4,
+      (await page.locator(`.inspector ${NUMBER_FIELD}`).count()) === 4,
     await page.locator('.inspector-title').textContent()
   );
   const identity = await page.evaluate(() => window.__debug.readbackMean());

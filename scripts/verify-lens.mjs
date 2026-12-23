@@ -15,6 +15,7 @@ import { existsSync, unlinkSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { _electron as electron } from 'playwright';
 import { ensureTestProjectEnv, lookPathFor } from './lib/testProject.mjs';
+import { dragNumber, numberField } from './lib/ui.mjs';
 
 // never steal focus while the suite runs (see testMode in src/main/index.ts)
 process.env.SILVERBOX_TEST = '1';
@@ -230,14 +231,11 @@ try {
     (await lensSection.locator('.param-row').count()) === 4,
     await lensSection.locator('.param-row').count()
   );
-  const distortionSlider = lensSection.locator('.param-row').first().locator('input[type="range"]');
-  await distortionSlider.scrollIntoViewIfNeeded();
-  const box = await distortionSlider.boundingBox();
+  const distortionRow = lensSection.locator('.param-row').first();
+  await numberField(distortionRow).scrollIntoViewIfNeeded();
+  const distortionWidth = (await numberField(distortionRow).boundingBox()).width;
   const pastBefore = await historyPast();
-  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
-  await page.mouse.down();
-  await page.mouse.move(box.x + box.width * 0.85, box.y + box.height / 2, { steps: 6 });
-  await page.mouse.up();
+  await dragNumber(page, distortionRow, distortionWidth * 0.35, { steps: 6 });
   const draggedDistortion = (await lensState()).distortion;
   check('slider drag sets a positive distortion', draggedDistortion > 0, draggedDistortion);
   check('one slider drag = one undo entry', (await historyPast()) === pastBefore + 1, {

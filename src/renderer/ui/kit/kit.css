@@ -1,0 +1,72 @@
+/*
+ * The kit's own rules (ui/kit/*.tsx): the wrappers' layout and the part vernia-ui does not have
+ * yet (the native select). Colours and sizes are the theme's --vn-* variables only. Imported by
+ * styles/index.css after base.css.
+ */
+
+/* NumberField wrapper (NumberField.tsx): the vernia-ui field fills it */
+.sb-num {
+  display: flex;
+  min-width: 0;
+}
+
+/* Checkbox / Switch wrapper: only there for React Flow's `nokey`, no box of its own */
+.sb-toggle {
+  display: contents;
+}
+
+/* ---- ParamRow (ParamRow.tsx): label | field ---- */
+
+/* two classes, so the row wins over the plain `.param-row` grid the hand-built rows use */
+.param-row.sb-param-row {
+  display: grid;
+  grid-template-columns: 78px minmax(0, 1fr);
+  gap: var(--vn-gap-related);
+  align-items: center;
+  padding: calc(var(--vn-gap-control) / 2) 14px;
+}
+
+.sb-param-row .param-label {
+  color: var(--vn-text-muted);
+  font-size: var(--vn-font-size);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* a value away from its default: the label is brighter, nothing else is added */
+.sb-param-row .param-label.changed {
+  color: var(--vn-text);
+}
+
+/* ---- Select (Select.tsx): the OS select in the value-field look ---- */
+
+.sb-select {
+  appearance: none;
+  height: var(--vn-control-height);
+  min-width: 0;
+  padding: 0 calc(var(--vn-padding) + 10px) 0 var(--vn-padding);
+  border: 0;
+  border-radius: var(--vn-radius);
+  /* a caret drawn with two gradients (no image, no colour literal) */
+  background:
+    linear-gradient(45deg, transparent 50%, var(--vn-text-muted) 50%) right 9px center / 4px 4px no-repeat,
+    linear-gradient(-45deg, transparent 50%, var(--vn-text-muted) 50%) right 5px center / 4px 4px no-repeat,
+    var(--vn-input);
+  color: var(--vn-text);
+  font: inherit;
+  font-size: var(--vn-font-size);
+  line-height: var(--vn-control-height);
+  cursor: pointer;
+}
+
+.sb-select:hover:not(:disabled) {
+  background-color: var(--vn-input-hover);
+}
+
+.sb-select:disabled {
+  background: none;
+  box-shadow: inset 0 0 0 1px var(--vn-border);
+  color: var(--vn-text-inert);
+  cursor: not-allowed;
+}

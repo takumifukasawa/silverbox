@@ -11,6 +11,7 @@
 @import 'vernia-ui/styles.css' layer(vernia);
 @import './tokens.css';
 @import './base.css';
+@import '../ui/kit/kit.css';
 @import './toolbar.css';
 @import './filmstrip.css';
 @import './canvas.css';
