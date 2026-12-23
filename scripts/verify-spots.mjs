@@ -34,7 +34,6 @@ import { _electron as electron } from 'playwright';
 import { ensureTestProjectEnv, lookPathFor } from './lib/testProject.mjs';
 import { dragNumberThrough, setNumber } from './lib/ui.mjs';
 import { anchorToUvRef, perspectiveFrameRef, radialFalloffRef, srgbDecodeRef, uvToAnchorRef } from './lib/perspectiveRef.mjs';
-import { setNumber } from './lib/ui.mjs';
 
 // never steal focus while the suite runs (see testMode in src/main/index.ts)
 process.env.SILVERBOX_TEST = '1';
