@@ -1933,6 +1933,8 @@ interface AppState {
 // actions without a guard in each. The batch's own opens pass the token
 // through openImageByPath's `batchToken` option.
 let batchExportToken: symbol | null = null;
+/** How many times startBatchExport checks the destination folders before giving up on a selection that keeps moving to other folders. */
+const BATCH_DESTINATION_CHECKS = 3;
 /**
  * True only for the duration of a synchronous `set` the batch's OWN flow
  * makes that would otherwise look like an edit — the DCP/acrlook profile
@@ -8962,19 +8964,41 @@ export const useAppStore = create<AppState>((rawSet, get) => {
   },
 
   async startBatchExport(opts) {
-    const pre = get().batchExportPrecondition();
-    if (pre.kind === 'blocked' || pre.kind === 'cannot-save') return { started: false, precondition: pre };
-    if (pre.kind === 'needs-save-confirmation' && !opts.saveFirst) return { started: false, precondition: pre };
-    // A5: a destination that takes no file fails every photo after its
-    // render — check each folder once (main creates and removes a temp
-    // file) and do not start, before the save and before any render.
-    {
+    // Every await below (the destination check, the save) lets the store
+    // move on: an edit, a second start, a selection change. So the loop
+    // evaluates everything again after each one, and the lock is taken
+    // synchronously right after the last evaluation finds nothing left to
+    // await (review of FX1, defect A).
+    let checkedDirs: string[] | null = null;
+    let checks = 0;
+    let saved = false;
+    for (;;) {
+      const pre = get().batchExportPrecondition();
+      if (pre.kind === 'blocked' || pre.kind === 'cannot-save') return { started: false, precondition: pre };
+      if (saved && pre.kind !== 'ready') {
+        return { started: false, precondition: { kind: 'cannot-save', reason: 'the open photo still has unsaved edits after saving' } };
+      }
+      if (pre.kind === 'needs-save-confirmation' && !opts.saveFirst) return { started: false, precondition: pre };
+      // A5: a destination that takes no file fails every photo after its
+      // render — check each folder (main creates and removes a temp file)
+      // and do not start, before the save and before any render. Checked
+      // again only when the folders differ from the ones last checked.
       const s = get();
       const dirs = batchDestinationDirs(batchExportPhotoPaths(s.imagePath, s.filmstripSelection), opts.outDir);
-      const unwritable = resolveDestinationCheck(await window.silverbox.exportCheckWritable(dirs), opts.outDir);
-      if (unwritable) return { started: false, precondition: unwritable };
-    }
-    if (pre.kind !== 'ready') {
+      if (checkedDirs === null || dirs.length !== checkedDirs.length || dirs.some((d, i) => d !== checkedDirs![i])) {
+        if (checks >= BATCH_DESTINATION_CHECKS) {
+          return {
+            started: false,
+            precondition: { kind: 'cannot-save', reason: 'the selection kept changing while its folders were checked — try again' },
+          };
+        }
+        checks++;
+        const unwritable = resolveDestinationCheck(await window.silverbox.exportCheckWritable(dirs), opts.outDir);
+        if (unwritable) return { started: false, precondition: unwritable };
+        checkedDirs = dirs;
+        continue;
+      }
+      if (pre.kind === 'ready') break;
       // A3: autosave ON waits for the save, autosave OFF saves on the
       // user's "保存して書き出す" — the same awaited saveGraph either way,
       // then the doc must actually be clean before anything starts.
@@ -8994,14 +9018,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
           precondition: { kind: 'cannot-save', reason: 'the open photo was edited while it was being saved — try again' },
         };
       }
-      const after = get().batchExportPrecondition();
-      if (after.kind !== 'ready') {
-        const precondition: BatchExportPrecondition =
-          after.kind === 'blocked' || after.kind === 'cannot-save'
-            ? after
-            : { kind: 'cannot-save', reason: 'the open photo still has unsaved edits after saving' };
-        return { started: false, precondition };
-      }
+      saved = true;
     }
 
     const token = Symbol('batch-export');
