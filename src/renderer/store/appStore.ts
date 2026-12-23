@@ -6417,6 +6417,9 @@ export const useAppStore = create<AppState>((rawSet, get) => {
   },
 
   async consentDenoiseModel(nodeId) {
+    // Persists a setting and starts a denoise run on the open photo — the
+    // batch's photo while a batch runs.
+    if (batchExportBlocks()) return;
     const { renderer } = get();
     if (!renderer) return;
     // Persisted, install-wide consent (Settings.denoiseModelConsent's doc
@@ -10569,6 +10572,14 @@ export const useAppStore = create<AppState>((rawSet, get) => {
   },
 
   async updateSettings(partial) {
+    // Every photo of a running batch is decoded with the baselineExposureEV
+    // it started with; a change to it is dropped (the dialog shows the value
+    // that is in effect). The other settings apply as usual.
+    if (batchExportBlocks() && partial.baselineExposureEV !== undefined) {
+      const { baselineExposureEV: _frozen, ...rest } = partial;
+      if (Object.keys(rest).length === 0) return;
+      partial = rest;
+    }
     const before = get().settings;
     const settings = await window.silverbox.settingsUpdate(partial);
     set({ settings });
