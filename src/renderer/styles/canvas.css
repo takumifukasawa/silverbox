@@ -131,12 +131,6 @@
   pointer-events: none;
 }
 
-/* Wipe layout: both panes share one box, so Current moves to the other corner. */
-.compare-pane-badge--right {
-  left: auto;
-  right: 10px;
-}
-
 /* .compare-canvas-el (compare pack) shares this exact positioning — but is a
    SEPARATE class name, not also `.canvas-view-canvas`: many verify scripts
    locate `.canvas-view-canvas` expecting exactly one match (Playwright

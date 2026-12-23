@@ -2842,7 +2842,9 @@ export function CanvasView() {
           )}
           {!overlayVisible && compareMode && (
             <div
-              className={`compare-pane-badge${wipe ? ' compare-pane-badge--right' : ''}`}
+              className="compare-pane-badge"
+              // Wipe: it rides just right of the divider (the top-right corner is the histogram's).
+              style={wipe ? { left: `calc(${wipePosition * 100}% + 10px)` } : undefined}
               data-testid="compare-pane-badge-main"
             >
               Current

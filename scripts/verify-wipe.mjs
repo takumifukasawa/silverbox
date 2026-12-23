@@ -54,7 +54,7 @@ try {
   await page.evaluate((p) => {
     void window.__openImageByPath(p);
   }, ARW_PATH);
-  await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', { timeout: 120_000 });
+  await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', null, { timeout: 120_000 });
 
   const settle = () => page.waitForTimeout(500);
   const setEv = async (ev) => {
@@ -149,7 +149,17 @@ try {
   check('the right span shows the current edit', match(s[2], ref.current[2]), { s: s[2], current: ref.current[2] });
   const badgeBefore = await page.locator('[data-testid="compare-pane-badge"]').boundingBox();
   const badgeCurrent = await page.locator('[data-testid="compare-pane-badge-main"]').boundingBox();
-  check("'Before' badge sits left, 'Current' badge right of the divider", badgeBefore.x < badgeCurrent.x, { badgeBefore, badgeCurrent });
+  const dividerBox = await divider.boundingBox();
+  const scopes = await page.locator('[data-testid="histogram"]').boundingBox();
+  check(
+    "'Before' badge sits left, 'Current' badge right of the divider",
+    badgeBefore.x + badgeBefore.width < dividerBox.x && badgeCurrent.x > dividerBox.x,
+    { badgeBefore, badgeCurrent, dividerBox }
+  );
+  check("the 'Current' badge is clear of the scopes panel", scopes !== null && badgeCurrent.x + badgeCurrent.width < scopes.x, {
+    badgeCurrent,
+    scopes,
+  });
 
   console.log('verify-wipe (2. the boundary follows a drag):');
   const viewBefore = await page.locator('[data-testid="canvas-view-canvas"]').evaluate((el) => el.style.transform);
