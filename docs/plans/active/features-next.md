@@ -72,3 +72,4 @@
 - 2026-12-23: 第 2 段階の spec に Fable のレビューを反映。P3 の二重変換・16-bit TIFF・EXIF の指摘は sharp を直接呼んで再現した。順番は S0（ICC の修正）と G0（Electron での 16-bit の確認）→ F → G → H。`exportOnePath` の配線（`appStore.ts`）は F3a・F3b と同時に進めない。
 - 2026-12-23: G1（合成モードの描画、`a14a081`）と F3a（ノードの複数操作、`16a62be`）を merge。画面用の store の入口は `moveNodes` / `removeNodesAndEdges` / `toggleNodesDisabled` / `addNodeFromPort`、メニューの一覧は `addableKindsForPort`。合成モードの選択欄は `nodeBlendMode` と `BLEND_MODES` を使う。
 - 2026-12-23: 遠近補正の設計に Fable のレビューを反映。K2（計算だけの新規モジュール）を先に始める。次は F3b と K2、F3b の後に K1。
+- 2026-12-23: K2（遠近補正の計算、`980a572`）を merge。`perspective.ts` だけが k を作る。次に 16-bit の読み戻し（Ga、`graphRenderer.ts` だけ）を始める。K1 は F3b の後、K3 は Ga の後。
