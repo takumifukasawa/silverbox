@@ -8805,10 +8805,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
       }
     }
 
-    // Take the lock synchronously, right after the last check (A11).
     const token = Symbol('batch-export');
-    batchExportToken = token;
-    setExternalRunsSuspended(true);
     const start = get();
     const photos = batchExportPhotoPaths(start.imagePath, start.filmstripSelection);
     // Spec G9: the caller's format, else the stored export default ('jpeg'
@@ -8828,8 +8825,13 @@ export const useAppStore = create<AppState>((rawSet, get) => {
     };
     const results: BatchExportPhotoResult[] = [];
     let restoreError: string | null = null;
-    set({ batchExport: { running: true, total: photos.length, completed: 0, currentPath: null, cancelRequested: false, summary: null } });
     try {
+      // Take the lock synchronously, right after the last check (A11) —
+      // inside the try, so the finally below always releases it and the
+      // external-run suspension, whatever throws from here on.
+      batchExportToken = token;
+      setExternalRunsSuspended(true);
+      set({ batchExport: { running: true, total: photos.length, completed: 0, currentPath: null, cancelRequested: false, summary: null } });
       for (const path of photos) {
         // A7: cancel takes effect between photos only.
         if (get().batchExport?.cancelRequested) {
