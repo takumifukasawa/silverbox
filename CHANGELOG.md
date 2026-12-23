@@ -4,6 +4,8 @@
 
 ### Added
 
+- The interface is available in English and Japanese: Settings → Language
+  (System follows the OS). Look files, file names and the CLI stay as they are.
 - History: a section at the bottom of the Inspector lists the undo timeline of
   this session (all photos, newest on top). Clicking an entry jumps there; the
   undone entries stay until the next edit.
@@ -17,6 +19,10 @@
 - Compare view: a Wipe layout next to the two-pane one, with a draggable divider (Before, or the picked output, on the left; the current edit on the right).
 
 ### Changed
+
+- When the open photo's edits cannot be written, switching to another project
+  or starting a new one is cancelled and a notice says why.
+- The toolbar's star and flag buttons are off while a photo is loading.
 - Dehaze now adapts to the photo: one strength factor per photo, measured from
   how much haze the photo has, multiplies the slider. The same value acts more
   strongly on a hazy photo and more gently on a clear one. **Saved looks with
@@ -25,3 +31,10 @@
   accepts it). Looks with Dehaze 0 render exactly as before. The look files
   and their hashes do not change. Exported LUTs still include Dehaze, at the
   strength of the photo they were exported from.
+
+### Fixed
+
+- Edits made just before or while switching photos could be saved to the
+  wrong photo's look file, or lost. Each edit now stays with its own photo.
+- While a photo was loading, an external command confirmed for that photo could
+  run for the previous one without asking.
