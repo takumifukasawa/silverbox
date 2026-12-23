@@ -452,4 +452,26 @@ export class RenderWorkerClient {
       [image.data.buffer]
     );
   }
+
+  /**
+   * 16-bit export readback (docs/spec/features-next-2.md §G): same arguments
+   * and buffer-transfer convention as renderToPixels; the result is tightly
+   * packed RGB u16 (see graphRenderer.ts's renderToPixels16). `opts` are
+   * verify-only knobs.
+   */
+  renderToPixels16(
+    image: PreparedImage,
+    doc: GraphDoc,
+    renderScale: number,
+    colorSpace: ExportColorSpace,
+    outputId?: string,
+    allowExternal?: boolean,
+    opts: { maxBandBytes?: number; faultAtBand?: number } = {}
+  ): Promise<{ data: Uint16Array<ArrayBuffer>; width: number; height: number }> {
+    return request(
+      this.gen,
+      { method: 'renderToPixels16', image, doc, renderScale, colorSpace, outputId, allowExternal, ...opts },
+      [image.data.buffer]
+    );
+  }
 }

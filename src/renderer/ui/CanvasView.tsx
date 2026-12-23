@@ -11,6 +11,7 @@ import { nodeThumbRevocationLog, updateNodeThumbs } from '../engine/thumbnail/no
 import { srgbDecode, srgbEncode } from '../engine/color/srgb';
 import { SRGB_TO_WORK, WORK_TO_SRGB, WORKING_LUMA, WORKING_SPACE_ID } from '../engine/color/workingSpace';
 import { decodeWorkerCallCount, loadImage } from '../engine/decoder/imageLoader';
+import type { PreparedImage } from '../engine/decoder/decodeWorker';
 import { solveNeutralWb } from '../engine/color/whiteBalance';
 import { DECODE_OUTPUT_COLOR, isRawFileName } from '../engine/decoder/librawDecoder';
 import { RenderWorkerClient } from '../engine/gpu/renderClient';
@@ -219,6 +220,23 @@ declare global {
        * image/renderer. Async (a one-shot render).
        */
       developedForFit(maxDim: number): Promise<{ rgb: number[]; width: number; height: number } | null>;
+      /**
+       * Verify-only (scripts/verify-readback16.mjs): render the CURRENT graph
+       * through the export path — renderToPixels (`bits: 8`, RGBA8) or
+       * renderToPixels16 (`bits: 16`, packed RGB u16) — over a fresh decode
+       * of the open photo (or of the file at `path`, decoded without
+       * opening it) at `longEdge` (default full resolution), or over `image`
+       * (linear RGBA float) when given. Rejects with the render's own error.
+       */
+      exportPixelsForVerify(opts: {
+        bits: 8 | 16;
+        colorSpace: ExportColorSpace;
+        longEdge?: number;
+        path?: string;
+        image?: { data: Float32Array; width: number; height: number };
+        maxBandBytes?: number;
+        faultAtBand?: number;
+      }): Promise<{ data: Uint8ClampedArray | Uint16Array; width: number; height: number }>;
       /** Capture make/model of the current image (fit-base-curve + base-curve verify); null for a JPEG or non-Sony RAW. */
       captureInfo(): { cameraMake: string | null; cameraModel: string | null } | null;
       /** Working-space identity + the decode's libraw output color (verify:cst). */
@@ -1629,6 +1647,27 @@ export function CanvasView() {
           out[o + 2] = M[2][0] * sr + M[2][1] * sg + M[2][2] * sb;
         }
         return { rgb: out, width, height };
+      },
+      async exportPixelsForVerify(opts) {
+        const s = useAppStore.getState();
+        if (!s.renderer) throw new Error('no renderer');
+        let full: PreparedImage;
+        if (opts.image) {
+          const { data, width, height } = opts.image;
+          full = { data, width, height, fullWidth: width, fullHeight: height, flip: 0, decodeMs: 0 };
+        } else {
+          const path = opts.path ?? s.imagePath;
+          if (!path) throw new Error('no image open');
+          const bytes = await window.silverbox.readFile(path);
+          const kind = isRawFileName(path) ? 'raw' : 'jpg';
+          full = await loadImage(bytes, kind, opts.longEdge ?? Number.MAX_SAFE_INTEGER, s.settings.baselineExposureEV);
+        }
+        return opts.bits === 16
+          ? s.renderer.renderToPixels16(full, s.graph, 1, opts.colorSpace, undefined, true, {
+              maxBandBytes: opts.maxBandBytes,
+              faultAtBand: opts.faultAtBand,
+            })
+          : s.renderer.renderToPixels(full, s.graph, 1, opts.colorSpace, undefined, true);
       },
       captureInfo() {
         const image = useAppStore.getState().image;

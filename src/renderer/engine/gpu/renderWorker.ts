@@ -147,7 +147,7 @@ async function handleRequest(req: RenderWorkerRequest): Promise<void> {
   // compareRender's gen (or vice versa) must never mark the OTHER surface's
   // request stale — see this file's doc comment.
   const staleAgainst = req.method === 'compareReadbackMean' ? currentCompareGen : currentGen;
-  if (req.method !== 'renderToPixels' && req.gen < staleAgainst) {
+  if (req.method !== 'renderToPixels' && req.method !== 'renderToPixels16' && req.gen < staleAgainst) {
     post({ type: 'response', reqId: req.reqId, gen: staleAgainst, ok: true, result: null });
     return;
   }
@@ -222,7 +222,8 @@ async function handleRequest(req: RenderWorkerRequest): Promise<void> {
         post({ type: 'response', reqId: req.reqId, gen: currentGen, ok: true, result }, transfer);
         return;
       }
-      case 'renderToPixels': {
+      case 'renderToPixels':
+      case 'renderToPixels16': {
         // export's own WbModel, freshly derived from the export request's
         // image (identical camera metadata to the preview in practice, but
         // never assumed — see this file's doc comment).
@@ -240,7 +241,14 @@ async function handleRequest(req: RenderWorkerRequest): Promise<void> {
           lutTables: currentLutTables,
           allowExternal: req.allowExternal,
         });
-        const result = await renderer.renderToPixels(req.image, plan, req.colorSpace);
+        // Both bit depths share the plan build above verbatim.
+        const result =
+          req.method === 'renderToPixels16'
+            ? await renderer.renderToPixels16(req.image, plan, req.colorSpace, {
+                maxBandBytes: req.maxBandBytes,
+                faultAtBand: req.faultAtBand,
+              })
+            : await renderer.renderToPixels(req.image, plan, req.colorSpace);
         post({ type: 'response', reqId: req.reqId, gen: currentGen, ok: true, result }, [result.data.buffer]);
         return;
       }
