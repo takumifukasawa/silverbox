@@ -1,5 +1,5 @@
 /**
- * The keyboard while a modal dialog is open. Every kit Dialog registers here while it is mounted;
+ * The keyboard while a modal dialog or a menu is open. Every kit Dialog registers here while it is mounted;
  * the last one is on top and is the only thing the keyboard reaches:
  *
  * - Escape runs the top dialog's `onEscape` and nothing else (it keeps the filmstrip selection, the
@@ -14,6 +14,10 @@
  * - `editsDocument`: ⌘Z / ⌘⇧Z / ⌘Y and ⌘S still act (the export dialog of one photo changes the
  *   document: a removed override can be undone and saved).
  *
+ * An open menu or list (`useMenuEscape`) takes only Escape: it closes the menu, and nothing behind
+ * it. Its other keys are the app's, or the menu's own. Dialogs and menus share one stack, so a
+ * dialog opened from a menu closes first.
+ *
  * `installModalKeys` must run before any other window keydown listener is added, because it stops
  * the ones after it: App.tsx calls it in a layout effect, which React runs before every effect.
  */
@@ -22,9 +26,11 @@ import { controlOwnsKey, type KeyEventLike } from './keys';
 
 export type ModalOptions = { onEscape: () => void; editsDocument?: boolean };
 type OpenDialog = { box: HTMLElement; options: () => ModalOptions };
+type OpenMenu = { close: () => void };
 
-const openDialogs: OpenDialog[] = [];
-/** The Escape that closed a dialog is still held down: its repeats must not reach the app. */
+const openLayers: (OpenDialog | OpenMenu)[] = [];
+const topDialog = (): OpenDialog | undefined => openLayers.filter((layer) => 'box' in layer).at(-1);
+/** The Escape that closed a dialog or a menu is still held down: its repeats must not reach the app. */
 let escapeHeld = false;
 
 /** Registers the dialog whose box is `boxRef` for as long as the calling component is mounted. */
@@ -34,11 +40,25 @@ export function useModalKeys(boxRef: RefObject<HTMLElement | null>, options: Mod
   useLayoutEffect(() => {
     if (!boxRef.current) return;
     const entry: OpenDialog = { box: boxRef.current, options: () => latest.current };
-    openDialogs.push(entry);
+    openLayers.push(entry);
     return () => {
-      openDialogs.splice(openDialogs.indexOf(entry), 1);
+      openLayers.splice(openLayers.indexOf(entry), 1);
     };
   }, [boxRef]);
+}
+
+/** While `open`, Escape runs `close` and does nothing else. For a menu, a list or a pop-over. */
+export function useMenuEscape(open: boolean, close: () => void): void {
+  const latest = useRef(close);
+  latest.current = close;
+  useLayoutEffect(() => {
+    if (!open) return;
+    const entry: OpenMenu = { close: () => latest.current() };
+    openLayers.push(entry);
+    return () => {
+      openLayers.splice(openLayers.indexOf(entry), 1);
+    };
+  }, [open]);
 }
 
 const isUndoOrSave = (ev: KeyEventLike) =>
@@ -59,7 +79,7 @@ export function modalKeyAction(
 
 /** True when a dialog is open and this key is not one it leaves to the app. */
 export function modalBlocksShortcut(ev: KeyEventLike): boolean {
-  const top = openDialogs.at(-1);
+  const top = topDialog();
   return top !== undefined && !(top.options().editsDocument && isUndoOrSave(ev));
 }
 
@@ -76,7 +96,15 @@ function onKeyDown(ev: KeyboardEvent) {
     return;
   }
   escapeHeld = false;
-  const top = openDialogs.at(-1);
+  const layer = openLayers.at(-1);
+  if (layer && 'close' in layer && ev.key === 'Escape' && !ev.isComposing) {
+    ev.stopImmediatePropagation();
+    ev.preventDefault();
+    escapeHeld = true;
+    if (!ev.repeat) layer.close();
+    return;
+  }
+  const top = topDialog();
   if (!top) return;
   const { onEscape, editsDocument = false } = top.options();
   const action = modalKeyAction(ev, top.box.contains(ev.target as Node | null), editsDocument);

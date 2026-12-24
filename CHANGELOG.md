@@ -57,3 +57,6 @@
   before it. The window now closes after those changes are saved. When something
   cannot be saved it stays open once and says what; closing again discards it.
   With autosave off, unsaved edits are still discarded without a question.
+- Escape on an open menu or list (Base tone, Presets, Snapshots, Shared look, Add
+  node, the ▾ next to Open, a filmstrip photo's menu) closes only that menu. It
+  used to leave compare, the filmstrip selection and inspect mode instead.

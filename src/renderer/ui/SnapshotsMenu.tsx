@@ -3,7 +3,7 @@ import { listSnapshots, type SnapshotInfo } from '../engine/graph/snapshots';
 import { useText } from '../i18n';
 import { useAppStore } from '../store/appStore';
 import { keepInWindow } from './keepInWindow';
-import { Button, Dialog, DialogRow, TextField } from './kit';
+import { Button, Dialog, DialogRow, TextField, useMenuEscape } from './kit';
 import { CaretIcon } from './toolbarIcons';
 
 /** The store's snapshot actions answer in this shape; the refusal's wording is theirs. */
@@ -92,6 +92,7 @@ export function SnapshotsMenu() {
     setOpen(false);
     setError(null);
   };
+  useMenuEscape(open, close);
 
   return (
     <span className="presets-menu">

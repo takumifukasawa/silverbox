@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { useAppStore } from '../store/appStore';
 import { FamilyScopeDialog } from './FamilyScopeDialog';
 import { keepInWindow } from './keepInWindow';
-import { Button, TextField } from './kit';
+import { Button, TextField, useMenuEscape } from './kit';
 import { CaretIcon } from './toolbarIcons';
 import { useText } from '../i18n';
 import { isDevelopFamily, isKnownFamilyId, PRESET_FAMILY_DEFS, type PresetFamilyId } from '../engine/graph/presetFamilies';
@@ -54,6 +54,7 @@ export function SharedLookMenu() {
   const linkedDevNode = useAppStore((s) => s.activeLinkedDevelopNode());
 
   const [open, setOpen] = useState(false);
+  useMenuEscape(open, () => setOpen(false));
   const [selected, setSelected] = useState('');
   const [createName, setCreateName] = useState('');
   const [createScopeOpen, setCreateScopeOpen] = useState(false);
