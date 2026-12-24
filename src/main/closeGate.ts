@@ -4,9 +4,13 @@
  * finished (batchWriteGate.ts), then the renderer saves what autosave had not
  * written yet. Pure bookkeeping; main/index.ts wires it to the window.
  *
+ * With nothing unsaved the first close goes through as it is: cancelling it
+ * would also cancel the shutdown or logout it may be part of.
+ *
  * The app must always be closable: a renderer that is not there, has crashed
  * or does not answer in time is not waited for. Only an answer "could not
- * save" keeps the window, once: the renderer lets the next close through.
+ * save" keeps the window, and the renderer gives it only once for the same
+ * unsaved work.
  */
 import type { BatchWriteGate } from './batchWriteGate';
 
@@ -14,6 +18,8 @@ export const CLOSE_SAVE_TIMEOUT_MS = 5000;
 
 interface CloseGateParts {
   batch: BatchWriteGate;
+  /** True only when it is known that `save` would find nothing to write or to wait for. */
+  nothingToSave: () => boolean;
   /** Resolves true when the window can go, false when something could not be saved. */
   save: () => Promise<boolean>;
   /** Close again; `quit`: the held close was part of a quit, which was cancelled with it. */
@@ -31,6 +37,10 @@ export class CloseGate {
   /** For the window's close event: false = cancel this close, `redo` comes when everything is saved. */
   request(fromQuit: boolean): boolean {
     if (this.state === 'ready') return true;
+    if (this.state === 'open' && this.parts.batch.idle && this.parts.nothingToSave()) {
+      this.parts.batch.hold(); // until `closed`
+      return true;
+    }
     this.quit ||= fromQuit;
     if (this.state === 'open') {
       this.state = 'closing';
@@ -75,6 +85,10 @@ export class PendingWrites {
     const done = (): void => void this.pending.delete(write);
     write.then(done, done);
     return write;
+  }
+
+  get idle(): boolean {
+    return this.pending.size === 0;
   }
 
   async settled(): Promise<void> {

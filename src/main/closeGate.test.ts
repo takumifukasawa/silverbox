@@ -13,8 +13,35 @@ describe('CloseGate', () => {
     const save = vi.fn(() => new Promise<boolean>((r) => answers.push(r)));
     const redo = vi.fn();
     const refused = vi.fn();
-    return { batch, answers, save, redo, refused, gate: new CloseGate({ batch, save, redo, refused }) };
+    let clean = false;
+    const gate = new CloseGate({ batch, nothingToSave: () => clean, save, redo, refused });
+    return { batch, answers, save, redo, refused, gate, setClean: (c: boolean) => (clean = c) };
   };
+
+  // a cancelled close cancels the shutdown or logout it belongs to
+  it('lets the first close through when nothing is unsaved', async () => {
+    const { gate, batch, save, redo, setClean } = setup();
+    setClean(true);
+    expect(gate.request(true)).toBe(true);
+    await settle();
+    expect(save).not.toHaveBeenCalled();
+    expect(redo).not.toHaveBeenCalled();
+    expect(() => batch.begin()).toThrow(/closing/);
+    gate.closed();
+    expect(() => batch.begin()).not.toThrow();
+  });
+
+  it('holds it all the same while a batch file is written', async () => {
+    const { gate, batch, answers, redo, setClean } = setup();
+    setClean(true);
+    batch.begin();
+    expect(gate.request(false)).toBe(false);
+    batch.end();
+    await settle();
+    answers[0]!(true);
+    await settle();
+    expect(redo).toHaveBeenCalledTimes(1);
+  });
 
   it('holds the close until the edits are saved, then redoes it and lets it through', async () => {
     const { gate, answers, save, redo } = setup();
@@ -75,7 +102,7 @@ describe('CloseGate', () => {
   it('a save that throws does not keep the window open', async () => {
     const batch = new BatchWriteGate();
     const redo = vi.fn();
-    const gate = new CloseGate({ batch, save: () => Promise.reject(new Error('x')), redo, refused: () => {} });
+    const gate = new CloseGate({ batch, nothingToSave: () => false, save: () => Promise.reject(new Error('x')), redo, refused: () => {} });
     gate.request(false);
     await settle();
     expect(redo).toHaveBeenCalledTimes(1);
@@ -134,6 +161,7 @@ describe('askToSave', () => {
     const writes = new PendingWrites();
     let finish!: () => void;
     void writes.track(new Promise<void>((r) => (finish = r)));
+    expect(writes.idle).toBe(false);
     const first = port();
     let done = false;
     void askToSave(first.p, writes).then(() => (done = true));
@@ -143,6 +171,7 @@ describe('askToSave', () => {
     finish();
     await vi.advanceTimersByTimeAsync(0);
     expect(done).toBe(true);
+    expect(writes.idle).toBe(true);
 
     writes.track(Promise.reject(new Error('disk full'))).catch(() => {});
     void writes.track(new Promise<void>(() => {}));

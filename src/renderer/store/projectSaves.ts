@@ -11,6 +11,15 @@
 
 export const PROJECT_SAVE_DEBOUNCE_MS = 300;
 
+/**
+ * The one spelling of a project directory: "/p/" and "/p" are the same
+ * project. Every directory that comes from outside goes through here before it
+ * becomes `project.dir`, which look paths and the queues below are keyed by.
+ */
+export function projectDirOf(path: string): string {
+  return path.replace(/\/+/g, '/').replace(/(.)\/$/, '$1');
+}
+
 export interface ProjectSaveFailure {
   dir: string;
   error: unknown;
@@ -37,8 +46,21 @@ export class ProjectSaves {
   constructor(
     private readonly write: (dir: string, text: string) => Promise<void>,
     /** A debounced save failed. The failures of `flush` go to its caller instead. */
-    private readonly onFailure: (failure: ProjectSaveFailure) => void
+    private readonly onFailure: (failure: ProjectSaveFailure) => void,
+    /** `hasChanges` may have another answer now. */
+    private readonly onChange: () => void
   ) {}
+
+  /** True while a changed list is not on disk yet, or anything is being written. */
+  hasChanges(): boolean {
+    return [...this.queues.values()].some((q) => q.writing !== null || q.next?.changed === true);
+  }
+
+  /** The changed list of `dir` that is not on disk, or null when the disk has the newest one. */
+  unsaved(dir: string): string | null {
+    const next = this.queues.get(dir)?.next;
+    return next?.changed ? next.text() : null;
+  }
 
   /** Write `text()` to `dir` once no newer list has come for the debounce time. */
   put(dir: string, text: () => string, changed = true): void {
@@ -51,6 +73,7 @@ export class ProjectSaves {
       q.timer = null;
       this.writeNext(dir, q).catch((error: unknown) => this.onFailure({ dir, error }));
     }, PROJECT_SAVE_DEBOUNCE_MS);
+    this.onChange();
   }
 
   /**
@@ -81,6 +104,7 @@ export class ProjectSaves {
     q.timer = null;
     q.next = null;
     this.forgetIfDone(dir, q);
+    this.onChange();
   }
 
   /** Write the newest list after the write under way. `changesOnly`: leave an only-opened project's rewrite to its timer. */
@@ -101,6 +125,7 @@ export class ProjectSaves {
     } finally {
       q.writing = null;
       this.forgetIfDone(dir, q);
+      this.onChange();
     }
   }
 

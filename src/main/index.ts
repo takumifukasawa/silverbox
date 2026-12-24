@@ -247,6 +247,8 @@ const batchWriteGate = new BatchWriteGate();
 const pendingWrites = new PendingWrites();
 /** Windows whose page has said it answers `saveBeforeClose`. */
 const savesBeforeClose = new WeakSet<WebContents>();
+/** What each page last said about having something to save; a page that has said nothing is asked. */
+const hasUnsavedWork = new WeakMap<WebContents, boolean>();
 /**
  * Set by `before-quit` (⌘Q): lets a held close know it was part of a quit —
  * cancelling the close cancels the quit too, so it has to be re-issued.
@@ -448,6 +450,7 @@ function handleWrite(channel: string, handler: Parameters<typeof ipcMain.handle>
 
 function registerIpc(): void {
   ipcMain.on(IPC.saveBeforeCloseReady, (ev) => void savesBeforeClose.add(ev.sender));
+  ipcMain.on(IPC.unsavedWork, (ev, unsaved: unknown) => void hasUnsavedWork.set(ev.sender, unsaved !== false));
 
   // CLI tooling parity (project-storage.md stage 2): a warning that isn't
   // any one file's structured result (currently just "--project playlist
@@ -1201,6 +1204,7 @@ function createWindow(): BrowserWindow {
   mainWindow = win;
   const closeGate = new CloseGate({
     batch: batchWriteGate,
+    nothingToSave: () => hasUnsavedWork.get(win.webContents) === false && pendingWrites.idle,
     save: () => askToSave(savePort(win), pendingWrites),
     redo: (quit) => {
       if (quit) app.quit();

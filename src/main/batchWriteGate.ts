@@ -12,6 +12,11 @@ export class BatchWriteGate {
   private waiters: (() => void)[] = [];
   private held = false;
 
+  /** True when no batch file is being written. */
+  get idle(): boolean {
+    return this.inFlight === 0;
+  }
+
   /** From here to `release()` no new write starts, whether or not one is in flight. */
   hold(): void {
     this.held = true;

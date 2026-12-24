@@ -11,14 +11,23 @@
  */
 
 const lookSaves = new Map<string, Promise<unknown>>();
+let onChange = (): void => {};
+
+/** `callback` runs when a save or turn begins or ends: `anyLookBeingSaved` may have another answer then. */
+export function onLookSavesChange(callback: () => void): void {
+  onChange = callback;
+}
 
 /** Run `save` after every save and turn of `lookPath` asked for so far, whether they worked or not. */
 export function queueLookSave<T>(lookPath: string, save: () => Promise<T>): Promise<T> {
   const previous = lookSaves.get(lookPath);
   const run = previous ? previous.then(save, save) : save();
   lookSaves.set(lookPath, run);
+  onChange();
   const done = (): void => {
-    if (lookSaves.get(lookPath) === run) lookSaves.delete(lookPath);
+    if (lookSaves.get(lookPath) !== run) return;
+    lookSaves.delete(lookPath);
+    onChange();
   };
   run.then(done, done);
   return run;
@@ -71,6 +80,10 @@ export async function allLookSavesSettled(): Promise<Map<string, unknown>> {
     await new Promise((resolve) => setTimeout(resolve, 0));
   }
   return failed;
+}
+
+export function anyLookBeingSaved(): boolean {
+  return lookSaves.size > 0;
 }
 
 export function isLookBeingSaved(lookPath: string): boolean {

@@ -36,8 +36,9 @@
  * 10. A playlist change made right before a project switch is in the old
  *     project's manifest.
  * 11. A quit and a window close save what the debounces still hold; an edit
- *     that cannot be saved keeps the window for one more close; a crashed
- *     window closes at once.
+ *     that cannot be saved keeps the window for one more close, or two when
+ *     it was changed in between; with nothing unsaved the first close is not
+ *     cancelled; a crashed window closes at once.
  */
 import { execFileSync } from 'node:child_process';
 import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -498,6 +499,13 @@ console.log('verify-project (11. edits made right before a quit or a window clos
   const shownEv = (page) => page.evaluate(() => window.__debug.graphState().nodes.find((n) => n.id === 'dev')?.develop?.basic?.ev);
   const setEv = (page, ev) => page.evaluate((v) => window.__debug.updateNodeParam('dev', 'basic.ev', v), ev);
   const closeWindow = (app) => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.close());
+  /** Records for each close event of the window that is open now whether main cancelled it. */
+  const watchCloses = (app) =>
+    app.evaluate(({ BrowserWindow }) => {
+      globalThis.__closesCancelled = [];
+      BrowserWindow.getAllWindows()[0].on('close', (event) => globalThis.__closesCancelled.push(event.defaultPrevented));
+    });
+  const closesCancelled = (app) => app.evaluate(() => globalThis.__closesCancelled);
   const windows = (app) => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length);
   /** Milliseconds until the window is gone, or null when it is still there after `limit`. */
   const untilClosed = async (app, limit) => {
@@ -545,9 +553,11 @@ console.log('verify-project (11. edits made right before a quit or a window clos
     await openQuick(page);
     check('after a relaunch the edit is there', (await shownEv(page)) === 1.9, await shownEv(page));
 
+    await watchCloses(app3);
     await setEv(page, 2.1);
     await closeWindow(app3);
     check('the window closes', (await untilClosed(app3, 5_000)) !== null, null);
+    check('its first close is held for the edit, the second goes through', JSON.stringify(await closesCancelled(app3)) === '[true,false]', await closesCancelled(app3));
     check('and the edit made right before it is on disk', evOnDisk() === 2.1, evOnDisk());
 
     // macOS keeps the app; its next window goes through the same steps
@@ -556,6 +566,13 @@ console.log('verify-project (11. edits made right before a quit or a window clos
       await openQuick(next);
       return next;
     };
+    // cancelling a close cancels the shutdown or logout it belongs to
+    page = await reopenWindow();
+    await watchCloses(app3);
+    await closeWindow(app3);
+    check('with nothing unsaved the window closes', (await untilClosed(app3, 5_000)) !== null, null);
+    check('and its first close is not cancelled', JSON.stringify(await closesCancelled(app3)) === '[false]', await closesCancelled(app3));
+
     page = await reopenWindow();
     chmodSync(looksDir, 0o555);
     await setEv(page, 3);
@@ -563,6 +580,9 @@ console.log('verify-project (11. edits made right before a quit or a window clos
     await page.waitForSelector('[data-testid="project-notice"]', { timeout: 5_000 });
     const text = await page.locator('[data-testid="project-notice"]').textContent();
     check('an edit that cannot be saved keeps the window, and the notice says so', (await windows(app3)) === 1 && text.includes(basename(ARW_PATH)) && text.includes('close again'), text);
+    await setEv(page, 4);
+    await closeWindow(app3);
+    check('closing after another edit is refused again', (await untilClosed(app3, 1_500)) === null, null);
     await closeWindow(app3);
     check('closing again goes through', (await untilClosed(app3, 5_000)) !== null, null);
     chmodSync(looksDir, 0o755);

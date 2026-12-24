@@ -95,6 +95,7 @@ const api: SilverboxApi = {
     });
     ipcRenderer.send(IPC.saveBeforeCloseReady);
   },
+  reportUnsavedWork: (unsaved) => ipcRenderer.send(IPC.unsavedWork, unsaved),
   checkGoldenImage: (req) => ipcRenderer.invoke(IPC.goldenCheck, req),
   diffRenderImages: (req) => ipcRenderer.invoke(IPC.diffRenderImages, req),
   runExternalTool: (req) => ipcRenderer.invoke(IPC.externalToolRun, req),
