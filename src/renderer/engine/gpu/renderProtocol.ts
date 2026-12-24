@@ -25,6 +25,7 @@ import type { PreparedImage } from '../decoder/decodeWorker';
 import type { GraphDoc } from '../graph/graphDoc';
 import type { CustomShaderArtifact } from '../graph/customShaderNode';
 import type { CubeLut } from '../color/lutCube';
+import type { ProofSpace, ProofView } from '../color/softProof';
 import type { DenoiseRunResult, ExportColorSpace, ExternalToolResult } from '../../../../shared/ipc';
 
 /** Fire-and-forget commands: main → worker, no response expected. */
@@ -61,6 +62,8 @@ export type RenderWorkerCommand =
       doc: GraphDoc;
       renderScale: number;
       viewMode: 'color' | 'grayscale';
+      /** Soft proof (softProof.ts): how the canvas shows the result; null = the normal sRGB view. */
+      proof: ProofView | null;
       showBefore: boolean;
       /** Selects which output node to resolve when the doc has more than one (named outputs); undefined = the doc's first. */
       outputId?: string;
@@ -87,6 +90,8 @@ export type RenderWorkerCommand =
       doc: GraphDoc;
       renderScale: number;
       viewMode: 'color' | 'grayscale';
+      /** Same as 'render': both panes proof alike, so they stay comparable. */
+      proof: ProofView | null;
       /** Mode A: true (the unedited decode, exactly like the main 'render' showBefore). Mode B: false. */
       showBefore: boolean;
       /** Mode B: the picked second output id. Mode A: unused (showBefore short-circuits buildPreviewPlan before outputId is ever consulted). */
@@ -177,6 +182,8 @@ export type RenderWorkerRequestMethod =
   | { method: 'thumbnails'; nodeSteps: Record<string, number>; longEdge: number }
   /** Compare view: readback of the SECOND (compare-pane) GraphRenderer's current canvas content — see renderWorker.ts's compare* commands. */
   | { method: 'compareReadbackMean' }
+  /** Verify-only (scripts/verify-softproof.mjs): see graphRenderer.ts's proofPixelsForVerify. */
+  | { method: 'proofPixelsForVerify'; space: ProofSpace }
   | {
       method: 'renderToPixels';
       image: PreparedImage;
