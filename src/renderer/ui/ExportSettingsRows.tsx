@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type MouseEvent } from 'react';
+import { useLayoutEffect, useRef, useState, type MouseEvent } from 'react';
 import {
   EXPORT_COLOR_SPACES,
   EXPORT_SHARPEN_VALUES,
@@ -193,7 +193,8 @@ export function useExportForm(open: boolean) {
   };
 
   const wasOpenRef = useRef(false);
-  useEffect(() => {
+  // a layout effect: after an ordinary one, the values dropped at the last close would show for a frame
+  useLayoutEffect(() => {
     if (open && !wasOpenRef.current) {
       apply(saved);
       setFormat(saved.format ?? 'jpeg');

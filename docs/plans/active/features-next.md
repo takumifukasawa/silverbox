@@ -131,3 +131,4 @@ spec は [../../spec/features-next-3.md](../../spec/features-next-3.md)。衝突
 - 2026-12-24: 言語の切り替えまで入れた `cfe5e94` で `node scripts/run-verify.mjs`: `SUITE: PASS 100/100`（build: 41.9s, total wall time: 873.5s）。残りは利用者の確認（手触り、main への merge）と第 3 波。
 - 2026-12-24: 手触りの確認（グレインの比較画像の承認を含む）は後で行うことにして、先に main へ入れる（ユーザー決定）。`ROADMAP.md`、`docs/feature-gap-analysis.md`、`docs/handoff.md` を今の状態に更新。
 - 2026-12-24: ES を merge。書き出しを始めたときの設定を `settings.export` に残し、次に開いたときの値にする（書き出さずに閉じた変更は残さない）。再現情報に出力ノードの ID（`outputId`）を足した。
+- 2026-12-24: `f7bbe39` で全検査: `SUITE: PASS 101/101 (1 flaky)`（total wall time: 767.4s）。1 回落ちた `exportsettings` は画面側の問題で、書き出し画面を開いた直後の一瞬、前回捨てた値が見えていた。値を表示前に入れるよう直し、書き出し画面の検査を回し直した。
