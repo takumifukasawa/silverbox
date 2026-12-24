@@ -212,6 +212,14 @@ async function handleRequest(req: RenderWorkerRequest): Promise<void> {
         );
         return;
       }
+      case 'proofPixelsForVerify': {
+        const result = await renderer.proofPixelsForVerify(req.space);
+        post(
+          { type: 'response', reqId: req.reqId, gen: currentGen, ok: true, result },
+          result ? [result.data.buffer] : []
+        );
+        return;
+      }
       case 'thumbnails': {
         const result = await renderer.thumbnails(req.nodeSteps, req.longEdge);
         // Batch, never per-node messages (this pack's other flagged fragile
@@ -440,6 +448,7 @@ self.onmessage = (ev: MessageEvent<RenderWorkerCommand | RenderWorkerRequest>) =
             msg.showBefore
           );
           renderer.viewMode = msg.viewMode;
+          renderer.proof = msg.proof;
           await renderer.setGraph(plan);
           if (gen !== currentGen) return;
           const overlayStepIndex = msg.overlayMaskNodeId
@@ -593,6 +602,7 @@ self.onmessage = (ev: MessageEvent<RenderWorkerCommand | RenderWorkerRequest>) =
             msg.showBefore
           );
           renderer.viewMode = msg.viewMode;
+          renderer.proof = msg.proof;
           await renderer.setGraph(plan);
           if (gen !== currentCompareGen) return;
           renderer.render(null);

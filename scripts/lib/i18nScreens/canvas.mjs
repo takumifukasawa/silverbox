@@ -30,6 +30,19 @@ export const screens = [
       await putBack(page);
     },
   },
+  {
+    ...state('soft proof', {}, { ja: ['プルーフ: Display P3', '色域警告', 'プルーフの色空間に収まらない画素をマゼンタで塗ります'] }),
+    open: async ({ page, byId, setState }) => {
+      await keep(page, ['compareMode', 'grayscaleView']);
+      await setState({ compareMode: false, grayscaleView: false });
+      await byId('proof-space').selectOption('p3');
+      await byId('proof-gamut-warning').waitFor({ timeout: 5_000 });
+    },
+    close: async ({ page, byId }) => {
+      await byId('proof-space').selectOption('');
+      await putBack(page);
+    },
+  },
   state('before', { compareMode: false, showBefore: true }, { ja: ['補正前'] }),
   {
     ...state('inspecting a node', { inspectNodeId: null }, { ja: ['ノードの出力を表示中: 現像', 'ノードの出力の表示を終了（Esc）'] }),

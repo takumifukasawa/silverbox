@@ -65,6 +65,17 @@ export const WORK_TO_P3: Mat3 = [
 ];
 
 /**
+ * Display P3 (linear) → sRGB (linear), D65, row-major: the soft proof shows a
+ * color already clipped to P3 on the sRGB canvas (softProof.ts). From the same
+ * primaries as WORK_TO_P3, six places, rows that sum to exactly 1.
+ */
+export const P3_TO_SRGB: Mat3 = [
+  [1.22494, -0.22494, 0],
+  [-0.042057, 1.042057, 0],
+  [-0.019638, -0.078636, 1.098274],
+];
+
+/**
  * Rec.2020 (linear) → Adobe RGB (1998) primaries (linear), D65, row-major —
  * the AdobeRGB-compatible export's EXIT matrix. Composed the same way as
  * WORK_TO_P3, with (0.640,0.330)/(0.210,0.710)/(0.150,0.060) as the target
@@ -109,6 +120,9 @@ export const WGSL_WORK_TO_SRGB = wgslMat3(WORK_TO_SRGB);
 
 /** `WORK_TO_P3` as an inline WGSL mat3x3f expression. */
 export const WGSL_WORK_TO_P3 = wgslMat3(WORK_TO_P3);
+
+/** `P3_TO_SRGB` as an inline WGSL mat3x3f expression. */
+export const WGSL_P3_TO_SRGB = wgslMat3(P3_TO_SRGB);
 
 /** `WORK_TO_ADOBERGB` as an inline WGSL mat3x3f expression. */
 export const WGSL_WORK_TO_ADOBERGB = wgslMat3(WORK_TO_ADOBERGB);
