@@ -140,91 +140,64 @@ never truncated); applied spots become ordinary editable photo-local
 spots. The old Sync button and Auto Sync toggle are removed — fully
 subsumed by apply-preset-to-selection and repair sheets.
 
+Added in 2026-12 (details in [CHANGELOG.md](CHANGELOG.md)): batch export of
+the filmstrip selection, per-output export settings shown in the dialog,
+16-bit TIFF, output sharpening, Adobe RGB (1998) compatible and correct
+Display P3 export, reproduction info in exported files; blend modes; manual
+vertical / horizontal perspective correction that masks and spots follow;
+band-limited grain with Roughness; region sliders for the tone curve;
+dehaze that adapts to the photo; snapshots in the sidecar; a history panel;
+wipe compare; soft proofing with a gamut warning (sRGB / Display P3); node editor multi-select, reroute nodes and an add menu; the
+UI rebuilt on vernia-ui; the interface in English and Japanese.
+
 ## In flight / agreed order
 
-Nothing currently in flight — every previously agreed item above has
-shipped, including linked looks (共通ルック) A-G. See "Nice to have"
-below for what's next; Image node (composite with / mask by another
-file) and Denoise both moved there, unstarted.
+Wave 3 ([docs/spec/features-next-3.md](docs/spec/features-next-3.md)):
+dragging on the photo to move HSL bands and curves. Waiting for a decision before they start:
+HDR gain-map export, AI masks, content-aware repair, how the denoise model
+is distributed.
 
-Other-maker lens correction (DNG opcodes — the semi-universal path — then
-per-maker parsing on demand; contactless/vintage glass keeps the manual
-sliders) follows from the Sony embedded-profile work now in Implemented.
+After that: an MCP server so that an AI can see the open photo and edit it
+([decision 0008](docs/decisions/0008-ai-access-mcp-first.md)), once the shared
+connection package exists.
 
-## Should have (credibility gaps vs Lightroom/Resolve, mostly small)
+## Should have (credibility gaps vs Lightroom/Resolve)
 
-- **WB eyedropper** — click a neutral to solve temp/tint; both references
-  have it, ours is sliders-only.
-- **Crop aspect-ratio lock and presets** (1:1, 3:2, 16:9…) — crop is
-  currently free-form only.
-- **Rotate 90° / flip** — geometry stops at ±45° straighten today.
-- **Copy/paste develop settings between photos** — cheap with sidecars;
-  partially covered by presets/CLI, still wants a one-key gesture.
-- **Sidecar overwrite guard** — never save over a document that failed to
-  parse (promise 9 enforcement).
+- **Lens correction for other makers** (DNG opcodes — the semi-universal
+  path — then per-maker parsing on demand; contactless/vintage glass keeps
+  the manual sliders). Needs test photos.
+- **Brush masks**, stored as points and widths, never as an image
+  (DESIGN.md).
 
-## Export pipeline (current: quality 1–100, long-edge resize without
-enlargement, JPEG/PNG, sRGB ICC, EXIF carry-over)
+## Export pipeline
 
-Should have: **metadata control** (all / minimal / none, GPS stripping —
-privacy for social export), **export color space** (AdobeRGB / Display P3
-with ICC tags), **export presets** (named bundles of these options).
-Nice: 16-bit TIFF (print/interchange), output sharpening (post-resize,
-screen/print), short-edge/megapixel resize modes, WebP/AVIF, DPI metadata,
-watermark; file-naming templates belong to the CLI.
+Done: JPEG / PNG / 16-bit TIFF, quality, long-edge resize, metadata policy,
+sRGB / Display P3 / Adobe RGB compatible, output sharpening, presets, batch.
+Nice: short-edge/megapixel resize modes, WebP/AVIF, DPI metadata, watermark;
+file-naming templates belong to the CLI.
 
 ## App settings
 
-None exist today. The vehicle: a schema-versioned `settings.json` in the
-app data directory — file first, preferences UI later, same text-first
-philosophy as the sidecars (and where UI theme tokens will live). Initial
-contents: export defaults, preview-resolution cap, sidecar autosave
-(decided: on by default, debounced, disable-able), baseline-exposure
-offset (value decided in the Lightroom calibration session).
+A schema-versioned `settings.json` in the app data directory, with a Settings
+dialog for the common ones. The file stays the full list.
 
 ## Nice to have
 
-- **Ratings** for the folder filmstrip (Implemented above): a per-image
-  rating, stored in that image's OWN sidecar (not a database, not a
-  catalog-wide index) so it stays git-native like everything else here —
-  deliberately deferred out of the filmstrip's v1.
-- **Per-node preview** (UE-material-editor style): inspect any node's
-  output in the preview / as node thumbnails — the renderer already keeps
-  per-step textures
-- Side-by-side compare view (current vs before, or two outputs two-up)
 - "Open terminal here" button (spawns the user's own terminal at the
   document's directory — the cheap honest version of an embedded pane)
-- Denoise for high-ISO work: preferred shape is an **external-tool hook
-  node** (pipe through a user-configured command, cache keyed by input
-  hash — stays intent-data, no bundled ML runtime); in-app ONNX only if
-  that proves insufficient
-- Image node: composite with / mask by another file (path reference) — a
-  second image feeding a node graph the way a mask node feeds a shape today
-- Unit-test tier (vitest) for pure engine math (matrices, splines,
-  solvers, sanitizers) under the E2E suite — F3b's Sony-spline decoding
-  should be written test-first against in-camera-JPEG-derived values
 - Look-history replay (render a sidecar's git history as a timelapse)
 - Learn-a-preset from a set of looks (distill shared parameters from
   chosen sidecars; exploratory)
 - Camera-JPEG look match (one-click starting point that resembles the
-  in-camera rendering; the baseline-exposure subset comes first via the
-  LR calibration)
+  in-camera rendering)
 - Read-only browser viewer / slideshow for photo+sidecar repos
-- LUT **import** node (film-sim .cube packs inside the graph)
-- B&W mixer (per-band gray conversion, LR's B&W tab)
-- Auto tone (one-button histogram-based starting point)
-- Gamut warning overlay + Display P3 preview (enabled by Rec.2020)
-- HDR export (PQ / gain-map)
-- AdobeRGB / Display P3 export with ICC tags (print)
-- Perspective correction (keystone / LR Upright)
-- Grain quality pass (gaussian, band-limited, roughness control)
+- Automatic perspective lines (LR Upright's auto modes; the manual sliders
+  exist)
 - Navigator panel; EXIF info panel
 - UI theming via design tokens (vim-colorscheme-style shareable JSON)
-- AI subject/sky selection → mask output (after masks; needs an inference
-  story, same constraints as denoise)
 
 ## Not planned
 
 See DESIGN.md non-goals: no catalog/DAM (for now), no built-in
-chat/assistant UI, no raster masks in documents, no ACES / configurable
+chat/assistant UI (to be revisited after the MCP server has been used, decision 0008), no raster masks in documents, no ACES / configurable
 working space, no cloud.

@@ -3,19 +3,22 @@
 <!-- 最終更新は絶対日付で。session-handoff が更新し、session-catchup が最初に読む。
      長期タスクの機械可読な進行状態は .harness/state/ に置き、ここには人間向けの要約だけ書く。 -->
 
-最終更新: 2026-12-23
+最終更新: 2026-12-24
 
 ## いま何をしているか（1〜3 行）
 
-2026-11-26: 「開いたときに当てるプリセット」（決定 0004、LR の raw defaults 相当）を main で実装し、手触り確認も OK。**次は残りの未確定事項の優先順位付け**（ユーザーの判断待ち）。
-それ以前: 2026-11-24 に `wip/localtone-stage1` を main へマージ済み（localtone、ベーストーン 6 種、ルーペ、パネルのリサイズ）。
-
-2026-12-10: `refactor/store-split` で横断レビューを実施。設定保存の競合を修正（store 分割の本体は未着手）。2026-12-23 に harness を 2.15.0 へ更新。結果と対応順は [architecture-audit.md](architecture-audit.md)。
+2026-12-24: 機能の追加（[features-next](plans/active/features-next.md) の第 1・2 段階）、vernia-ui への置き換え、画面の言語の切り替え（[spec](spec/i18n.md)）、写真の切り替えで編集が混ざる不具合の修正が終わり、main に入れた。手触りの確認は後回しにする（ユーザー、2026-12-24）。
+続きの第 3 波（[features-next-3](spec/features-next-3.md)）は、統合ブランチ `features-next-spec` で別のセッションが進めている。済んだものは main に入っている。
 
 ## 状態
 
 | 項目 | 状態 | 出典 |
 |---|---|---|
+| 一括書き出し、書き出し設定の表示、TIFF、出力シャープ、再現情報、合成モード、遠近補正、グレイン、ノードエディタの操作 | main 済み。手触りは未確認 | `docs/plans/active/features-next.md` |
+| UI の vernia-ui への置き換え | main 済み。`src/renderer/ui/kit/` を使う | `docs/spec/vernia-ui.md`、`node scripts/check-ui-kit.mjs` |
+| 画面の言語（英語 / 日本語） | main 済み。文言は `src/renderer/i18n/` の辞書に両方書く | `docs/spec/i18n.md`、`npm run verify:i18n` |
+| 写真の切り替え中の編集の持ち主 | 修正して main 済み。`documentPhoto()` と `lookTurn()` を使う | `docs/learnings.md`（2026-12-24） |
+| ワイプ比較、スナップショット、履歴パネル、範囲別トーンカーブ、dehaze の適応、Adobe RGB、ソフトプルーフ | main 済み（第 3 波） | `docs/spec/features-next-3.md` |
 | ベーストーン（決定 0001 + 0002） | main 済み。None / Reinhard / Sigmoid / AgX / AgX Punchy / ACES の 6 種すべて残す（2026-11-24 ユーザー決定） | `docs/plans/completed/base-tone-stage.md`、`npm run verify:basetone` |
 | Adobe Color (local) | Source の選択肢から非表示（フラグで戻せる） | `docs/decisions/0003-hide-acrlook-source.md` |
 | スポイトのルーペ（WB / ColorKey 共通） | main 済み・手触り OK | `src/renderer/ui/PixelLoupe.tsx`、`npm run verify:loupe` |
@@ -26,9 +29,11 @@
 
 ## NEXT（依存順。順序制約があれば明記）
 
-1. **ランタイム依存と IPC を優先**。レビューの P1 に沿って Electron・sharp の更新検証、IPC 境界の強化、manifest 保存競合の再現・修正を進める。
-2. **store 分割計画を確認**。[store-split の active plan](plans/active/store-split.md) は準備段階。分割と保存挙動の修正は別差分で進める。
-3. **保留**。 LR のパラメトリックトーンカーブ（範囲別スライダー）。ユーザーが欲しいと言うまで着手しない。
+1. **手触りの確認**（ユーザー）。見る所: グレインの見た目、出力シャープの 3 段階の強さ、日本語の訳語、写真を続けて切り替えたときの編集、書き出し画面、ノードエディタの操作、遠近補正、dehaze。問題があれば main の上で直す。
+2. **第 3 波の残り**（別のセッション）。写真の上のドラッグでの調整。HDR、AI マスク、修復、ノイズ除去のモデルの配布はユーザーの判断待ち。
+3. **MCP サーバー**（[決定 0008](decisions/0008-ai-access-mcp-first.md)）。共通パッケージを待つ。始める前にユーザーに確認する。
+4. **ランタイム依存と IPC**。レビュー（[architecture-audit.md](architecture-audit.md)）の P1 に沿って、Electron・sharp の更新検証、IPC 境界の強化、manifest 保存競合の再現・修正を進める。
+5. **store 分割**（[store-split](plans/active/store-split.md)）は準備段階。MCP サーバーと同じ場所を触るので、順番を先に決める。
 
 ## 比較結果（2026-10-05、判断材料）
 
@@ -46,9 +51,10 @@
 
 ## 未確定事項（人間の判断待ち）
 
-- CSS フレームワークの導入（2026-11-25 ユーザー: 良さそうなら使ってよい、後のタスクでよい）。今は `src/renderer/styles.css` 1 枚の手書き。導入するか・どれにするかは未検討。
 - look-extraction stage 2 の GO/NO-GO。
-- GO 待ちのブリーフ: store-split リファクタ、grain-quality。linked-looks は設計のみ（明示 GO まで実装しない）。
+- GO 待ちのブリーフ: store-split リファクタ。
+- 既知の小さな問題: 日本語・1440 px 幅で比較中のツールバーが 3 段になる。切り抜き中に 1440 px 幅で操作欄が A/B ボタンに重なる。1000 px 幅で長い通知が切れる。狭い窓でヒストグラムが写真を隠す。追加したノードが重なることがある。
+- macOS のファイル選択の窓の日本語は、実機で未確認。
 
 ## このセッションで触らなかったが確認したもの
 

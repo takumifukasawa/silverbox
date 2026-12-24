@@ -11,6 +11,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { _electron as electron } from 'playwright';
 import { ensureTestProjectEnv, readLook, rmLook, writeLookFixture } from './lib/testProject.mjs';
+import { NUMBER_FIELD, focusNumber, numberField, readNumberText } from './lib/ui.mjs';
 
 // never steal focus while the suite runs (see testMode in src/main/index.ts)
 process.env.SILVERBOX_TEST = '1';
@@ -59,6 +60,16 @@ try {
     graph.nodes.map((n) => n.kind).join(',') === 'input,Develop,output' && graph.edges.length === 2,
     graph.nodes.map((n) => n.kind)
   );
+  // React Flow draws an edge only once both of its nodes are measured, a few
+  // frames after .app-layout is there; the check below decides either way.
+  await page
+    .waitForFunction(
+      () =>
+        document.querySelectorAll('.react-flow__node').length === 3 &&
+        document.querySelectorAll('.react-flow__edge').length === 2,
+      null, { timeout: 30_000 }
+    )
+    .catch(() => {});
   check(
     'React Flow renders 3 nodes and 2 edges',
     (await page.locator('.react-flow__node').count()) === 3 &&
@@ -71,7 +82,7 @@ try {
   await page.evaluate((p) => {
     void window.__openImageByPath(p);
   }, ARW_PATH);
-  await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', { timeout: 120_000 });
+  await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', null, { timeout: 120_000 });
 
   const neutralGpu = await page.evaluate(() => window.__debug.readbackMean());
   const neutralCpu = await page.evaluate(() => window.__debug.cpuReferenceMean());
@@ -113,24 +124,65 @@ try {
   console.log('verify-ms4 (inspector UI):');
   await page.locator('.react-flow__node[data-id="dev"]').click();
   const basicSection = page.locator('.inspector-section').filter({ hasText: 'Basic' }).first();
-  const slider = basicSection.locator('input[type="range"]').nth(2); // Temp, Tint, then Exposure
+  const slider = basicSection.locator(NUMBER_FIELD).nth(2); // Temp, Tint, then Exposure
   check(
     'clicking the Develop node shows the Basic sliders',
-    (await basicSection.locator('input[type="range"]').count()) === 10,
-    await basicSection.locator('input[type="range"]').count()
+    (await basicSection.locator(NUMBER_FIELD).count()) === 10,
+    await basicSection.locator(NUMBER_FIELD).count()
   );
 
-  await slider.focus();
-  await page.keyboard.press('ArrowRight');
+  await focusNumber(slider);
+  await page.keyboard.press('ArrowUp');
   const evAfterKey = await page.evaluate(
     () => window.__debug.graphState().nodes.find((n) => n.id === 'dev')?.develop?.basic?.ev
   );
   check('arrow key on the slider updates the graph param', evAfterKey === 0.01, evAfterKey);
   check(
     'inspector number input shows the updated value',
-    (await basicSection.locator('.param-row').nth(2).locator('input[type="number"]').inputValue()) === '0.01',
-    await basicSection.locator('.param-row').nth(2).locator('input[type="number"]').inputValue()
+    (await readNumberText(basicSection.locator('.param-row').nth(2))) === '0.01',
+    await readNumberText(basicSection.locator('.param-row').nth(2))
   );
+
+  // One press and one click on ▸ / ◂ = the row's own step (docs/spec/vernia-ui.md, common 3),
+  // whatever 1 % of the range is: more than the step (Contrast) or less than half of it (Radius).
+  const develop = (path) =>
+    page.evaluate(
+      (p) => p.split('.').reduce((o, k) => o?.[k], window.__debug.graphState().nodes.find((n) => n.id === 'dev')?.develop),
+      path
+    );
+  for (const [label, path, start, step] of [
+    ['Contrast', 'basic.contrast', 0, 1],
+    ['Radius', 'detail.sharpen.radius', 1, 0.1],
+    ['Grain Size', 'effects.grainSize', 1.5, 0.1],
+  ]) {
+    await page.evaluate(([p, v]) => window.__debug.updateNodeParam('dev', p, v), [path, start]);
+    const row = page.locator('.param-row').filter({ has: page.getByText(label, { exact: true }) }).first();
+    const got = [];
+    await focusNumber(row);
+    for (const key of ['ArrowUp', 'ArrowDown', 'ArrowDown']) {
+      await page.keyboard.press(key);
+      got.push(await develop(path));
+    }
+    await numberField(row).hover();
+    for (const side of ['inc', 'inc', 'dec']) {
+      await row.locator(`.vn-num-step[data-side="${side}"]`).click();
+      got.push(await develop(path));
+    }
+    const want = [1, 0, -1, 0, 1, 0].map((n) => start + n * step);
+    check(`${label}: ↑ ↓ and ▸ ◂ move by ${step}`, got.every((v, i) => Math.abs(v - want[i]) < 1e-9), { got, want });
+    await page.evaluate(([p, v]) => window.__debug.updateNodeParam('dev', p, v), [path, start]);
+  }
+  {
+    // the log row: one press was a thousandth of its length (1/1000 of ln(50000 / 2000))
+    await page.evaluate(() => window.__debug.updateNodeParam('dev', 'basic.temp', 5500));
+    await focusNumber(basicSection.locator('.param-row').nth(0));
+    await page.keyboard.press('ArrowUp');
+    const up = await develop('basic.temp');
+    await page.keyboard.press('ArrowDown');
+    const down = await develop('basic.temp');
+    const pos = (v) => (1000 * Math.log(v / 2000)) / Math.log(25);
+    check('Temp: ↑ ↓ move by one thousandth of the row', Math.round(pos(up)) === Math.round(pos(5500)) + 1 && Math.round(pos(down)) === Math.round(pos(5500)), { up, down });
+  }
 
   console.log('verify-ms4 (item 1, round-12 fix pack — fitView reframes on image switch):');
   // "開くRAWによってはノードが何も表示されない？" — a look whose nodes sit at
@@ -167,7 +219,7 @@ try {
   await page.evaluate((p) => {
     void window.__openImageByPath(p);
   }, JPG_PATH);
-  await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', { timeout: 120_000 });
+  await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', null, { timeout: 120_000 });
   // let the resync effect land the new nodes and the fitView-consuming
   // effect run its requestAnimationFrame before measuring
   await page.waitForTimeout(300);
@@ -220,7 +272,7 @@ try {
   );
   check('the doc is dirty right after Arrange (real mutation, not a view-only toggle)', await page.evaluate(() => window.__debug.graphDirty()), null);
 
-  await page.waitForFunction(() => !window.__debug.graphDirty(), { timeout: 10_000 });
+  await page.waitForFunction(() => !window.__debug.graphDirty(), null, { timeout: 30_000 });
   const savedLook = readLook(JPG_PATH);
   const savedPos = (id) => savedLook.graph.nodes.find((n) => n.id === id).position;
   check(

@@ -1,6 +1,10 @@
 import { useEffect, useState } from 'react';
 import { useAppStore } from '../store/appStore';
 import { FamilyScopeDialog } from './FamilyScopeDialog';
+import { keepInWindow } from './keepInWindow';
+import { Button, TextField } from './kit';
+import { CaretIcon } from './toolbarIcons';
+import { useText } from '../i18n';
 import { isDevelopFamily, isKnownFamilyId, PRESET_FAMILY_DEFS, type PresetFamilyId } from '../engine/graph/presetFamilies';
 import { parsePresetFile } from '../engine/graph/presetDoc';
 
@@ -8,7 +12,7 @@ import { parsePresetFile } from '../engine/graph/presetDoc';
 const LOOK_FAMILY_DEFS = PRESET_FAMILY_DEFS.filter((f) => f.group === 'develop');
 
 /**
- * "共通ルック ▾" toolbar dropdown (docs/brief-bank/linked-looks-stage-b.md):
+ * "Shared look ▾" toolbar dropdown (docs/brief-bank/linked-looks-stage-b.md):
  * the shared-look counterpart of PresetsMenu.tsx, natural home per the
  * brief ("near PresetsMenu in the toolbar"). A shared look is the SAME
  * preset file format (presetDoc.ts), stored per-project at
@@ -22,13 +26,14 @@ const LOOK_FAMILY_DEFS = PRESET_FAMILY_DEFS.filter((f) => f.group === 'develop')
  * (InspectorPanel.tsx's DevelopInspector) — see linked-looks-stage-b.md
  * semantics 4-6.
  *
- * "共通ルックを使う" (Link) always includes the primary (docs' semantic 2:
+ * "Use shared look" (Link) always includes the primary (docs' semantic 2:
  * "works on the current filmstrip selection (1..N photos, primary
  * included)") — unlike PresetsMenu's apply-to-selection, there is no
  * "0 secondary selected" special case: linking just the open photo IS the
  * common single-photo gesture, not a batch fallback.
  */
 export function SharedLookMenu() {
+  const t = useText('menus');
   const imageStatus = useAppStore((s) => s.imageStatus);
   const imagePath = useAppStore((s) => s.imagePath);
   const project = useAppStore((s) => s.project);
@@ -62,8 +67,8 @@ export function SharedLookMenu() {
   const ready = imageStatus === 'ready';
   const linkTargets = imagePath ? [imagePath, ...filmstripSelection] : [];
 
-  // Publish (linked-looks-stage-c.md semantic 1): "この写真の調整を共通
-  // ルックに反映", available whenever the open photo's active chain has a
+  // Publish (linked-looks-stage-c.md semantic 1): "Publish this
+  // photo's edits to its shared look", available whenever the open photo's active chain has a
   // linked Develop — independent of `selected` above (that dropdown picks
   // which look to LINK to; publish always targets whichever look the photo
   // is ALREADY linked to). The display name (not the bare slug) for the
@@ -94,20 +99,21 @@ export function SharedLookMenu() {
 
   return (
     <span className="shared-look-menu">
-      <button
+      <Button
         data-testid="shared-look-button"
         disabled={!project}
-        title="共通ルック — a shared develop look, followed by 1+ photos in this project (linked-looks-stage-b.md)"
+        tip={t.sharedLookTip}
         onClick={() => setOpen(!open)}
       >
-        共通ルック ▾
-      </button>
+        {t.sharedLook}
+        <CaretIcon />
+      </Button>
       {open && (
         <>
           <div className="add-node-menu-backdrop" onClick={() => setOpen(false)} />
-          <div className="shared-look-menu-list" data-testid="shared-look-menu">
-            <div className="preset-rows" data-testid="shared-look-select" role="listbox" title="This project's shared looks">
-              {sharedLooks.length === 0 && <div className="preset-row preset-row--empty">No shared looks yet</div>}
+          <div ref={keepInWindow} className="shared-look-menu-list" data-testid="shared-look-menu">
+            <div className="preset-rows" data-testid="shared-look-select" role="listbox" title={t.sharedLookListTip}>
+              {sharedLooks.length === 0 && <div className="preset-row preset-row--empty">{t.noSharedLooks}</div>}
               {sharedLooks.map((p) => (
                 <div
                   key={p.slug}
@@ -123,8 +129,7 @@ export function SharedLookMenu() {
               ))}
             </div>
             <div className="presets-menu-row">
-              <button
-                type="button"
+              <Button
                 data-testid="shared-look-link"
                 disabled={!ready || !selected}
                 onClick={() => {
@@ -132,12 +137,12 @@ export function SharedLookMenu() {
                   setOpen(false);
                   void linkPhotosToLook(linkTargets, slug);
                 }}
-                title="共通ルックを使う — link the open photo (+ any other filmstrip selection) to the selected shared look; one undo entry"
+                tip={t.useSharedLookTip}
               >
-                共通ルックを使う
-              </button>
-              <button
-                type="button"
+                {t.useSharedLook}
+              </Button>
+              <Button
+                variant="danger"
                 data-testid="shared-look-delete"
                 disabled={!selected}
                 onClick={() => {
@@ -146,61 +151,58 @@ export function SharedLookMenu() {
                   setOpen(false);
                   void deleteSharedLook(slug);
                 }}
-                title="Delete this shared look's file — every follower loses its link (values unchanged); undo restores the link fields, not the file"
+                tip={t.sharedLookDeleteTip}
               >
-                Delete
-              </button>
+                {t.delete}
+              </Button>
               {/* Publish to library (linked-looks-stage-e.md semantic 5,
                   parent §6) — distinct from the "publish" button below
                   (which pushes THIS PHOTO's adjustments into the look this
                   photo follows): this one copies the SELECTED row's file
                   out to the visible library, overwriting the template. */}
-              <button
-                type="button"
+              <Button
                 data-testid="shared-look-publish-to-library"
                 disabled={!selected}
                 onClick={() => void publishSharedLookToLibrary(selected)}
-                title="ライブラリに反映 — copy this project's shared look out to the library, overwriting the template if it already exists there"
+                tip={t.publishToLibraryTip}
               >
-                ライブラリに反映
-              </button>
+                {t.publishToLibrary}
+              </Button>
             </div>
             <div className="presets-menu-row">
-              <button
-                type="button"
+              <Button
                 data-testid="shared-look-publish"
                 disabled={!linkedDevNode}
                 onClick={() => void openPublishDialog()}
-                title="この写真の調整を共通ルックに反映 — write checked develop families from THIS photo's linked Develop node into the shared look, then re-materialize every follower; one undo entry"
+                tip={t.publishTip}
               >
-                この写真の調整を共通ルックに反映
-              </button>
+                {t.publish}
+              </Button>
             </div>
             <div className="presets-menu-row">
-              <input
-                type="text"
-                placeholder="shared look name"
+              <TextField
+                aria-label={t.sharedLookName}
+                placeholder={t.sharedLookName}
                 value={createName}
                 data-testid="shared-look-create-name"
                 onChange={(ev) => setCreateName(ev.target.value)}
               />
-              <button
-                type="button"
+              <Button
                 data-testid="shared-look-create"
                 disabled={!ready || createName.trim() === ''}
                 onClick={() => setCreateScopeOpen(true)}
-                title="Create a new 共通ルック from this photo's checked develop families, then link this photo to it"
+                tip={t.createTip}
               >
-                Create
-              </button>
+                {t.create}
+              </Button>
             </div>
             <FamilyScopeDialog
               open={createScopeOpen}
-              title="Create shared look"
-              targetDescription={`Create "${createName.trim()}" with:`}
+              title={t.createTitle}
+              targetDescription={t.createTarget(createName.trim())}
               families={LOOK_FAMILY_DEFS}
               settingsKey="sharedLookFamilies"
-              confirmLabel="Create"
+              confirmLabel={t.create}
               onCancel={() => setCreateScopeOpen(false)}
               onConfirm={(families) => {
                 setCreateScopeOpen(false);
@@ -212,12 +214,12 @@ export function SharedLookMenu() {
             />
             <FamilyScopeDialog
               open={publishScopeOpen}
-              title="Publish to shared look"
-              targetDescription={`Publish this photo's adjustments into "${linkedLookName}":`}
+              title={t.publishTitle}
+              targetDescription={t.publishTarget(linkedLookName)}
               families={LOOK_FAMILY_DEFS}
               initialChecked={publishInitialChecked}
               settingsKey="publishFamilies"
-              confirmLabel="Publish"
+              confirmLabel={t.publishConfirm}
               onCancel={() => setPublishScopeOpen(false)}
               onConfirm={(families) => {
                 setPublishScopeOpen(false);

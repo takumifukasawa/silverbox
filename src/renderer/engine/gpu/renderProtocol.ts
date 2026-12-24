@@ -25,6 +25,7 @@ import type { PreparedImage } from '../decoder/decodeWorker';
 import type { GraphDoc } from '../graph/graphDoc';
 import type { CustomShaderArtifact } from '../graph/customShaderNode';
 import type { CubeLut } from '../color/lutCube';
+import type { ProofSpace, ProofView } from '../color/softProof';
 import type { DenoiseRunResult, ExportColorSpace, ExternalToolResult } from '../../../../shared/ipc';
 
 /** Fire-and-forget commands: main → worker, no response expected. */
@@ -61,6 +62,8 @@ export type RenderWorkerCommand =
       doc: GraphDoc;
       renderScale: number;
       viewMode: 'color' | 'grayscale';
+      /** Soft proof (softProof.ts): how the canvas shows the result; null = the normal sRGB view. */
+      proof: ProofView | null;
       showBefore: boolean;
       /** Selects which output node to resolve when the doc has more than one (named outputs); undefined = the doc's first. */
       outputId?: string;
@@ -87,6 +90,8 @@ export type RenderWorkerCommand =
       doc: GraphDoc;
       renderScale: number;
       viewMode: 'color' | 'grayscale';
+      /** Same as 'render': both panes proof alike, so they stay comparable. */
+      proof: ProofView | null;
       /** Mode A: true (the unedited decode, exactly like the main 'render' showBefore). Mode B: false. */
       showBefore: boolean;
       /** Mode B: the picked second output id. Mode A: unused (showBefore short-circuits buildPreviewPlan before outputId is ever consulted). */
@@ -177,6 +182,8 @@ export type RenderWorkerRequestMethod =
   | { method: 'thumbnails'; nodeSteps: Record<string, number>; longEdge: number }
   /** Compare view: readback of the SECOND (compare-pane) GraphRenderer's current canvas content — see renderWorker.ts's compare* commands. */
   | { method: 'compareReadbackMean' }
+  /** Verify-only (scripts/verify-softproof.mjs): see graphRenderer.ts's proofPixelsForVerify. */
+  | { method: 'proofPixelsForVerify'; space: ProofSpace }
   | {
       method: 'renderToPixels';
       image: PreparedImage;
@@ -187,6 +194,23 @@ export type RenderWorkerRequestMethod =
       outputId?: string;
       /** External-tool hook node gate (task #41): false ONLY for a headless CLI render without `--allow-external` (see appStore.ts's exportOnePath) — every 'external' node then resolves as identity. Undefined/true = allowed (the interactive export path, and CLI WITH the flag — the doc-rewrite in exportOnePath has already replaced any real external node with an image node by the time this request is sent). */
       allowExternal?: boolean;
+    }
+  | {
+      /**
+       * 16-bit export readback (docs/spec/features-next-2.md §G): same plan
+       * inputs as 'renderToPixels', result is tightly packed RGB u16 — see
+       * graphRenderer.ts's renderToPixels16. `maxBandBytes` / `faultAtBand`
+       * are verify-only knobs (forced small bands, injected failure).
+       */
+      method: 'renderToPixels16';
+      image: PreparedImage;
+      doc: GraphDoc;
+      renderScale: number;
+      colorSpace: ExportColorSpace;
+      outputId?: string;
+      allowExternal?: boolean;
+      maxBandBytes?: number;
+      faultAtBand?: number;
     }
   | {
       /**

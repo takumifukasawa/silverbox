@@ -1,0 +1,363 @@
+.node-editor {
+  flex: 0 0 var(--node-editor-h, 260px);
+  background: var(--vn-panel);
+  position: relative;
+  /* React Flow reads these over its own dark defaults (its `--xy-*-default`),
+     whatever order the two stylesheets load in */
+  --xy-background-color: var(--vn-panel);
+  --xy-background-pattern-color: var(--vn-border);
+  --xy-node-background-color: var(--vn-input);
+  --xy-node-border: 1px solid var(--vn-border);
+  --xy-node-border-radius: var(--vn-radius);
+  --xy-node-color: var(--vn-text);
+  --xy-node-boxshadow-hover: none;
+  --xy-node-boxshadow-selected: 0 0 0 1px var(--vn-accent);
+  --xy-edge-stroke: var(--vn-text-inert);
+  --xy-edge-stroke-selected: var(--vn-accent);
+  --xy-connectionline-stroke: var(--vn-accent);
+  --xy-selection-background-color: color-mix(in srgb, var(--vn-accent) 10%, transparent);
+  --xy-selection-border: 1px solid var(--vn-accent);
+  --xy-handle-background-color: var(--vn-text-muted);
+  --xy-handle-border-color: var(--vn-panel);
+}
+
+/* React Flow's own input / output nodes: the same text size as the op nodes */
+.node-editor .react-flow__node-input,
+.node-editor .react-flow__node-output {
+  font-size: var(--vn-font-size);
+}
+
+.node-editor-banner {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  right: 8px;
+  z-index: 5;
+  padding: 6px 10px;
+  border-radius: var(--vn-radius);
+  font-size: var(--vn-font-size);
+  background: color-mix(in srgb, var(--vn-warning) 16%, var(--vn-panel));
+  border: 1px solid var(--vn-warning);
+  color: var(--vn-warning);
+  pointer-events: none;
+}
+
+.node-editor-banner--reject {
+  background: color-mix(in srgb, var(--vn-error) 16%, var(--vn-panel));
+  border-color: var(--vn-error);
+  color: var(--vn-error);
+}
+
+/* Floats over the graph's bottom edge, so it never contests the full-width
+   banners above (.node-editor-banner): how to select and pan on the left, the
+   buttons on the right. Only the buttons take the pointer. */
+.node-editor-footer {
+  position: absolute;
+  left: 10px;
+  right: 10px;
+  bottom: 10px;
+  z-index: 5;
+  display: flex;
+  gap: var(--vn-gap-related);
+  align-items: center;
+  justify-content: space-between;
+  pointer-events: none;
+}
+
+.node-editor-hint {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--vn-font-size);
+  color: var(--vn-text-muted);
+}
+
+.node-editor-controls {
+  flex: none;
+  display: flex;
+  gap: var(--vn-gap-related);
+  align-items: center;
+  pointer-events: auto;
+}
+
+/* A left drag on empty space selects; React Flow shows a pointing hand there. */
+.node-editor .react-flow__pane.selection {
+  cursor: default;
+}
+.node-editor .react-flow__pane.dragging {
+  cursor: grabbing;
+}
+
+/* The frame of a box selection goes behind the nodes (.react-flow__viewport is
+   z-index 2): it is still dragged from between them, and each node keeps its
+   click, its buttons and its ports. */
+.node-editor .react-flow__nodesselection {
+  z-index: 1;
+}
+
+/* React Flow's default handle dot is 6px — too small to reliably grab for
+   wiring edges. Bump the visible dot to 12px and, same trick as
+   .crop-handle above, add an invisible ::after padding hitbox that reaches
+   well past it (≥20px) without changing how big it looks. pointer-events is
+   set explicitly (not inherited) so the enlarged area stays clickable even
+   though the base .react-flow__handle rule sets pointer-events: none at rest. */
+.react-flow__handle {
+  width: 12px;
+  height: 12px;
+}
+
+.react-flow__handle::after {
+  content: '';
+  position: absolute;
+  inset: -6px;
+  pointer-events: auto;
+}
+
+.blend-node {
+  position: relative;
+  background: var(--vn-input);
+  border: 1px solid var(--vn-border);
+  border-radius: var(--vn-radius);
+  padding: 10px 12px 10px 20px;
+  font-size: var(--vn-font-size);
+  min-width: 90px;
+  text-align: center;
+}
+
+.blend-node.selected {
+  border-color: var(--vn-accent);
+}
+
+.blend-node-ports {
+  position: absolute;
+  left: 5px;
+  top: 4px;
+  font-size: 9px;
+  line-height: 1.7;
+  color: var(--vn-text-muted);
+}
+
+/* Reroute: a round dot (22 px: REROUTE_NODE_SIZE in nodeAutoLayout.ts) with a
+   port on each side. The ports' hit areas grow outward only, which leaves the
+   middle of the dot to drag it by. */
+.reroute-node {
+  position: relative;
+  box-sizing: border-box;
+  width: 22px;
+  height: 22px;
+  background: var(--vn-control);
+  border: 1px solid var(--vn-border);
+  border-radius: 50%;
+}
+
+.reroute-node.selected {
+  border-color: var(--vn-accent);
+  box-shadow: 0 0 0 1px var(--vn-accent);
+}
+
+.reroute-node .react-flow__handle {
+  width: 8px;
+  height: 8px;
+  min-width: 0;
+  min-height: 0;
+}
+
+.reroute-node .react-flow__handle-left::after {
+  inset: -8px 0 -8px -10px;
+}
+
+.reroute-node .react-flow__handle-right::after {
+  inset: -8px -10px -8px 0;
+}
+
+/* The button at a selected wire: above the nodes, whose layer comes later. */
+.node-wire-button {
+  position: absolute;
+  left: 0;
+  top: 0;
+  transform-origin: 0 0;
+  z-index: 1001;
+  pointer-events: auto;
+  border-radius: var(--vn-radius);
+  box-shadow: 0 0 0 1px var(--vn-border);
+}
+
+.node-wire-button .vn-icon-btn {
+  background: var(--vn-control);
+}
+
+/* The add menu of a dropped wire: at the pointer (PortAddMenu.tsx sets left /
+   top), and scrolling when the window is lower than the list. */
+.port-add-menu {
+  position: fixed;
+  max-height: calc(100vh - 16px);
+  overflow-y: auto;
+}
+
+.port-add-menu .vn-btn {
+  flex: none;
+}
+
+.port-add-menu .vn-btn:focus {
+  background: var(--vn-control-hover);
+}
+
+/* The pointer moves the focus along; a row it only rests on while the arrow
+   keys go elsewhere is not the chosen one. */
+.port-add-menu .vn-btn:hover:not(:focus, :disabled) {
+  background: none;
+}
+
+/* Generic op-kind node (per-node-preview pack): same footprint/selected
+   treatment as .blend-node so the two read as one family in the graph. */
+.op-node {
+  position: relative;
+  background: var(--vn-input);
+  border: 1px solid var(--vn-border);
+  border-radius: var(--vn-radius);
+  padding: 6px 10px;
+  font-size: var(--vn-font-size);
+  min-width: 90px;
+  text-align: center;
+}
+
+.op-node.selected {
+  border-color: var(--vn-accent);
+}
+
+/* Currently-inspected node (tier 2) — distinct border color from selection
+   (the accent) so "selected" and "inspecting" stay visually separable when a
+   node is both at once. Matches .canvas-inspect-badge's purple. */
+.op-node--inspecting,
+.blend-node.op-node--inspecting {
+  border-color: var(--sb-inspect);
+}
+
+/* Bypassed node (node bypass feature, plain `m`): muted opacity + a struck-through
+   label — the thumbnail itself is left alone (it already shows the natural
+   passthrough result via buildPlan's identity resolution, nothing to
+   additionally mark there). */
+.op-node--disabled,
+.blend-node.op-node--disabled {
+  opacity: 0.45;
+}
+
+.op-node--disabled .op-node-label,
+.blend-node.op-node--disabled .op-node-label {
+  text-decoration: line-through;
+}
+
+/* Thumbnail + eye button row (tier 1/2), shared by .op-node and .blend-node. */
+.op-node-body {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: 4px;
+}
+
+.op-node-thumb {
+  width: 64px;
+  height: 48px;
+  max-width: 100%;
+  border-radius: var(--vn-radius);
+  background-color: var(--vn-panel);
+  background-size: cover;
+  background-position: center;
+  border: 1px solid var(--vn-border);
+}
+
+.op-node-thumb--empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--vn-text-inert);
+  font-size: 14px;
+}
+
+.op-node-eye {
+  position: absolute;
+  right: 2px;
+  bottom: 2px;
+  background: var(--sb-overlay-badge-bg);
+}
+
+.op-node-eye.op-node-eye--active {
+  color: var(--sb-inspect);
+}
+
+/* Bypass toggle (node bypass feature, plain `m`) — same footprint/corner treatment
+   as .op-node-eye, mirrored to the opposite (bottom-left) corner so the two
+   never overlap. */
+.op-node-bypass {
+  position: absolute;
+  left: 2px;
+  bottom: 2px;
+  background: var(--sb-overlay-badge-bg);
+}
+
+.op-node-bypass.op-node-bypass--active {
+  color: var(--vn-text);
+}
+
+:is(.op-node-eye, .op-node-bypass) > svg {
+  width: 12px;
+  height: 12px;
+}
+
+/* Image node (composite/mask-by-another-file feature): missing/unreadable
+   referenced-file badge — graphBroken-style notice, not a hard error. */
+.op-node-badge {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  color: var(--vn-warning);
+  font-size: 12px;
+  line-height: 1;
+}
+
+/* Linked-look node label (linked-looks-stage-b.md semantic 8): subtle but
+   visible — the graph is the review surface for auditing what an AI wrote.
+   No new node class; this only ever appears on a plain Develop node. Its own
+   line under the node's label; width 0 + min-width 100% keeps a long look
+   name from widening the node (it ends in an ellipsis instead). */
+.op-node-link-label {
+  display: block;
+  width: 0;
+  min-width: 100%;
+  color: var(--vn-text-muted);
+  font-size: 9px;
+  line-height: 1.2;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.node-editor-bar {
+  /* room above and below the button: with the graph hidden this bar is the window's bottom edge */
+  flex: 0 0 calc(var(--vn-control-height) + 2 * var(--vn-gap-related));
+  position: relative;
+  display: flex;
+  align-items: center;
+  padding: 0 var(--vn-padding);
+  background: var(--vn-panel);
+  border-top: 1px solid var(--vn-border);
+  cursor: row-resize;
+  user-select: none;
+  touch-action: none;
+}
+.node-editor-bar:hover {
+  background: var(--vn-input);
+}
+.node-editor-bar-grip {
+  /* centred on the window, not on the space the button leaves */
+  position: absolute;
+  left: calc(50% - 18px);
+  width: 36px;
+  height: 3px;
+  border-radius: 2px;
+  background: var(--vn-text-inert);
+}
+.app-layout--nodes-collapsed .node-editor {
+  display: none;
+}

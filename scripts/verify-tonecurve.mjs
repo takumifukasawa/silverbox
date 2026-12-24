@@ -50,7 +50,7 @@ try {
   await page.evaluate((p) => {
     void window.__openImageByPath(p);
   }, ARW_PATH);
-  await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', { timeout: 120_000 });
+  await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', null, { timeout: 120_000 });
   const neutral = await page.evaluate(() => window.__debug.readbackMean());
   const gpuMean = () => page.evaluate(() => window.__debug.readbackMean());
   const cpuMean = () => page.evaluate(() => window.__debug.cpuReferenceMean());
@@ -161,8 +161,8 @@ try {
   await page.locator('[data-testid="curve-tab-rgb"]').click();
   check(
     'non-identity channel shows its dot on the tab',
-    (await page.locator('[data-testid="curve-tab-rgb"] .tonecurve-dot').count()) === 1,
-    await page.locator('[data-testid="curve-tab-rgb"] .tonecurve-dot').count()
+    (await page.locator('[data-testid="curve-tab-rgb"][data-edited]').count()) === 1,
+    await page.locator('[data-testid="curve-tab-rgb"][data-edited]').count()
   );
   // double-click the lifted midpoint to delete it
   const cur = await curveOf('rgb');
@@ -199,11 +199,11 @@ try {
   );
   const curved = await gpuMean();
   await page.keyboard.press('Meta+s');
-  await page.waitForFunction(() => !window.__debug.graphDirty(), { timeout: 10_000 });
+  await page.waitForFunction(() => !window.__debug.graphDirty(), null, { timeout: 30_000 });
   await page.evaluate((p) => {
     void window.__openImageByPath(p);
   }, ARW_PATH);
-  await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', { timeout: 120_000 });
+  await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', null, { timeout: 120_000 });
   const restoredCurve = await curveOf('rgb');
   check('reopen restores the curve points', JSON.stringify(restoredCurve) === '[[0,0],[96,150],[255,255]]',
     restoredCurve);

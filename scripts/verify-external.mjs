@@ -141,8 +141,8 @@ async function runInteractiveChecks() {
       await page.evaluate((p) => {
         void window.__openImageByPath(p);
       }, path);
-      await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', { timeout: 120_000 });
-      await page.waitForFunction(() => window.__debug.histogramState() !== null, { timeout: 15_000 });
+      await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', null, { timeout: 120_000 });
+      await page.waitForFunction(() => window.__debug.histogramState() !== null, null, { timeout: 30_000 });
     };
     const graphState = () => page.evaluate(() => window.__debug.graphState());
     const gpuMean = () => page.evaluate(() => window.__debug.readbackMean());
@@ -337,7 +337,7 @@ async function runInteractiveChecks() {
     // -------------------------------------------------------------------
     console.log('verify-external (5. sidecar round-trip preserves command/encoded):');
     await page.keyboard.press('Meta+s');
-    await page.waitForFunction(() => !window.__debug.graphDirty(), { timeout: 10_000 });
+    await page.waitForFunction(() => !window.__debug.graphDirty(), null, { timeout: 30_000 });
     check('doc with the external node saved', existsSync(SIDECAR), SIDECAR);
     const savedJson = JSON.parse(readFileSync(SIDECAR, 'utf8'));
     const savedExtNode = savedJson.graph.nodes.find((n) => n.id === extId);
@@ -379,8 +379,8 @@ async function runInteractiveChecks() {
     await page2.evaluate((p) => {
       void window.__openImageByPath(p);
     }, ARW_PATH);
-    await page2.waitForFunction(() => window.__debug?.imageState().status === 'ready', { timeout: 120_000 });
-    await page2.waitForFunction(() => window.__debug.histogramState() !== null, { timeout: 15_000 });
+    await page2.waitForFunction(() => window.__debug?.imageState().status === 'ready', null, { timeout: 120_000 });
+    await page2.waitForFunction(() => window.__debug.histogramState() !== null, null, { timeout: 30_000 });
 
     const graph2 = await page2.evaluate(() => window.__debug.graphState());
     const extNode2 = graph2.nodes.find((n) => n.kind === 'external');
@@ -464,7 +464,10 @@ console.log('verify-external (8. CLI: --allow-external gates whether the node ac
     });
 
   const outNoFlag = join(outDir, 'no-flag.jpg');
-  const resultNoFlag = runCli(['--out', outDir, '--quality', '95', cliArw]);
+  // --metadata minimal on both runs: the byte comparison below is about the
+  // pixels; under 'all' each file also embeds its look's hash (reproduction
+  // info), which is not what this check is about.
+  const resultNoFlag = runCli(['--out', outDir, '--quality', '95', '--metadata', 'minimal', cliArw]);
   // default basePath == input basename with a new extension — see cliOutputPath;
   // we don't know the exact stem the CLI derives, so just look at stdout/stderr
   // for the warning and confirm SOME jpg landed in outDir instead of asserting
@@ -478,7 +481,7 @@ console.log('verify-external (8. CLI: --allow-external gates whether the node ac
 
   const outDirAllowed = join(workDir, 'out-allowed');
   mkdirSync(outDirAllowed, { recursive: true });
-  const resultAllowed = runCli(['--out', outDirAllowed, '--quality', '95', '--allow-external', cliArw]);
+  const resultAllowed = runCli(['--out', outDirAllowed, '--quality', '95', '--metadata', 'minimal', '--allow-external', cliArw]);
   check('CLI with --allow-external exits 0', resultAllowed.status === 0, resultAllowed);
   check(
     'CLI with --allow-external does not print the bypass warning',

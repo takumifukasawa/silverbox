@@ -5,7 +5,20 @@
  * in git. Node positions live here for that reason.
  */
 import { BLEND_KIND, BLEND_PARAM_DEFS, CUSTOM_KIND, OPS, isOpKind, packBlendUniform, type OpKind } from './ops';
-import { compileDevelop, defaultDevelopParams, profileDomain, profileSource, type DevelopParams, type PassSpec } from './developNode';
+import { blendModeRgb } from './blendModes';
+import {
+  clampParametricCurve,
+  compileDevelop,
+  defaultDevelopParams,
+  defaultParametricCurve,
+  PARAMETRIC_REGIONS,
+  PARAMETRIC_SPLITS,
+  profileDomain,
+  profileSource,
+  type DevelopParams,
+  type ParametricCurveParams,
+  type PassSpec,
+} from './developNode';
 import { profileForModel, PROFILE_LATTICE_N } from '../color/profileFit';
 import { sanitizeBaseTone } from '../color/baseTone';
 import { bakeWbCorrectedLattice } from '../color/wbCorrectedProfile';
@@ -19,9 +32,31 @@ import {
   type CustomShaderParams,
 } from './customShaderNode';
 import { DEFAULT_WB_MODEL, type WbModel } from '../color/whiteBalance';
+import { DEHAZE_NEUTRAL_ADAPTATION, openPhotoDehazeAdaptation } from '../color/dehazeAdaptation';
 import { sanitizeCurvePoints } from '../color/toneCurve';
-import { cpuMaskShape, defaultMaskParams, MASK_KIND, MASK_WGSL, packMaskUniform, sanitizeMaskParams, type MaskParams, type MaskShape } from './maskNode';
-import { defaultSpotsParams, packSpotsUniform, sanitizeSpotsParams, SPOTS_KIND, SPOTS_WGSL, type SpotsParams, type Spot } from './spotsNode';
+import {
+  cpuMaskShape,
+  defaultMaskParams,
+  MASK_KIND,
+  MASK_PERSP_WGSL,
+  MASK_WGSL,
+  packMaskPerspUniform,
+  packMaskUniform,
+  sanitizeMaskParams,
+  type MaskParams,
+  type MaskShape,
+} from './maskNode';
+import {
+  defaultSpotsParams,
+  packSpotsPerspUniform,
+  packSpotsUniform,
+  sanitizeSpotsParams,
+  SPOTS_KIND,
+  SPOTS_PERSP_WGSL,
+  SPOTS_WGSL,
+  type SpotsParams,
+  type Spot,
+} from './spotsNode';
 import { defaultImageParams, IMAGE_KIND, imageBaseName, sanitizeImageParams, type ImageParams } from './imageNode';
 import { defaultExternalParams, EXTERNAL_KIND, isIdentityExternal, sanitizeExternalParams, type ExternalParams } from './externalNode';
 import { defaultDenoiseParams, DENOISE_KIND, isIdentityDenoise, sanitizeDenoiseParams, type DenoiseParams } from './denoiseNode';
@@ -42,12 +77,14 @@ import {
   sanitizeLocalToneParams,
   type LocalToneParams,
 } from './localToneNode';
-import { maskShapeAnchorToOutput, maskShapeOutputToAnchor, spotAnchorToOutput, spotOutputToAnchor } from './anchorSpace';
-import type { ExportColorSpace, ExportMetadataPolicy, PhotoFlag } from '../../../../shared/ipc';
+import { REROUTE_KIND } from './rerouteNode';
+import { anchorPerspectiveMap, maskShapeAnchorToOutput, maskShapeOutputToAnchor, spotAnchorToOutput, spotOutputToAnchor } from './anchorSpace';
+import { isExportColorSpace, isExportSharpen, type ExportColorSpace, type ExportMetadataPolicy, type ExportSharpen, type PhotoFlag } from '../../../../shared/ipc';
 // Type-only — presetFamilies.ts imports runtime symbols (DEVELOP_KIND etc.)
 // FROM this module, so a value-level import back here would be circular;
 // `import type` is erased at compile time and carries no runtime edge.
 import type { PresetFamilyId } from './presetFamilies';
+import type { PerspectiveValues } from './perspective';
 
 export const DEVELOP_KIND = 'Develop';
 
@@ -64,7 +101,8 @@ export type GraphNodeKind =
   | typeof EXTERNAL_KIND
   | typeof DENOISE_KIND
   | typeof LUT_KIND
-  | typeof LOCALTONE_KIND;
+  | typeof LOCALTONE_KIND
+  | typeof REROUTE_KIND;
 
 export interface GraphNode {
   id: string;
@@ -118,6 +156,15 @@ export interface GraphNode {
    * this look different in an older build"), not a data-loss risk.
    */
   disabled?: boolean;
+  /**
+   * Blend mode (docs/spec/features-next-2.md §E); only rendered on kind
+   * 'blend'. Absent = 'normal' — 'normal' and '' are never written. Typed
+   * `unknown` on purpose: whatever a file holds here — a mode this build
+   * does not know, a non-string, the key on a non-blend node — renders as
+   * normal but round-trips verbatim on save. Read it for rendering through
+   * nodeBlendMode(). Additive to schemaVersion 4 (no bump).
+   */
+  blendMode?: unknown;
   /** Display name; only meaningful for kind 'output' (default 'main' — see outputName()). */
   name?: string;
   /**
@@ -220,6 +267,15 @@ export type AddableKind =
   | typeof LOCALTONE_KIND
   | 'output';
 
+/**
+ * The blend mode a node renders with: its `blendMode` when that is a string
+ * on a blend node, else undefined (= normal). An unknown string passes
+ * through here and blendModeCode maps it to normal.
+ */
+export function nodeBlendMode(node: GraphNode): string | undefined {
+  return node.kind === BLEND_KIND && typeof node.blendMode === 'string' ? node.blendMode : undefined;
+}
+
 /** Output node's display name, defaulting the unset/blank case to 'main' (spec §6). */
 export function outputName(node: GraphNode): string {
   return node.name?.trim() || 'main';
@@ -250,6 +306,7 @@ export function nodeLabel(node: GraphNode, fileName: string | null): string {
     return path ? `lut — ${imageBaseName(path)}` : 'lut';
   }
   if (node.kind === LOCALTONE_KIND) return 'local tone';
+  if (node.kind === REROUTE_KIND) return 'reroute';
   if (isOpKind(node.kind)) return OPS[node.kind].label.toLowerCase();
   return node.kind;
 }
@@ -257,21 +314,22 @@ export function nodeLabel(node: GraphNode, fileName: string | null): string {
 /**
  * True for every node kind the bypass toggle (plain `m` / the node body's
  * bypass button) may target — every 1-in/1-out chain kind plus blend. 'input',
- * 'output', and 'image' are the only exclusions: a source node has nothing
- * upstream to bypass TO (see GraphNode.disabled's doc comment). Shared by
+ * 'output', and 'image' are excluded: a source node has nothing upstream to
+ * bypass TO (see GraphNode.disabled's doc comment); so is 'reroute', which
+ * already passes its input through unchanged (rerouteNode.ts). Shared by
  * appStore's toggleNodeDisabled (the single writer of `disabled`) and the
  * UI (App.tsx's `m` handler, NodeEditorPanel's bypass button) so both agree
  * on exactly the same set without duplicating the exclusion list.
  */
 export function isBypassableNodeKind(kind: GraphNodeKind): boolean {
-  return kind !== 'input' && kind !== 'output' && kind !== IMAGE_KIND;
+  return kind !== 'input' && kind !== 'output' && kind !== IMAGE_KIND && kind !== REROUTE_KIND;
 }
 
 // --- Export overrides: per-output export settings ---------------------------
 //
 // A "main" full-res output and a "web" 2048px/q80 output are often the SAME
 // doc — this lets each output node carry its own export quality/maxDim/
-// metadata/colorSpace, with the export dialog's/CLI's own controls as the
+// metadata/colorSpace/sharpen, with the export dialog's/CLI's own controls as the
 // fallback for whatever a given output doesn't override. Node-resident (not
 // a dialog-side map keyed by output id) because the sidecar IS the document:
 // "this output is the 2048px web export" is intent that should travel with
@@ -288,26 +346,43 @@ export interface ExportOverrides {
   quality?: number;
   maxDim?: number | null;
   metadata?: ExportMetadataPolicy;
+  /** 'adobergb' is stored under another key on disk (serializeExportOverrides). */
   colorSpace?: ExportColorSpace;
+  /** Output sharpening (docs/spec/features-next-2.md F). */
+  sharpen?: ExportSharpen;
+}
+
+/** True when `node` sets `key` itself; a present `maxDim: null` (full resolution) counts. */
+export function hasExportOverride(node: GraphNode | undefined, key: keyof ExportOverrides): boolean {
+  return !!node?.export && Object.prototype.hasOwnProperty.call(node.export, key);
+}
+
+/** The node's overrides minus `key`; every other key stays, the ones this build does not know included. */
+export function withoutExportOverride(node: GraphNode, key: keyof ExportOverrides): ExportOverrides {
+  const next: ExportOverrides = { ...node.export };
+  delete next[key];
+  return next;
 }
 
 /**
  * Effective export settings for one output node: each field of `node.export`
  * wins when PRESENT (independently — quality can be overridden while maxDim/
  * metadata/colorSpace still inherit); otherwise `fallbacks` (the export
- * dialog's controls, or the CLI's --quality/--max-dim/--metadata/--colorspace)
- * applies. This is the ONE place effective settings are computed — appStore's
+ * dialog's controls, or the CLI's --quality/--max-dim/--metadata/--colorspace/
+ * --sharpen) applies. Only these known fields are returned — an unknown key
+ * sanitizeExportOverrides kept on the node never reaches the encoder. This is the ONE place effective settings are computed — appStore's
  * exportOnePath calls it, which every export path (UI's exportImage/
  * exportSelectedOutputs, and the headless CLI's runCliRender) funnels through.
  */
 export function resolveExportSettings(node: GraphNode | undefined, fallbacks: ExportOverrides): ExportOverrides {
   const ov = node?.export;
-  const has = (key: keyof ExportOverrides) => !!ov && Object.prototype.hasOwnProperty.call(ov, key);
+  const has = (key: keyof ExportOverrides) => hasExportOverride(node, key);
   return {
     quality: has('quality') ? ov!.quality : fallbacks.quality,
     maxDim: has('maxDim') ? ov!.maxDim : fallbacks.maxDim,
     metadata: has('metadata') ? ov!.metadata : fallbacks.metadata,
     colorSpace: has('colorSpace') ? ov!.colorSpace : fallbacks.colorSpace,
+    sharpen: has('sharpen') ? ov!.sharpen : fallbacks.sharpen,
   };
 }
 
@@ -327,6 +402,7 @@ export function describeExportOverridesRaw(e: ExportOverrides | null | undefined
   if ('maxDim' in e) parts.push(e.maxDim === null ? 'full-res' : `${e.maxDim}px`);
   if (e.metadata !== undefined) parts.push(`exif:${e.metadata}`);
   if (e.colorSpace !== undefined) parts.push(e.colorSpace);
+  if (e.sharpen !== undefined) parts.push(`sharpen:${e.sharpen}`);
   return parts.length > 0 ? parts.join(' · ') : null;
 }
 
@@ -339,18 +415,28 @@ export function describeExportOverrides(node: GraphNode | undefined): string | n
   return describeExportOverridesRaw(node?.export);
 }
 
+const KNOWN_EXPORT_OVERRIDE_KEYS: ReadonlySet<string> = new Set(['quality', 'maxDim', 'metadata', 'colorSpace', 'sharpen']);
+
 /**
  * Normalize an untrusted export-overrides payload; absent/empty → `{}` (the
  * caller — parseGraphDoc — normalizes an all-empty result back to `undefined`
  * on the node, same as `name`). Throws on structural garbage, sanitizeLens
  * style. `maxDim` alone distinguishes "absent" (`in`) from `null` (explicit
  * full-res override) — see ExportOverrides's doc comment.
+ *
+ * Keys this build does not know ride through unchanged (spec F4), so a newer
+ * build's override survives this build's load→save; the known keys are
+ * validated as before. Builds before output sharpening dropped every unknown
+ * key here, `sharpen` included (docs/sidecar-spec.md).
  */
 export function sanitizeExportOverrides(raw: unknown, nodeId: string): ExportOverrides {
   if (raw === undefined) return {};
   if (typeof raw !== 'object' || raw === null) throw new Error(`${nodeId}.export must be an object`);
   const src = raw as Record<string, unknown>;
-  const out: ExportOverrides = {};
+  const out: ExportOverrides & Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(src)) {
+    if (!KNOWN_EXPORT_OVERRIDE_KEYS.has(k) && k !== '__proto__' && v !== undefined) out[k] = v;
+  }
   if (src.quality !== undefined) {
     const q = src.quality;
     if (typeof q !== 'number' || !Number.isFinite(q)) throw new Error(`${nodeId}.export.quality must be a finite number`);
@@ -370,12 +456,32 @@ export function sanitizeExportOverrides(raw: unknown, nodeId: string): ExportOve
     out.metadata = src.metadata;
   }
   if (src.colorSpace !== undefined) {
-    if (src.colorSpace !== 'srgb' && src.colorSpace !== 'p3') {
-      throw new Error(`${nodeId}.export.colorSpace must be srgb|p3`);
-    }
+    if (!isExportColorSpace(src.colorSpace)) throw new Error(`${nodeId}.export.colorSpace must be srgb|p3|adobergb`);
     out.colorSpace = src.colorSpace;
   }
+  // The on-disk form of 'adobergb' (serializeExportOverrides). A colorSpace
+  // next to it was set later by a build that does not know the key, so it wins.
+  if (out.colorSpaceExt === 'adobergb') {
+    out.colorSpace ??= 'adobergb';
+    delete out.colorSpaceExt;
+  }
+  if (src.sharpen !== undefined) {
+    if (!isExportSharpen(src.sharpen)) throw new Error(`${nodeId}.export.sharpen must be none|low|standard|high`);
+    out.sharpen = src.sharpen;
+  }
   return out;
+}
+
+/**
+ * An output's on-disk `export`: 'adobergb' goes under `colorSpaceExt`. Builds
+ * before it reject a look whose `colorSpace` is not srgb|p3, but keep and
+ * ignore a key they do not know, so there the output just inherits its color
+ * space. Any other overrides ⇒ the same bytes as before 'adobergb' existed.
+ */
+function serializeExportOverrides(overrides: ExportOverrides): Record<string, unknown> {
+  if (overrides.colorSpace !== 'adobergb') return { ...overrides };
+  const { colorSpace, ...rest } = overrides;
+  return { ...rest, colorSpaceExt: colorSpace };
 }
 
 export function defaultParams(
@@ -532,27 +638,52 @@ export interface GeometryOrientation {
   flipH: boolean;
 }
 
+/**
+ * Manual perspective (keystone) correction, -100..100 per axis, 0 = none
+ * (docs/spec/perspective.md; the math, including k, lives only in
+ * perspective.ts). REQUIRED in memory — even at zero — so typecheck finds
+ * every place that rebuilds a geometry by hand. On disk it is NOT part of
+ * `geometry`: it is a sibling `perspective` key on the input node, written
+ * only when non-zero, folded in by parseGraphDoc and out by
+ * serializeGraphDoc (an older build's sanitizeGeometry would drop it from
+ * inside `geometry`; an unknown node key survives its save).
+ */
+export type GeometryPerspective = PerspectiveValues;
+
 export interface GeometryParams {
   crop: GeometryCrop;
   angle: number;
   orientation: GeometryOrientation;
+  perspective: GeometryPerspective;
 }
 
 /** Smallest allowed crop.w/h — keeps the resample from collapsing to a sliver. */
 export const GEOMETRY_MIN_CROP_SIZE = 0.05;
 const GEOMETRY_MAX_ANGLE = 45;
+/** |vertical| and |horizontal| bound. */
+export const GEOMETRY_MAX_PERSPECTIVE = 100;
 
 export function defaultGeometryOrientation(): GeometryOrientation {
   return { quarterTurns: 0, flipH: false };
 }
 
+export function defaultGeometryPerspective(): GeometryPerspective {
+  return { vertical: 0, horizontal: 0 };
+}
+
 export function defaultGeometryParams(): GeometryParams {
-  return { crop: { x: 0, y: 0, w: 1, h: 1 }, angle: 0, orientation: defaultGeometryOrientation() };
+  return { crop: { x: 0, y: 0, w: 1, h: 1 }, angle: 0, orientation: defaultGeometryOrientation(), perspective: defaultGeometryPerspective() };
+}
+
+/** Both values 0 (or absent, for untyped debug-hook payloads) ⇒ no perspective. */
+export function isIdentityPerspective(p: GeometryPerspective | undefined): boolean {
+  return !p || (p.vertical === 0 && p.horizontal === 0);
 }
 
 export function isIdentityGeometry(g: GeometryParams): boolean {
   const o = g.orientation ?? defaultGeometryOrientation();
   return (
+    isIdentityPerspective(g.perspective) &&
     g.angle === 0 &&
     g.crop.x === 0 &&
     g.crop.y === 0 &&
@@ -582,11 +713,12 @@ export function orientedDims(
 /**
  * Clamp an already-numeric geometry into valid ranges: w/h in
  * [GEOMETRY_MIN_CROP_SIZE, 1], x/y in [0, 1 - w/h] (crop never spills past the
- * rotated frame), angle in [-45, 45]. Used both by the sidecar sanitizer and
- * by runtime mutations (drag handles, the angle slider) so a stray value can
- * never wedge the doc into an invalid state. `orientation` passes through
- * untouched (already validated by the caller — sanitizeGeometry or a typed
- * runtime literal); missing (older call sites / debug-hook payloads) falls
+ * rotated frame), angle in [-45, 45], perspective values in [-100, 100].
+ * Used both by the sidecar sanitizer and by runtime mutations (drag handles,
+ * the angle slider) so a stray value can never wedge the doc into an invalid
+ * state. `orientation` passes through untouched (already validated by the
+ * caller — sanitizeGeometry or a typed runtime literal); missing
+ * `orientation`/`perspective` (older call sites / debug-hook payloads) falls
  * back to identity.
  */
 export function clampGeometry(g: GeometryParams): GeometryParams {
@@ -598,7 +730,9 @@ export function clampGeometry(g: GeometryParams): GeometryParams {
   if (y + h > 1) y = 1 - h;
   const angle = Math.min(GEOMETRY_MAX_ANGLE, Math.max(-GEOMETRY_MAX_ANGLE, g.angle));
   const orientation = g.orientation ?? defaultGeometryOrientation();
-  return { crop: { x, y, w, h }, angle, orientation };
+  const p = g.perspective ?? defaultGeometryPerspective();
+  const clampP = (v: number) => Math.min(GEOMETRY_MAX_PERSPECTIVE, Math.max(-GEOMETRY_MAX_PERSPECTIVE, v));
+  return { crop: { x, y, w, h }, angle, orientation, perspective: { vertical: clampP(p.vertical), horizontal: clampP(p.horizontal) } };
 }
 
 /**
@@ -640,7 +774,32 @@ function sanitizeOrientation(raw: unknown, nodeId: string): GeometryOrientation 
   return { quarterTurns, flipH };
 }
 
-/** Normalize an untrusted geometry payload; throws on non-finite numbers (mergeDevelopParams style). */
+/**
+ * Normalize the input node's untrusted sibling `perspective` payload:
+ * absent ⇒ zero, a missing axis ⇒ 0, a non-object (an array included) or a
+ * non-finite value throws (sanitizeGeometry style), out of range is clamped by clampGeometry.
+ */
+export function sanitizePerspective(raw: unknown, nodeId: string): GeometryPerspective {
+  if (raw === undefined) return defaultGeometryPerspective();
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) throw new Error(`${nodeId}.perspective must be an object`);
+  const src = raw as Partial<Record<keyof GeometryPerspective, unknown>>;
+  const num = (v: unknown, path: string): number => {
+    if (v === undefined) return 0;
+    if (typeof v !== 'number' || !Number.isFinite(v)) throw new Error(`${path} must be a finite number`);
+    return v;
+  };
+  return {
+    vertical: num(src.vertical, `${nodeId}.perspective.vertical`),
+    horizontal: num(src.horizontal, `${nodeId}.perspective.horizontal`),
+  };
+}
+
+/**
+ * Normalize an untrusted geometry payload; throws on non-finite numbers
+ * (mergeDevelopParams style). A `perspective` found INSIDE `geometry` is
+ * ignored (it is not stored there — see GeometryPerspective); the result
+ * carries zero perspective and parseGraphDoc folds the sibling key in.
+ */
 export function sanitizeGeometry(raw: unknown, nodeId: string): GeometryParams {
   const base = defaultGeometryParams();
   if (typeof raw !== 'object' || raw === null) return base;
@@ -659,6 +818,7 @@ export function sanitizeGeometry(raw: unknown, nodeId: string): GeometryParams {
     },
     angle: num(src.angle, base.angle, `${nodeId}.geometry.angle`),
     orientation: sanitizeOrientation(src.orientation, nodeId),
+    perspective: base.perspective,
   });
 }
 
@@ -755,7 +915,11 @@ export function sanitizeLens(raw: unknown, nodeId: string): LensParams {
   });
 }
 
-/** Wrapper-level keys `serializeGraphDoc`/`parseGraphDoc` know about; anything else round-trips verbatim (DESIGN §9). */
+/**
+ * Wrapper-level keys `serializeGraphDoc`/`parseGraphDoc` know about; anything
+ * else round-trips verbatim (DESIGN §9). `snapshots` is left out on purpose —
+ * it relies on that round trip (see snapshots.ts).
+ */
 const KNOWN_WRAPPER_KEYS = new Set(['schemaVersion', 'source', 'createdAt', 'updatedAt', 'rating', 'flag', 'photo', 'fingerprint', 'graph']);
 /** Node-level keys the schema knows about; anything else round-trips verbatim per node. */
 const KNOWN_NODE_KEYS = new Set([
@@ -766,6 +930,7 @@ const KNOWN_NODE_KEYS = new Set([
   'develop',
   'shader',
   'geometry',
+  'perspective',
   'lens',
   'mask',
   'spots',
@@ -775,6 +940,7 @@ const KNOWN_NODE_KEYS = new Set([
   'lut',
   'localtone',
   'disabled',
+  'blendMode',
   'name',
   'export',
   'link',
@@ -843,7 +1009,10 @@ export function serializeGraphDoc(
         const rec = n as unknown as Record<string, unknown>;
         const extra: Record<string, unknown> = {};
         for (const [k, v] of Object.entries(rec)) {
-          if (!KNOWN_NODE_KEYS.has(k) && v !== undefined) extra[k] = v;
+          // `perspective` is only a schema key on the input node (folded
+          // into geometry there); anywhere else it round-trips verbatim.
+          const known = KNOWN_NODE_KEYS.has(k) && !(k === 'perspective' && n.kind !== 'input');
+          if (!known && v !== undefined) extra[k] = v;
         }
         return {
           ...extra,
@@ -851,9 +1020,9 @@ export function serializeGraphDoc(
           type: n.kind,
           position: n.position,
           ...(n.params ? { params: n.params } : {}),
-          ...(n.develop ? { develop: n.develop } : {}),
+          ...(n.develop ? serializeDevelopKeys(n.develop) : {}),
           ...(n.shader ? { shader: n.shader } : {}),
-          ...(n.geometry ? { geometry: n.geometry } : {}),
+          ...(n.geometry ? serializeGeometryKeys(n.geometry) : {}),
           ...(n.lens ? { lens: n.lens } : {}),
           ...(n.mask ? { mask: n.mask } : {}),
           ...(n.spots ? { spots: n.spots } : {}),
@@ -863,8 +1032,9 @@ export function serializeGraphDoc(
           ...(n.lut ? { lut: n.lut } : {}),
           ...(n.localtone ? { localtone: n.localtone } : {}),
           ...(n.disabled ? { disabled: true } : {}),
+          ...(n.blendMode !== undefined && n.blendMode !== 'normal' && n.blendMode !== '' ? { blendMode: n.blendMode } : {}),
           ...(n.name !== undefined ? { name: n.name } : {}),
-          ...(n.export ? { export: n.export } : {}),
+          ...(n.export ? { export: serializeExportOverrides(n.export) } : {}),
           ...(n.link ? { link: n.link } : {}),
         };
       }),
@@ -885,6 +1055,32 @@ export function serializeGraphDoc(
     },
   };
   return JSON.stringify(wrapper, null, 2) + '\n';
+}
+
+/**
+ * The input node's on-disk geometry keys: `geometry` without perspective,
+ * then a sibling `perspective` only when non-zero (see GeometryPerspective).
+ * Zero perspective ⇒ the same bytes as before perspective existed.
+ */
+function serializeGeometryKeys(g: GeometryParams): { geometry: Omit<GeometryParams, 'perspective'>; perspective?: GeometryPerspective } {
+  const { perspective, ...geometry } = g;
+  return isIdentityPerspective(perspective)
+    ? { geometry }
+    : { geometry, perspective: { vertical: perspective.vertical, horizontal: perspective.horizontal } };
+}
+
+/**
+ * A Develop node's on-disk keys: `develop` without the parametric tone curve,
+ * then a sibling `parametricCurve` only when it differs from the defaults. An
+ * older build's mergeDevelopParams would drop it from inside `develop`; an
+ * unknown node key survives its save. Defaults ⇒ the same bytes as before the
+ * parametric curve existed.
+ */
+function serializeDevelopKeys(develop: DevelopParams): Record<string, unknown> {
+  const { parametric, ...points } = develop.toneCurve;
+  const base = defaultParametricCurve();
+  const changed = PARAMETRIC_KEYS.some((key) => parametric[key] !== base[key]);
+  return { develop: { ...develop, toneCurve: points }, ...(changed ? { parametricCurve: parametric } : {}) };
 }
 
 /**
@@ -968,6 +1164,7 @@ export function parseGraphDoc(text: string, srcDims?: { width: number; height: n
       n.kind !== DENOISE_KIND &&
       n.kind !== LUT_KIND &&
       n.kind !== LOCALTONE_KIND &&
+      n.kind !== REROUTE_KIND &&
       !isOpKind(n.kind)
     ) {
       throw new Error(`unknown node kind ${String(n.kind)}`);
@@ -987,9 +1184,20 @@ export function parseGraphDoc(text: string, srcDims?: { width: number; height: n
     // garbage) → absent, so serializeGraphDoc's own `n.disabled ? … : {}`
     // omission rule sees exactly one of those two states.
     n.disabled = n.disabled ? true : undefined;
+    // Blend mode (additive to schemaVersion 4, §E): 'normal' and '' fold to
+    // absent; anything else is kept verbatim — an unknown string, a
+    // non-string, or the key on a non-blend node all render as normal
+    // (nodeBlendMode/blendModeCode) but survive the next save.
+    if (n.blendMode === 'normal' || n.blendMode === '') n.blendMode = undefined;
     if (n.kind === DEVELOP_KIND) {
       // fill missing sections/keys with identity defaults; reject bad numbers
       n.develop = mergeDevelopParams(n.develop);
+      // The parametric tone curve is a sibling key on disk (see
+      // serializeDevelopKeys): fold it in, then drop the raw key so it is not
+      // also kept as an unknown field.
+      const rec = n as unknown as Record<string, unknown>;
+      n.develop.toneCurve.parametric = sanitizeParametricCurve(rec.parametricCurve, n.id);
+      delete rec.parametricCurve;
       // Linked-look state (stage B) — additive, absent on every prior
       // version and on any node this stage doesn't touch; never throws
       // (see sanitizeDevelopLink's doc comment).
@@ -999,7 +1207,13 @@ export function parseGraphDoc(text: string, srcDims?: { width: number; height: n
       n.shader = sanitizeCustomShader(n.shader, n.id);
     }
     if (n.kind === 'input') {
-      n.geometry = sanitizeGeometry(n.geometry, n.id);
+      // Perspective is a sibling key on disk (see GeometryPerspective): fold
+      // it into geometry, then drop the raw key so it is not also kept as an
+      // unknown field.
+      const rec = n as unknown as Record<string, unknown>;
+      const perspective = sanitizePerspective(rec.perspective, n.id);
+      delete rec.perspective;
+      n.geometry = clampGeometry({ ...sanitizeGeometry(n.geometry, n.id), perspective });
       n.lens = sanitizeLens(n.lens, n.id);
     }
     if (n.kind === MASK_KIND) {
@@ -1034,6 +1248,8 @@ export function parseGraphDoc(text: string, srcDims?: { width: number; height: n
     if (n.kind === LOCALTONE_KIND) {
       n.localtone = sanitizeLocalToneParams(n.localtone, n.id);
     }
+    // Reroute (features-next.md D6): additive kind, no payload to sanitize;
+    // older builds reject the doc at the kind check above, like 'lut'.
     if (n.kind === 'output') {
       n.name = typeof n.name === 'string' && n.name.trim() !== '' ? n.name : undefined;
       const exportOverrides = sanitizeExportOverrides(n.export, n.id);
@@ -1091,7 +1307,9 @@ export function parseGraphDoc(text: string, srcDims?: { width: number; height: n
  */
 function migrateCoordsToAnchor(doc: GraphDoc, srcDims?: { width: number; height: number }): void {
   const inputNode = doc.nodes.find((n) => n.kind === 'input');
-  const geometry = inputNode?.geometry ?? defaultGeometryParams();
+  // Pre-v4 docs predate perspective; a value saved by a later build and
+  // carried through an old one plays no part in the old coordinate frame.
+  const geometry = { ...(inputNode?.geometry ?? defaultGeometryParams()), perspective: defaultGeometryPerspective() };
   if (isIdentityGeometry(geometry) || !srcDims) return;
   const oriented = orientedDims(srcDims.width, srcDims.height, geometry.orientation ?? defaultGeometryOrientation());
   for (const n of doc.nodes) {
@@ -1194,6 +1412,26 @@ export function mergeDevelopParams(raw: unknown): DevelopParams {
   // profile.baseTone is likewise a closed enum (engine/color/baseTone.ts)
   base.profile.baseTone = sanitizeBaseTone(base.profile.baseTone);
   return base;
+}
+
+const PARAMETRIC_KEYS = [...PARAMETRIC_REGIONS, ...PARAMETRIC_SPLITS] as const;
+
+/**
+ * Normalize a Develop node's untrusted sibling `parametricCurve`: absent (or a
+ * missing key) ⇒ the default, a non-object or a non-finite value throws
+ * (sanitizePerspective's convention), out of range is clamped.
+ */
+function sanitizeParametricCurve(raw: unknown, nodeId: string): ParametricCurveParams {
+  const out = defaultParametricCurve();
+  if (raw === undefined) return out;
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) throw new Error(`${nodeId}.parametricCurve must be an object`);
+  for (const key of PARAMETRIC_KEYS) {
+    const v = (raw as Record<string, unknown>)[key];
+    if (v === undefined) continue;
+    if (typeof v !== 'number' || !Number.isFinite(v)) throw new Error(`${nodeId}.parametricCurve.${key} must be a finite number`);
+    out[key] = v;
+  }
+  return clampParametricCurve(out);
 }
 
 /** Smallest `${prefix}-N` (N ≥ 1) not taken by any node or edge id. */
@@ -1351,15 +1589,19 @@ export interface RenderPlan {
    * texture for both, which IS "show the upstream thumb" with no special
    * casing. A node NOT reachable from the resolved output (a disconnected
    * branch) has no entry at all — the UI shows a placeholder for those.
+   * Reroute nodes never have an entry (they have no preview of their own).
    */
   nodeSteps: Record<string, number>;
   /**
-   * Present only when the input node's geometry is non-identity (crop and/or
-   * straighten). When present, the renderer resamples the source into a BASE
-   * texture of dims (round(crop.w*srcW), round(crop.h*srcH)) before running
-   * `steps` — absent means zero added cost, bit-exact pass-through.
+   * Present only when the input node's geometry is non-identity (crop,
+   * straighten, orientation and/or perspective). When present, the renderer
+   * resamples the source into a BASE texture of dims (round(crop.w*srcW),
+   * round(crop.h*srcH)) before running `steps` — absent means zero added
+   * cost, bit-exact pass-through. `perspective` is the raw slider values,
+   * present only when non-zero; k is built from them by perspective.ts's
+   * perspectiveK (the only place that builds it) against the oriented dims.
    */
-  geometry?: { angleRad: number; crop: GeometryCrop; orientation: GeometryOrientation };
+  geometry?: { angleRad: number; crop: GeometryCrop; orientation: GeometryOrientation; perspective?: GeometryPerspective };
   /**
    * Present only when the input node's lens corrections are non-identity.
    * Folded into the SAME resample pass as `geometry` (one resample, not two)
@@ -1415,6 +1657,14 @@ export interface CompileContext {
    * pre-fix-① behavior exactly.
    */
   wbColorMatrixCorrection?: readonly number[] | null;
+  /**
+   * This photo's dehaze strength multiplier (color/dehazeAdaptation.ts). A
+   * function, called only when a Develop node has dehaze ≠ 0, so a photo
+   * nobody dehazes is never measured. Omitted = the open photo's when `wb`
+   * says the caller plans the open photo, otherwise the neutral 1 (validation,
+   * filmstrip thumbnails).
+   */
+  dehazeAdaptation?: () => number;
   /**
    * LUT import node (docs/brief-bank/lut-import-node.md): parsed .cube
    * tables, keyed by the SAME raw (as-authored) `lut.path` string a 'lut'
@@ -1504,10 +1754,29 @@ export function buildPlan(doc: GraphDoc, ctx?: CompileContext): RenderPlan {
     orientedForAnchor ? maskShapeAnchorToOutput(shape, geometry, orientedForAnchor.width, orientedForAnchor.height) : shape;
   const toOutputSpot = (spot: Spot) =>
     orientedForAnchor ? spotAnchorToOutput(spot, geometry, orientedForAnchor.width, orientedForAnchor.height) : spot;
+  // Non-zero perspective: the map is projective, so radial/linear masks and
+  // spots are NOT converted — their `-persp` passes evaluate the stored
+  // anchor-space shapes per pixel through this map (anchorSpace.ts,
+  // maskNode.ts, spotsNode.ts). Null at zero perspective or without source
+  // dims (thumbnails), which keeps today's passes byte for byte.
+  const perspMap = orientedForAnchor ? anchorPerspectiveMap(geometry, orientedForAnchor.width, orientedForAnchor.height) : null;
 
   const steps: PlanStep[] = [];
   const memo = new Map<string, number>();
   const visiting = new Set<string>();
+
+  /** First non-reroute node up a chain of reroutes from `id` (`id` itself when not a reroute); cycles and dangling reroutes are reported by resolve(). */
+  const maskOriginId = (id: string): string => {
+    let cur = id;
+    const seen = new Set<string>();
+    while (byId.get(cur)?.kind === REROUTE_KIND && !seen.has(cur)) {
+      seen.add(cur);
+      const ins = incoming.get(cur) ?? [];
+      if (ins.length !== 1) break;
+      cur = ins[0]!.source;
+    }
+    return cur;
+  };
 
   const resolve = (id: string): number => {
     const known = memo.get(id);
@@ -1541,10 +1810,13 @@ export function buildPlan(doc: GraphDoc, ctx?: CompileContext): RenderPlan {
       // value would multiply by whatever that upstream pixel happens to be,
       // not by "no mask" (see srcMask's absent-vs-present contract in
       // cpuEvalPlan/the WGSL blend pass).
-      const maskNode = emask ? byId.get(emask.source) : undefined;
+      // A mask routed through reroute nodes is judged by the node at the
+      // start of the reroute chain — the reroutes themselves are
+      // transparent and never disabled (rerouteNode.ts).
+      const maskNode = emask ? byId.get(maskOriginId(emask.source)) : undefined;
       const srcMaskResolved = emask ? resolve(emask.source) : undefined;
       const srcMask = maskNode?.disabled ? undefined : srcMaskResolved;
-      const uniform = packBlendUniform(node.params ?? {});
+      const uniform = packBlendUniform(node.params ?? {}, nodeBlendMode(node));
       if (node.disabled || uniform[0] === 0) {
         // Bypassed, or amount 0 = pure input a — identity, no step (mix(a,b,mask*0)=a regardless of the mask)
         index = srcA;
@@ -1566,7 +1838,9 @@ export function buildPlan(doc: GraphDoc, ctx?: CompileContext): RenderPlan {
     } else {
       if (ins.length !== 1) throw new Error(`node ${id} needs exactly one input (has ${ins.length})`);
       const src = resolve(ins[0]!.source);
-      if (node.kind === 'output') {
+      if (node.kind === 'output' || node.kind === REROUTE_KIND) {
+        // A reroute is transparent (rerouteNode.ts): no step, ever — not even
+        // when a hand-edited file marks it disabled.
         index = src;
       } else if (node.disabled) {
         // Bypass toggle (node bypass feature): every 1-in/1-out chain kind
@@ -1627,7 +1901,15 @@ export function buildPlan(doc: GraphDoc, ctx?: CompileContext): RenderPlan {
               : ctx?.wbColorMatrixCorrection
                 ? bakeWbCorrectedLattice(ctx?.cameraModel, profileForModel(ctx?.cameraModel), ctx.wbColorMatrixCorrection)
                 : profileForModel(ctx?.cameraModel);
-        const compiled = compileDevelop(params, wbGains, renderScale, lattice, profileDomain(source));
+        const dehazeAdaptation =
+          params.effects.dehaze === 0
+            ? DEHAZE_NEUTRAL_ADAPTATION
+            : ctx?.dehazeAdaptation
+              ? ctx.dehazeAdaptation()
+              : ctx?.wb
+                ? openPhotoDehazeAdaptation()
+                : DEHAZE_NEUTRAL_ADAPTATION;
+        const compiled = compileDevelop(params, wbGains, renderScale, lattice, profileDomain(source), dehazeAdaptation);
         if (compiled.passes.length === 0) {
           index = src; // untouched Develop = bit-exact pass-through
         } else {
@@ -1644,17 +1926,38 @@ export function buildPlan(doc: GraphDoc, ctx?: CompileContext): RenderPlan {
         // input (`src`) is read only for frame-size context by the shader/
         // CPU mirror; its color is ignored entirely.
         const shapes = node.mask?.shapes ?? defaultMaskParams().shapes;
-        // Convert the STORED anchor-space shape into the output frame the pass
-        // evaluates in; the GPU uniform AND the CPU mirror both use this same
-        // converted shape, so the GPU/CPU parity check stays green untouched.
-        const shape = toOutputMaskShape(shapes[0] ?? defaultMaskParams().shapes[0]!);
-        steps.push({
-          nodeId: id,
-          type: 'passes',
-          passes: [{ shaderId: 'mask/analytic', wgsl: MASK_WGSL, uniforms: packMaskUniform(shape).buffer as ArrayBuffer }],
-          src,
-          cpu: (px, x, y, w, h) => cpuMaskShape(shape, px, x, y, w, h),
-        });
+        const stored = shapes[0] ?? defaultMaskParams().shapes[0]!;
+        if (perspMap && stored.type !== 'colorKey') {
+          // Perspective: the STORED anchor-space shape goes to the pass as is,
+          // evaluated per pixel in anchor space (maskNode.ts's
+          // MASK_PERSP_WGSL); the CPU mirror takes the same path.
+          const persp = { uvToAnchor: perspMap.uvToAnchor, W: perspMap.W, H: perspMap.H };
+          steps.push({
+            nodeId: id,
+            type: 'passes',
+            passes: [
+              {
+                shaderId: 'mask/analytic-persp',
+                wgsl: MASK_PERSP_WGSL,
+                uniforms: packMaskPerspUniform(stored, persp).buffer as ArrayBuffer,
+              },
+            ],
+            src,
+            cpu: (px, x, y, w, h) => cpuMaskShape(stored, px, x, y, w, h, persp),
+          });
+        } else {
+          // Convert the STORED anchor-space shape into the output frame the pass
+          // evaluates in; the GPU uniform AND the CPU mirror both use this same
+          // converted shape, so the GPU/CPU parity check stays green untouched.
+          const shape = toOutputMaskShape(stored);
+          steps.push({
+            nodeId: id,
+            type: 'passes',
+            passes: [{ shaderId: 'mask/analytic', wgsl: MASK_WGSL, uniforms: packMaskUniform(shape).buffer as ArrayBuffer }],
+            src,
+            cpu: (px, x, y, w, h) => cpuMaskShape(shape, px, x, y, w, h),
+          });
+        }
         index = steps.length - 1;
       } else if (node.kind === SPOTS_KIND) {
         // Spot removal (task #50): empty list = bit-exact pass-through, same
@@ -1668,17 +1971,21 @@ export function buildPlan(doc: GraphDoc, ctx?: CompileContext): RenderPlan {
           index = src;
         } else {
           // Stored in anchor space; convert each spot into the output frame the
-          // pass evaluates in (see the mask branch above / anchorSpace.ts).
-          const outSpots = spotsParams.spots.map(toOutputSpot);
-          steps.push({
-            nodeId: id,
-            type: 'passes',
-            passes: [
-              { shaderId: 'spots/clone', wgsl: SPOTS_WGSL, uniforms: packSpotsUniform(outSpots).buffer as ArrayBuffer },
-            ],
-            src,
-            cpu: null,
-          });
+          // pass evaluates in (see the mask branch above / anchorSpace.ts) —
+          // or, under perspective, hand the stored spots and the map to the
+          // per-pixel anchor-space pass (spotsNode.ts's SPOTS_PERSP_WGSL).
+          const pass = perspMap
+            ? {
+                shaderId: 'spots/clone-persp',
+                wgsl: SPOTS_PERSP_WGSL,
+                uniforms: packSpotsPerspUniform(spotsParams.spots, perspMap).buffer as ArrayBuffer,
+              }
+            : {
+                shaderId: 'spots/clone',
+                wgsl: SPOTS_WGSL,
+                uniforms: packSpotsUniform(spotsParams.spots.map(toOutputSpot)).buffer as ArrayBuffer,
+              };
+          steps.push({ nodeId: id, type: 'passes', passes: [pass], src, cpu: null });
           index = steps.length - 1;
         }
       } else if (node.kind === EXTERNAL_KIND) {
@@ -1829,13 +2136,20 @@ export function buildPlan(doc: GraphDoc, ctx?: CompileContext): RenderPlan {
   // inspectNodeId doc comment. Anything downstream of it is simply never
   // reached by resolve(), which is exactly "render up to node X".
   const targetId = ctx?.inspectNodeId !== undefined && byId.has(ctx.inspectNodeId) ? ctx.inspectNodeId : output.id;
-  const plan: RenderPlan = { steps, output: resolve(targetId), nodeSteps: Object.fromEntries(memo) };
+  const outputIndex = resolve(targetId);
+  // Reroutes get no thumbnail of their own (features-next.md D5), so they
+  // are left out of nodeSteps.
+  const nodeSteps = Object.fromEntries([...memo].filter(([id]) => byId.get(id)?.kind !== REROUTE_KIND));
+  const plan: RenderPlan = { steps, output: outputIndex, nodeSteps };
   if (!isIdentityGeometry(geometry)) {
     plan.geometry = {
       angleRad: (geometry.angle * Math.PI) / 180,
       crop: geometry.crop,
       orientation: geometry.orientation ?? defaultGeometryOrientation(),
     };
+    if (!isIdentityPerspective(geometry.perspective)) {
+      plan.geometry.perspective = { horizontal: geometry.perspective.horizontal, vertical: geometry.perspective.vertical };
+    }
   }
   const lens = inputNode.lens ?? defaultLensParams();
   // Emit plan.lens when the MANUAL fields are non-identity OR the embedded
@@ -1898,7 +2212,10 @@ export function cpuEvalPlan(plan: RenderPlan, px: Rgb, x: number, y: number, wid
       // strength); exactly today's mix(a,b,amount) otherwise.
       const t =
         step.srcMask !== undefined ? Math.min(Math.max(at(step.srcMask)[0] * step.uniform[0], 0), 1) : step.uniform[0];
-      outputs.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]);
+      // Non-normal blend mode (uniform.y, blendModes.ts): mix toward the
+      // W3C blend result instead of toward b — same as the WGSL blend pass.
+      const r = step.uniform[1] > 0.5 ? blendModeRgb(a, b, Math.round(step.uniform[1])) : b;
+      outputs.push([a[0] + (r[0] - a[0]) * t, a[1] + (r[1] - a[1]) * t, a[2] + (r[2] - a[2]) * t]);
     }
   }
   return at(plan.output);

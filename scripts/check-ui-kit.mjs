@@ -1,0 +1,45 @@
+#!/usr/bin/env node
+/**
+ * UI kit check (docs/spec/vernia-ui.md "共通" 1 and 2; the rules are in scripts/lib/uiKitCheck.mjs):
+ * no raw <button> / <input> / <select> and no vernia-ui import outside src/renderer/ui/kit/, and
+ * no hex / rgb() colour outside src/renderer/styles/tokens.css and src/renderer/ui/kit/theme.ts.
+ * Registered as a fast check in .harness/checks.sh.
+ */
+import { fileURLToPath } from 'node:url';
+import { checkFiles, listFiles } from './lib/uiKitCheck.mjs';
+
+/**
+ * Deliberate exceptions, each with its reason: { file, kind: 'elements' | 'imports' | 'colors',
+ * match?: RegExp on the source line (absent = every such line of the file), reason }.
+ * Only surfaces that are not parts (a handle on the photo, a curve point) and data / computed
+ * colours belong here (docs/design/silverbox.md).
+ */
+export const EXCEPTIONS = [
+  {
+    file: 'src/renderer/ui/Filmstrip.tsx',
+    kind: 'elements',
+    match: /<button ref=\{cellRef\}/,
+    reason: 'A filmstrip cell: the thumbnail itself is the button (a picture with badges, not a labelled part).',
+  },
+  {
+    file: 'src/renderer/ui/HistogramPanel.tsx',
+    kind: 'colors',
+    match: /fillCurve\(|fillStyle|strokeStyle|const colors =/,
+    reason: 'data colours of the histogram and scopes, painted on a 2D canvas (it cannot read CSS variables)',
+  },
+  {
+    file: 'src/renderer/styles/inspector.css',
+    kind: 'colors',
+    match: /radial-gradient\(circle, #808080|conic-gradient\(from 90deg/,
+    reason: 'the grading wheel: a hue circle over a neutral centre, the colours the drag picks',
+  },
+];
+
+const root = fileURLToPath(new URL('..', import.meta.url));
+const { failures } = checkFiles(root, listFiles(root), { exceptions: EXCEPTIONS });
+if (failures.length > 0) {
+  console.log(`check-ui-kit: ${failures.length} problem(s)\n`);
+  for (const f of failures) console.log(`FAIL ${f}\n`);
+  process.exit(1);
+}
+console.log('check-ui-kit: pass');

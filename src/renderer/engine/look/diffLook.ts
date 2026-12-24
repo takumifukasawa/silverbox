@@ -42,6 +42,9 @@
  *  - Node-kind MISMATCH at the same id (rare — an id reused for a different
  *    kind of node) is reported as a single "replaced" line rather than
  *    silently skipped or partially diffed.
+ *  - Reroute nodes (rerouteNode.ts) are dissolved on both sides before
+ *    anything is compared: like node positions they are layout, not look,
+ *    so adding, moving or removing one is not a difference.
  */
 import {
   DEVELOP_KIND,
@@ -54,6 +57,8 @@ import {
 import {
   GRADING_REGIONS,
   HSL_BANDS,
+  PARAMETRIC_REGIONS,
+  PARAMETRIC_SPLITS,
   type CurvePoints,
   type DevelopBasicParams,
   type DevelopParams,
@@ -64,6 +69,7 @@ import { MASK_KIND, type MaskShape } from '../graph/maskNode';
 import { SPOTS_KIND, type Spot } from '../graph/spotsNode';
 import { IMAGE_KIND } from '../graph/imageNode';
 import { EXTERNAL_KIND } from '../graph/externalNode';
+import { dissolveReroutes } from '../graph/rerouteNode';
 import type { CustomShaderParams } from '../graph/customShaderNode';
 import { BLEND_KIND, BLEND_PARAM_DEFS, CUSTOM_KIND, isOpKind, OPS, type OpParamDef } from '../graph/ops';
 
@@ -107,6 +113,12 @@ function numPush(out: string[], label: string, a: number, b: number): void {
 function boolPush(out: string[], label: string, a: boolean, b: boolean): void {
   if (a === b) return;
   out.push(`${label} ${fmtBool(a)} → ${fmtBool(b)}`);
+}
+
+/** Stored blend mode as diff text: absent/'' = 'normal'; a non-string (kept verbatim by the parser) as its JSON. */
+function fmtBlendMode(v: unknown): string {
+  if (v === undefined || v === '') return 'normal';
+  return typeof v === 'string' ? v : JSON.stringify(v);
 }
 
 function strPush(out: string[], label: string, a: string, b: string): void {
@@ -156,6 +168,7 @@ const EFFECTS_KEYS: (keyof EffectsParams)[] = [
   'texture',
   'grain',
   'grainSize',
+  'grainRoughness',
   'vignette',
   'vignetteMidpoint',
 ];
@@ -168,6 +181,9 @@ function diffDevelop(out: string[], id: string, a: DevelopParams, b: DevelopPara
   diffCurve(out, id, 'r', a.toneCurve.r, b.toneCurve.r);
   diffCurve(out, id, 'g', a.toneCurve.g, b.toneCurve.g);
   diffCurve(out, id, 'b', a.toneCurve.b, b.toneCurve.b);
+  for (const k of [...PARAMETRIC_REGIONS, ...PARAMETRIC_SPLITS]) {
+    numPush(out, `${id}: toneCurve.parametric.${k}`, a.toneCurve.parametric[k], b.toneCurve.parametric[k]);
+  }
 
   for (const band of HSL_BANDS) {
     const av = a.hsl[band];
@@ -211,6 +227,9 @@ function diffGeometry(out: string[], id: string, a: GraphNode['geometry'], b: Gr
   numPush(out, `${id}: geometry.angle`, a.angle, b.angle);
   numPush(out, `${id}: geometry.orientation.quarterTurns`, a.orientation.quarterTurns, b.orientation.quarterTurns);
   boolPush(out, `${id}: geometry.orientation.flipH`, a.orientation.flipH, b.orientation.flipH);
+  // Named after the on-disk sibling key (see graphDoc.ts's GeometryPerspective).
+  numPush(out, `${id}: perspective.vertical`, a.perspective.vertical, b.perspective.vertical);
+  numPush(out, `${id}: perspective.horizontal`, a.perspective.horizontal, b.perspective.horizontal);
 }
 
 function diffLens(out: string[], id: string, a: GraphNode['lens'], b: GraphNode['lens']): void {
@@ -338,7 +357,7 @@ function diffOutput(out: string[], id: string, a: GraphNode, b: GraphNode): void
   strPush(out, `${id}: name`, outputName(a), outputName(b));
   const ea = a.export ?? {};
   const eb = b.export ?? {};
-  const keys: (keyof ExportOverrides)[] = ['quality', 'maxDim', 'metadata', 'colorSpace'];
+  const keys: (keyof ExportOverrides)[] = ['quality', 'maxDim', 'metadata', 'colorSpace', 'sharpen'];
   for (const k of keys) {
     const av = ea[k];
     const bv = eb[k];
@@ -441,6 +460,7 @@ function diffNodeParams(out: string[], id: string, a: GraphNode, b: GraphNode): 
       return;
     case BLEND_KIND:
       diffParamDefs(out, id, BLEND_PARAM_DEFS, a.params ?? {}, b.params ?? {});
+      strPush(out, `${id}: blendMode`, fmtBlendMode(a.blendMode), fmtBlendMode(b.blendMode));
       return;
     default:
       if (isOpKind(a.kind)) diffParamDefs(out, id, OPS[a.kind].params, a.params ?? {}, b.params ?? {});
@@ -472,8 +492,10 @@ export function diffLook(a: SidecarDoc, b: SidecarDoc): string[] {
   if (a.rating !== b.rating) lines.push(`rating: ${fmtRating(a.rating)} → ${fmtRating(b.rating)}`);
   if (a.flag !== b.flag) lines.push(`flag: ${fmtFlag(a.flag)} → ${fmtFlag(b.flag)}`);
 
-  const aNodes = a.graph.nodes;
-  const bNodes = b.graph.nodes;
+  const aGraph = dissolveReroutes(a.graph);
+  const bGraph = dissolveReroutes(b.graph);
+  const aNodes = aGraph.nodes;
+  const bNodes = bGraph.nodes;
   const bById = new Map(bNodes.map((n) => [n.id, n]));
   const aIds = new Set(aNodes.map((n) => n.id));
 
@@ -496,8 +518,8 @@ export function diffLook(a: SidecarDoc, b: SidecarDoc): string[] {
   if (added.length > 0) lines.push(`added: ${added.map((n) => `${n.id} (${describeAddedDetail(n)})`).join(' + ')}`);
   if (removed.length > 0) lines.push(`removed: ${removed.map((n) => `${n.id} (${describeAddedDetail(n)})`).join(' + ')}`);
 
-  const aEdgeSigs = new Map(a.graph.edges.map((e) => [edgeSig(e), e]));
-  const bEdgeSigs = new Map(b.graph.edges.map((e) => [edgeSig(e), e]));
+  const aEdgeSigs = new Map(aGraph.edges.map((e) => [edgeSig(e), e]));
+  const bEdgeSigs = new Map(bGraph.edges.map((e) => [edgeSig(e), e]));
   for (const [sig, e] of aEdgeSigs) {
     if (!bEdgeSigs.has(sig)) lines.push(`unwired: ${edgeLabel(e)}`);
   }

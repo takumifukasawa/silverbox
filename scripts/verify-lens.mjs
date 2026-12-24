@@ -15,6 +15,7 @@ import { existsSync, unlinkSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { _electron as electron } from 'playwright';
 import { ensureTestProjectEnv, lookPathFor } from './lib/testProject.mjs';
+import { dragNumber, numberField } from './lib/ui.mjs';
 
 // never steal focus while the suite runs (see testMode in src/main/index.ts)
 process.env.SILVERBOX_TEST = '1';
@@ -62,7 +63,7 @@ try {
   await page.evaluate((p) => {
     void window.__openImageByPath(p);
   }, ARW_PATH);
-  await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', { timeout: 120_000 });
+  await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', null, { timeout: 120_000 });
 
   const gpuMean = () => page.evaluate(() => window.__debug.readbackMean());
   const cpuMean = () => page.evaluate(() => window.__debug.cpuReferenceMean());
@@ -128,7 +129,7 @@ try {
   // the canvas starts at the browser's default 300×150 until the first
   // render lands — histogramState() only turns non-null after that render's
   // debounced stats() call, so it is a reliable "first frame is up" signal
-  await page.waitForFunction(() => window.__debug.histogramState() !== null, { timeout: 15_000 });
+  await page.waitForFunction(() => window.__debug.histogramState() !== null, null, { timeout: 30_000 });
   const baselineDims = await outputDims();
   const baselineMean = await gpuMean();
   const baselineCpu = await cpuMean();
@@ -230,14 +231,11 @@ try {
     (await lensSection.locator('.param-row').count()) === 4,
     await lensSection.locator('.param-row').count()
   );
-  const distortionSlider = lensSection.locator('.param-row').first().locator('input[type="range"]');
-  await distortionSlider.scrollIntoViewIfNeeded();
-  const box = await distortionSlider.boundingBox();
+  const distortionRow = lensSection.locator('.param-row').first();
+  await numberField(distortionRow).scrollIntoViewIfNeeded();
+  const distortionWidth = (await numberField(distortionRow).boundingBox()).width;
   const pastBefore = await historyPast();
-  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
-  await page.mouse.down();
-  await page.mouse.move(box.x + box.width * 0.85, box.y + box.height / 2, { steps: 6 });
-  await page.mouse.up();
+  await dragNumber(page, distortionRow, distortionWidth * 0.35, { steps: 6 });
   const draggedDistortion = (await lensState()).distortion;
   check('slider drag sets a positive distortion', draggedDistortion > 0, draggedDistortion);
   check('one slider drag = one undo entry', (await historyPast()) === pastBefore + 1, {
@@ -250,11 +248,11 @@ try {
   await setLens({ distortion: 35, caRed: -20, caBlue: 15, vignette: 60 });
   const edited = await gpuMean();
   await page.keyboard.press('Meta+s');
-  await page.waitForFunction(() => !window.__debug.graphDirty(), { timeout: 10_000 });
+  await page.waitForFunction(() => !window.__debug.graphDirty(), null, { timeout: 30_000 });
   await page.evaluate((p) => {
     void window.__openImageByPath(p);
   }, ARW_PATH);
-  await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', { timeout: 120_000 });
+  await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', null, { timeout: 120_000 });
   const restoredLens = await lensState();
   check(
     'reopen restores the lens values',

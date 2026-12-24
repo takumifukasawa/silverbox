@@ -59,7 +59,7 @@ try {
   await page.evaluate((p) => {
     void window.__openImageByPath(p);
   }, ARW_PATH);
-  await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', { timeout: 120_000 });
+  await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', null, { timeout: 120_000 });
   const neutral = await page.evaluate(() => window.__debug.readbackMean());
   const gpuMean = () => page.evaluate(() => window.__debug.readbackMean());
 
@@ -157,7 +157,7 @@ try {
     await page.evaluate((p) => {
       void window.__openImageByPath(p);
     }, ARW_PATH);
-    await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', { timeout: 120_000 });
+    await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', null, { timeout: 120_000 });
 
     // Arm a fast in-page poller BEFORE firing the switch: samples
     // imageState().status, flickerGateState(), and the container's actual
@@ -177,7 +177,7 @@ try {
     await page.evaluate((p) => {
       void window.__openImageByPath(p);
     }, SWITCH_B_PATH);
-    await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', { timeout: 120_000 });
+    await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', null, { timeout: 120_000 });
     // Wait for the gate to ACTUALLY settle (pendingSwitch false) and the
     // container to ACTUALLY become visible, rather than a fixed sleep — a
     // fixed wait races pool contention (this exact check FAILED with a
@@ -192,7 +192,7 @@ try {
         const visible = container ? getComputedStyle(container).visibility === 'visible' : false;
         return visible && window.__debug?.flickerGateState().pendingSwitch === false;
       },
-      { timeout: 20_000 }
+      null, { timeout: 30_000 }
     );
     // Confirmed directly (not via the 2ms interval log): under heavy pool
     // contention Chromium can throttle/delay a page's OWN setInterval enough

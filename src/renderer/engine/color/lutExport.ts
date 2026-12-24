@@ -42,7 +42,9 @@
  * factor is sampled at a per-pixel position, which a position-independent
  * LUT fundamentally cannot represent. Detected explicitly (`step.srcMask !==
  * undefined`) and bypassed to its 'a' input (the masked adjustment is
- * skipped entirely), per the brief.
+ * skipped entirely), per the brief. An UNmasked blend bakes whatever blend
+ * mode it carries (blendModes.ts) — the mode is part of cpuEvalPlan's inline
+ * blend, so no special case is needed here.
  */
 import {
   buildPlan,
@@ -59,7 +61,9 @@ import { SPOTS_KIND } from '../graph/spotsNode';
 import { IMAGE_KIND } from '../graph/imageNode';
 import { EXTERNAL_KIND } from '../graph/externalNode';
 import { lutTableCache } from '../graph/lutSource';
+import { dissolveReroutes } from '../graph/rerouteNode';
 import type { WbModel } from './whiteBalance';
+import { openPhotoDehazeAdaptation } from './dehazeAdaptation';
 import { srgbDecode, srgbEncode } from './srgb';
 import { SRGB_TO_WORK, WORK_TO_SRGB } from './workingSpace';
 
@@ -110,7 +114,9 @@ const LUT_REFERENCE_POS = { x: 500, y: 500, width: 1000, height: 1000 };
  * fixed-point in one shot.
  */
 function reduceGraphForLut(doc: GraphDoc, ctx: CompileContext): { doc: GraphDoc; skipped: string[] } {
-  let working = doc;
+  // Reroutes are transparent (rerouteNode.ts); dropping them first lets the
+  // bypass/closure rules below walk real producer → consumer edges only.
+  let working = dissolveReroutes(doc);
   const skipped: string[] = [];
   for (let pass = 0; pass < 4; pass++) {
     const plan = buildPlan(working, ctx);
@@ -388,9 +394,10 @@ vec3 applyLut(sampler2D lut, vec3 srgb) {
 
 /**
  * Build every LUT deliverable (task #33) for `doc`'s active output. Pure
- * function of the graph + the per-image WB model — no decoded pixels needed
- * at all, since a LUT captures the color TRANSFORM, not any one image's
- * content. `outputId` mirrors exportImage's rule (undefined = the doc's
+ * function of the graph + the per-image WB model + the open photo's dehaze
+ * strength (dehazeAdaptation.ts) — no other pixel content is needed, since a
+ * LUT captures the color TRANSFORM. With dehaze ≠ 0 the LUT therefore carries
+ * the strength of the photo it was exported from. `outputId` mirrors exportImage's rule (undefined = the doc's
  * first output); `name` becomes the .cube TITLE and the webgl comment.
  *
  * LUT import node (docs/brief-bank/lut-import-node.md): a chain containing
@@ -409,7 +416,7 @@ vec3 applyLut(sampler2D lut, vec3 srgb) {
  * branch), not a skip/failure.
  */
 export function buildLutExport(doc: GraphDoc, wb: WbModel, outputId: string | undefined, name: string): LutExportResult {
-  const ctx: CompileContext = { wb, renderScale: 1, outputId, lutTables: lutTableCache() };
+  const ctx: CompileContext = { wb, renderScale: 1, outputId, lutTables: lutTableCache(), dehazeAdaptation: openPhotoDehazeAdaptation };
   const { doc: reducedDoc, skipped } = reduceGraphForLut(doc, ctx);
   const plan = buildPlan(reducedDoc, ctx);
   return {

@@ -2,8 +2,12 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import {
   buildSpotPreviewDoc,
   findActiveSpotsNodeId,
+  notePreviewImageFailed,
+  notePreviewImagePosted,
+  notePreviewRendererFailed,
   openingPreviewRevocationLog,
   releaseOpeningPreviewUrl,
+  externalCommandDocKey,
   useAppStore,
 } from '../store/appStore';
 import { getThumbnail, plainThumbnailUrlFor, thumbnailRevocationLog } from '../engine/thumbnail/thumbnailCache';
@@ -11,6 +15,7 @@ import { nodeThumbRevocationLog, updateNodeThumbs } from '../engine/thumbnail/no
 import { srgbDecode, srgbEncode } from '../engine/color/srgb';
 import { SRGB_TO_WORK, WORK_TO_SRGB, WORKING_LUMA, WORKING_SPACE_ID } from '../engine/color/workingSpace';
 import { decodeWorkerCallCount, loadImage } from '../engine/decoder/imageLoader';
+import type { PreparedImage } from '../engine/decoder/decodeWorker';
 import { solveNeutralWb } from '../engine/color/whiteBalance';
 import { DECODE_OUTPUT_COLOR, isRawFileName } from '../engine/decoder/librawDecoder';
 import { RenderWorkerClient } from '../engine/gpu/renderClient';
@@ -20,10 +25,10 @@ import {
   cpuEvalPlan,
   defaultGeometryOrientation,
   defaultGeometryParams,
+  defaultGeometryPerspective,
   defaultLensParams,
   DEVELOP_KIND,
   isIdentityGeometry,
-  nodeLabel,
   orientedDims,
   outputName,
   planHasCpuReference,
@@ -33,11 +38,17 @@ import {
   type LensParams,
 } from '../engine/graph/graphDoc';
 import {
+  anchorPointBeside,
+  anchorRadiusThrough,
+  hasPerspective,
   maskShapeOutputToAnchor,
+  outputPointerToAnchor,
   outputRadiusToAnchor,
-  outputToAnchor,
 } from '../engine/graph/anchorSpace';
 import { useCanvasViewport, type ViewportState } from './useCanvasViewport';
+import { useCompareViewStore } from '../store/compareViewStore';
+import { useProofViewStore } from '../store/proofViewStore';
+import { WipeDivider } from './WipeDivider';
 import { HistogramPanel } from './HistogramPanel';
 import { CropOverlay } from './CropOverlay';
 import { MaskOverlay } from './MaskOverlay';
@@ -68,14 +79,18 @@ import { handleDenoiseRunRequest } from '../engine/graph/denoiseNodeRunner';
 import { LUT_KIND } from '../engine/graph/lutNode';
 import { defaultLocalToneParams, LOCALTONE_KIND } from '../engine/graph/localToneNode';
 import { lutSourceDecodeCount, lutTableCache, syncLutSources } from '../engine/graph/lutSource';
-import { SpotOverlay } from './SpotOverlay';
+import { releaseFieldFocus, SpotOverlay } from './SpotOverlay';
 import { SpotDrawOverlay } from './SpotDrawOverlay';
 import { SpotBrushCursor } from './SpotBrushCursor';
 import { cpuRgb2hsl } from '../engine/graph/developOps';
 import { isDevelopFamily, isKnownFamilyId, type PresetFamilyId } from '../engine/graph/presetFamilies';
 import { parsePresetFile } from '../engine/graph/presetDoc';
 import { isTextEntry } from './textEntry';
+import { nodeName } from './nodeText';
+import { useText } from '../i18n';
+import { Button, controlOwnsKey, IconButton, modalBlocksShortcut } from './kit';
 import { PixelLoupe, type LoupePoint } from './PixelLoupe';
+import { ProofControls } from './ProofControls';
 import { localToImagePixel } from './loupeGeometry';
 import type { BaseToneId } from '../engine/color/baseTone';
 import type { ExportColorSpace, ExportMetadataPolicy, Settings } from '../../../shared/ipc';
@@ -219,6 +234,23 @@ declare global {
        * image/renderer. Async (a one-shot render).
        */
       developedForFit(maxDim: number): Promise<{ rgb: number[]; width: number; height: number } | null>;
+      /**
+       * Verify-only (scripts/verify-readback16.mjs): render the CURRENT graph
+       * through the export path — renderToPixels (`bits: 8`, RGBA8) or
+       * renderToPixels16 (`bits: 16`, packed RGB u16) — over a fresh decode
+       * of the open photo (or of the file at `path`, decoded without
+       * opening it) at `longEdge` (default full resolution), or over `image`
+       * (linear RGBA float) when given. Rejects with the render's own error.
+       */
+      exportPixelsForVerify(opts: {
+        bits: 8 | 16;
+        colorSpace: ExportColorSpace;
+        longEdge?: number;
+        path?: string;
+        image?: { data: Float32Array; width: number; height: number };
+        maxBandBytes?: number;
+        faultAtBand?: number;
+      }): Promise<{ data: Uint8ClampedArray | Uint16Array; width: number; height: number }>;
       /** Capture make/model of the current image (fit-base-curve + base-curve verify); null for a JPEG or non-Sony RAW. */
       captureInfo(): { cameraMake: string | null; cameraModel: string | null } | null;
       /** Working-space identity + the decode's libraw output color (verify:cst). */
@@ -507,6 +539,17 @@ function usePlanDoc(doc: GraphDoc): GraphDoc {
  */
 const COMPARE_PANE_SCALE = 1;
 
+/** Height (px) of the two-row crop bar, until CropOverlay reports the measured one. */
+const CROP_BAR_HEIGHT = 57;
+
+/**
+ * What crop mode keeps free besides that height: the bar's 10px bottom offset
+ * plus 56px for the corner rotate zones. A zone reaches 62px below the rect
+ * (canvas.css: centre 41px out + half of 42px) but is drawn at the view's
+ * scale, so 56px covers it up to a fit scale of 0.9.
+ */
+const CROP_BAR_CLEARANCE = 66;
+
 /** Long-edge target (px) for every node-graph thumbnail (per-node-preview pack, tier 1) — a UE-material-editor-style ~64px preview, cheap at this size (see graphRenderer.ts's THUMBNAIL_SHADER). */
 const NODE_THUMBNAIL_LONG_EDGE = 64;
 /** Debounce (ms) after the LAST render before thumbnails refresh — never per-slider-tick (see this file's thumbnail-timer effect below). */
@@ -529,6 +572,7 @@ function workToSrgb(rgb: readonly [number, number, number]): [number, number, nu
  * implementations and the same exit transform.
  */
 export function CanvasView() {
+  const t = useText('canvas');
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const clientRef = useRef<RenderWorkerClient | null>(null);
@@ -539,6 +583,8 @@ export function CanvasView() {
   // only, and `view` (below) is applied to BOTH canvases' transforms.
   const compareCanvasRef = useRef<HTMLCanvasElement>(null);
   const lastImageRef = useRef<unknown>(null);
+  /** The main surface has presented a frame since its client was created (see the error handler below). */
+  const framePresentedRef = useRef(false);
   // --- Flicker fix (NG investigation, 2026-07-17: "A flashes back mid-switch") ---
   //
   // Repro (confirmed with timestamped instrumentation before this fix):
@@ -699,6 +745,9 @@ export function CanvasView() {
   const toggleGrayscaleView = useAppStore((s) => s.toggleGrayscaleView);
   const compareMode = useAppStore((s) => s.compareMode);
   const compareOutputId = useAppStore((s) => s.compareOutputId);
+  const compareLayout = useCompareViewStore((s) => s.layout);
+  const wipePosition = useCompareViewStore((s) => s.wipePosition);
+  const proof = useProofViewStore((s) => s.proof);
   // Sidecar visual diff's "Compare visually" (git-native completion brief
   // §1): a transient whole-graph override for pane B — see appStore.ts's
   // compareDocOverride doc comment. Takes priority over the ordinary
@@ -720,7 +769,7 @@ export function CanvasView() {
   const maskOverlay = useAppStore((s) => s.maskOverlay);
   const selectedNode = graph.nodes.find((n) => n.id === selectedNodeId);
   const selectedMaskNode = selectedNode?.kind === MASK_KIND ? selectedNode : undefined;
-  // Inspect mode (per-node-preview pack, tier 2) badge label — nodeLabel is
+  // Inspect mode (per-node-preview pack, tier 2) badge label — nodeName is
   // the SAME helper NodeEditorPanel's node bodies use, so the two never say
   // different things about the same node.
   const inspectedNode = inspectNodeId ? graph.nodes.find((n) => n.id === inspectNodeId) : undefined;
@@ -749,8 +798,9 @@ export function CanvasView() {
   // Crop mode previews the FULL (uncropped) straightened frame — the overlay
   // lets you re-adjust the crop rect against the whole image — so force crop
   // back to identity for RENDERING only; the true crop committed in the graph
-  // is untouched and takes over once cropMode exits (Done). Angle AND
-  // orientation stay live so straighten/rotate/flip are visible while cropping.
+  // is untouched and takes over once cropMode exits (Done). Angle,
+  // orientation AND perspective stay live so straighten/rotate/flip/keystone
+  // are visible while cropping.
   const graphForBuild =
     cropMode && image
       ? {
@@ -763,6 +813,7 @@ export function CanvasView() {
                     crop: { x: 0, y: 0, w: 1, h: 1 },
                     angle: n.geometry?.angle ?? 0,
                     orientation: n.geometry?.orientation ?? defaultGeometryOrientation(),
+                    perspective: n.geometry?.perspective ?? defaultGeometryPerspective(),
                   },
                 }
               : n
@@ -793,19 +844,20 @@ export function CanvasView() {
   // see NodeEditorPanel.tsx). planDoc keeps the SAME reference across such
   // edits; it — not graphForBuild directly — drives the render effect below.
   const planDoc = usePlanDoc(graphForBuild);
+  const [cropBarHeight, setCropBarHeight] = useState(CROP_BAR_HEIGHT);
   const { view, fit, fitAnimated, oneToOne, setViewFree } = useCanvasViewport(
     containerRef,
     outputDims,
     wbPicking || colorKeyPicking || maskDrawMode !== null || spotMode,
     spotMode, // spot mode repurposes the wheel to adjust brush radius (see the dedicated wheel listener below)
     // Crop mode reserves the floating .crop-controls bar's footprint PLUS
-    // the rotate-zone overhang: the bar band is ~48px (bottom 10 + ~38 bar),
-    // and the corner rotate zones hang ~40px OUTSIDE the crop rect — a
-    // bottom-edge crop's S handles AND its SE/SW rotate zones must both
-    // clear the bar's higher-z hit area (verify-crop caught each in turn:
-    // first the SE ratio-lock handle at 56px of inset, then the SE rotate
-    // zone once the smaller image put it inside the bar's horizontal span).
-    cropMode ? 96 : 0
+    // the rotate-zone overhang — a bottom-edge crop's S handles AND its
+    // SE/SW rotate zones must both clear the bar's higher-z hit area
+    // (verify-crop caught each in turn: first the SE ratio-lock handle at
+    // 56px of inset, then the SE rotate zone once the smaller image put it
+    // inside the bar's horizontal span). The bar's height is measured, since
+    // its rows wrap on a narrow canvas.
+    cropMode ? cropBarHeight + CROP_BAR_CLEARANCE : 0
   );
   const viewRef = useRef(view);
   viewRef.current = view;
@@ -919,7 +971,7 @@ export function CanvasView() {
     const onKeyDown = (ev: KeyboardEvent) => {
       if (ev.key !== '[' && ev.key !== ']') return;
       if (!useAppStore.getState().spotMode) return;
-      if (isTextEntry(ev.target)) return;
+      if (isTextEntry(ev.target) || controlOwnsKey(ev) || modalBlocksShortcut(ev)) return;
       ev.preventDefault();
       const factor = ev.key === ']' ? 1.1 : 1 / 1.1;
       const cursor = spotCursorRef.current;
@@ -1017,8 +1069,8 @@ export function CanvasView() {
   // committed state throughout the drag, not the in-progress heal.
   let spotPreviewDoc = planDoc;
   if (spotDraftActive && spotDraft && anchorDims) {
-    const dstA = outputToAnchor(spotDraft.dst.x, spotDraft.dst.y, inputGeometry, anchorDims.width, anchorDims.height);
-    const srcA = outputToAnchor(spotDraft.src.x, spotDraft.src.y, inputGeometry, anchorDims.width, anchorDims.height);
+    const dstA = outputPointerToAnchor(spotDraft.dst.x, spotDraft.dst.y, inputGeometry, anchorDims.width, anchorDims.height);
+    const srcA = outputPointerToAnchor(spotDraft.src.x, spotDraft.src.y, inputGeometry, anchorDims.width, anchorDims.height);
     const radiusA = outputRadiusToAnchor(spotBrushRadius, inputGeometry, anchorDims.width, anchorDims.height);
     const draftSpot = clampSpot({
       dx: dstA.x,
@@ -1044,18 +1096,29 @@ export function CanvasView() {
       // rejecting on the old single-thread path.
       if (!clientRef.current) {
         const client = new RenderWorkerClient(canvas);
-        client.setErrorHandler((message) => setGpuError(message));
+        client.setErrorHandler((message, kind) => {
+          setGpuError(message);
+          // An init failure before the main surface ever presented a frame
+          // is taken as the main renderer not starting: no render request
+          // will ever be answered, so a one-shot render waiting on one must
+          // end — see appStore.ts's notePreviewRendererFailed. (The compare
+          // surface inits in the same pass and reports through the same
+          // path; a frame presented afterwards clears the report.) A runtime
+          // failure leaves the renderer running; renderToPixels uploads its
+          // own source and reports its own failure.
+          if (kind === 'init' && !framePresentedRef.current) notePreviewRendererFailed(message);
+        });
         // External-tool hook node (task #41): the worker only knows WHAT to
         // run (readback + hash + debounce — see GraphRenderer.checkExternalNodes);
         // externalNodeRunner.ts owns the confirm gate + the actual IPC call.
-        // docKey (imagePath — falls back to 'unsaved' for a never-saved doc)
+        // The document's key (appStore.ts's externalCommandDocKey)
         // is read FRESH from the store at request time, not closed over here,
         // since this handler is registered once per canvas mount.
         client.setExternalRunRequestHandler((req) => {
           const s = useAppStore.getState();
           void handleExternalRunRequest(
             req,
-            s.imagePath ?? 'unsaved',
+            externalCommandDocKey(s),
             client,
             (nodeId, command) => useAppStore.getState().setExternalNodeNeedsConfirm(nodeId, command),
             (nodeId, ok, error) => {
@@ -1118,6 +1181,10 @@ export function CanvasView() {
           // gates this call, always true once any switch has settled) is a
           // no-op React bails out of without a re-render, so this costs
           // nothing on the hot per-edit path.
+          if (!framePresentedRef.current) {
+            framePresentedRef.current = true;
+            notePreviewRendererFailed(null);
+          }
           if (gen >= revealGenRef.current) {
             pendingSwitchRef.current = false;
             setPendingSwitch(false);
@@ -1135,6 +1202,10 @@ export function CanvasView() {
       if (isImageSwitch) {
         client.setImage(image);
         lastImageRef.current = image;
+        // A one-shot render (batch export, CLI) waits for this before it
+        // hands the worker this photo's LUT/image-node files — see
+        // appStore.ts's previewImageDelivered.
+        notePreviewImagePosted(image);
       }
       // Image node (composite/mask-by-another-file feature): decode any
       // referenced file THIS doc needs, lazily, cached per path — see
@@ -1201,6 +1272,7 @@ export function CanvasView() {
       // not reach across the transfer).
       if (outputDims) client.resize(outputDims.width, outputDims.height);
       client.viewMode = grayscaleView ? 'grayscale' : 'color';
+      client.proof = proof;
       // Before/After: show the unedited decode (readbacks follow, so the
       // histogram describes what is on screen — LR behavior); the worker
       // applies this same override after building its own plan. outputId
@@ -1321,7 +1393,12 @@ export function CanvasView() {
         }, NODE_THUMBNAIL_DEBOUNCE_MS);
       }
     } catch (err) {
-      setGpuError(err instanceof Error ? err.message : String(err));
+      const message = err instanceof Error ? err.message : String(err);
+      setGpuError(message);
+      // This pass threw before it posted its image (the client could not be
+      // created, or setImage threw): a one-shot render waiting for that post
+      // must end with this message — see appStore.ts's previewImageDelivered.
+      if (lastImageRef.current !== image) notePreviewImageFailed(image, message);
     }
   }, [
     image,
@@ -1331,6 +1408,7 @@ export function CanvasView() {
     wbModel,
     showBefore,
     grayscaleView,
+    proof,
     cropMode,
     spotMode,
     maskDrawMode,
@@ -1629,6 +1707,27 @@ export function CanvasView() {
           out[o + 2] = M[2][0] * sr + M[2][1] * sg + M[2][2] * sb;
         }
         return { rgb: out, width, height };
+      },
+      async exportPixelsForVerify(opts) {
+        const s = useAppStore.getState();
+        if (!s.renderer) throw new Error('no renderer');
+        let full: PreparedImage;
+        if (opts.image) {
+          const { data, width, height } = opts.image;
+          full = { data, width, height, fullWidth: width, fullHeight: height, flip: 0, decodeMs: 0 };
+        } else {
+          const path = opts.path ?? s.imagePath;
+          if (!path) throw new Error('no image open');
+          const bytes = await window.silverbox.readFile(path);
+          const kind = isRawFileName(path) ? 'raw' : 'jpg';
+          full = await loadImage(bytes, kind, opts.longEdge ?? Number.MAX_SAFE_INTEGER, s.settings.baselineExposureEV);
+        }
+        return opts.bits === 16
+          ? s.renderer.renderToPixels16(full, s.graph, 1, opts.colorSpace, undefined, true, {
+              maxBandBytes: opts.maxBandBytes,
+              faultAtBand: opts.faultAtBand,
+            })
+          : s.renderer.renderToPixels(full, s.graph, 1, opts.colorSpace, undefined, true);
       },
       captureInfo() {
         const image = useAppStore.getState().image;
@@ -2255,6 +2354,39 @@ export function CanvasView() {
     };
   };
 
+  /**
+   * The mask a draw gesture from `start` to `end` creates, in ANCHOR space.
+   * Gesture coords are in the OUTPUT frame (imagePointFromClient), so they are
+   * converted (no-op when geometry is identity — see anchorSpace.ts).
+   */
+  const drawnMaskShape = (mode: 'radial' | 'linear', start: { x: number; y: number }, end: { x: number; y: number }): MaskShape => {
+    const { width, height } = outputDims!;
+    const draggedPx = Math.hypot((end.x - start.x) * width, (end.y - start.y) * height);
+    const dragged = (p0: { x: number; y: number }, p1: { x: number; y: number }, radius: number): MaskShape =>
+      mode === 'radial'
+        ? { type: 'radial', mode: 'add', cx: p0.x, cy: p0.y, radius, feather: 0.5, invert: false }
+        : { type: 'linear', mode: 'add', x0: p0.x, y0: p0.y, x1: p1.x, y1: p1.y, feather: 0.3, invert: false };
+
+    let shape: MaskShape;
+    if (draggedPx >= 2) {
+      if (anchorDims && hasPerspective(inputGeometry)) {
+        // the shape on the PHOTO that the two pointer positions pick out: a
+        // circle whose outline passes under the pointer, an axis from end to end
+        const a = outputPointerToAnchor(start.x, start.y, inputGeometry, anchorDims.width, anchorDims.height);
+        const b = outputPointerToAnchor(end.x, end.y, inputGeometry, anchorDims.width, anchorDims.height);
+        return clampMaskShape(dragged(a, b, anchorRadiusThrough(a, b, anchorDims.width, anchorDims.height)));
+      }
+      shape = dragged(start, end, draggedPx / Math.max(width, height));
+    } else {
+      // no meaningful drag — a plain click
+      shape = mode === 'radial' ? { ...defaultRadialMaskShape(), cx: start.x, cy: start.y } : defaultLinearMaskShape();
+    }
+    shape = clampMaskShape(shape);
+    return anchorDims
+      ? clampMaskShape(maskShapeOutputToAnchor(shape, inputGeometry, anchorDims.width, anchorDims.height))
+      : shape;
+  };
+
   const handleMaskDrawPointerDown = (ev: React.PointerEvent<HTMLCanvasElement>) => {
     if (maskDrawMode === null || !outputDims) return;
     ev.preventDefault();
@@ -2274,36 +2406,7 @@ export function CanvasView() {
       setDrawGesture(null);
 
       const end = imagePointFromClient(e.clientX, e.clientY) ?? start;
-      const dxPx = (end.x - start.x) * outputDims.width;
-      const dyPx = (end.y - start.y) * outputDims.height;
-      const draggedPx = Math.hypot(dxPx, dyPx);
-      const clickOnly = draggedPx < 2; // no meaningful drag — a plain click
-
-      let shape: MaskShape;
-      if (mode === 'radial') {
-        shape = clickOnly
-          ? { ...defaultRadialMaskShape(), cx: start.x, cy: start.y }
-          : {
-              type: 'radial',
-              mode: 'add',
-              cx: start.x,
-              cy: start.y,
-              radius: draggedPx / Math.max(outputDims.width, outputDims.height),
-              feather: 0.5,
-              invert: false,
-            };
-      } else {
-        shape = clickOnly
-          ? defaultLinearMaskShape()
-          : { type: 'linear', mode: 'add', x0: start.x, y0: start.y, x1: end.x, y1: end.y, feather: 0.3, invert: false };
-      }
-      // Gesture coords are in the OUTPUT frame (imagePointFromClient); the
-      // store holds ANCHOR-space coords, so convert before writing (no-op when
-      // geometry is identity — see anchorSpace.ts).
-      const anchorShape = anchorDims
-        ? maskShapeOutputToAnchor(clampMaskShape(shape), inputGeometry, anchorDims.width, anchorDims.height)
-        : clampMaskShape(shape);
-      useAppStore.getState().addLocalAdjustmentWithShape(clampMaskShape(anchorShape));
+      useAppStore.getState().addLocalAdjustmentWithShape(drawnMaskShape(mode, start, end));
       setMaskDrawMode(null);
     };
     drawCleanupRef.current = () => {
@@ -2393,6 +2496,7 @@ export function CanvasView() {
   const handleSpotPointerDown = (ev: React.PointerEvent<HTMLCanvasElement>) => {
     if (!spotMode || !outputDims) return;
     ev.preventDefault();
+    releaseFieldFocus();
     const dst = imagePointFromClient(ev.clientX, ev.clientY);
     if (!dst) return;
     setSpotDraft({ dst, src: dst });
@@ -2414,19 +2518,19 @@ export function CanvasView() {
       const clickOnly = draggedPx < 2;
       const radius = useAppStore.getState().spotBrushRadius;
 
-      let src: { x: number; y: number };
-      if (clickOnly) {
-        const offsetPx = Math.max(8, radius * Math.max(outputDims.width, outputDims.height) * 1.5);
-        src = { x: dst.x + offsetPx / outputDims.width, y: dst.y };
-      } else {
-        src = end;
-      }
+      const offsetPx = Math.max(8, radius * Math.max(outputDims.width, outputDims.height) * 1.5);
+      const src = clickOnly ? { x: dst.x + offsetPx / outputDims.width, y: dst.y } : end;
       // dst/src/radius are OUTPUT-frame (imagePointFromClient + brush radius);
       // the store holds ANCHOR-space coords, so convert before committing
       // (no-op when geometry is identity — see anchorSpace.ts).
       if (anchorDims) {
-        const dstA = outputToAnchor(dst.x, dst.y, inputGeometry, anchorDims.width, anchorDims.height);
-        const srcA = outputToAnchor(src.x, src.y, inputGeometry, anchorDims.width, anchorDims.height);
+        const dstA = outputPointerToAnchor(dst.x, dst.y, inputGeometry, anchorDims.width, anchorDims.height);
+        // With perspective a click's source stays the same number of RADII beside
+        // the spot; the plain canvas offset would overlap it where the frame is enlarged.
+        const offsetA = outputRadiusToAnchor(offsetPx / Math.max(outputDims.width, outputDims.height), inputGeometry, anchorDims.width, anchorDims.height);
+        const srcA =
+          (clickOnly && anchorPointBeside(dstA.x, dstA.y, offsetA, inputGeometry, anchorDims.width, anchorDims.height)) ||
+          outputPointerToAnchor(src.x, src.y, inputGeometry, anchorDims.width, anchorDims.height);
         const radiusA = outputRadiusToAnchor(radius, inputGeometry, anchorDims.width, anchorDims.height);
         commitSpot(dstA, srcA, radiusA);
       } else {
@@ -2652,12 +2756,16 @@ export function CanvasView() {
     // layout effect resolves this before the browser actually paints.
     previewImgStyle = undefined;
   }
+  // Wipe layout: the compare pane covers the main one and is clipped to the
+  // left of the divider, so both canvases share one box and one transform.
+  const wipe = compareMode && compareLayout === 'wipe';
+  const split = compareMode && !wipe;
   return (
     <div className="canvas-view">
       <div className="canvas-panes">
         <div
           ref={containerRef}
-          className={`canvas-viewport${compareMode ? ' canvas-viewport--compare-swap' : ''}`}
+          className={`canvas-viewport${split ? ' canvas-viewport--compare-swap' : ''}`}
           style={{ visibility: overlayVisible ? 'hidden' : 'visible' }}
         >
           <canvas
@@ -2670,7 +2778,7 @@ export function CanvasView() {
             onPointerLeave={spotMode ? handleSpotPointerLeave : eyedropperArmed ? handleLoupePointerLeave : undefined}
             data-testid="canvas-view-canvas"
           />
-          {!overlayVisible && drawGesture && outputDims && (
+          {!overlayVisible && drawGesture && outputDims && anchorDims && (
             <MaskDrawOverlay
               mode={drawGesture.mode}
               start={drawGesture.start}
@@ -2678,6 +2786,10 @@ export function CanvasView() {
               view={view}
               canvasWidth={outputDims.width}
               canvasHeight={outputDims.height}
+              geometry={inputGeometry}
+              orientedWidth={anchorDims.width}
+              orientedHeight={anchorDims.height}
+              anchorShape={drawnMaskShape(drawGesture.mode, drawGesture.start, drawGesture.current)}
             />
           )}
           {!overlayVisible && !cropMode && selectedMaskNode && outputDims && anchorDims && (
@@ -2704,7 +2816,7 @@ export function CanvasView() {
               orientedHeight={anchorDims.height}
             />
           )}
-          {!overlayVisible && spotDraft && outputDims && (
+          {!overlayVisible && spotDraft && outputDims && anchorDims && (
             <SpotDrawOverlay
               dst={spotDraft.dst}
               src={spotDraft.src}
@@ -2712,27 +2824,38 @@ export function CanvasView() {
               view={view}
               canvasWidth={outputDims.width}
               canvasHeight={outputDims.height}
+              geometry={inputGeometry}
+              orientedWidth={anchorDims.width}
+              orientedHeight={anchorDims.height}
             />
           )}
           {/* Round-12 fix pack item 5: pre-placement brush-radius cursor —
               only while spot mode is active, the pointer is actually over the
               canvas (spotHoverPos), and no drag is in progress (spotDraft is
               null; SpotDrawOverlay above takes over once one starts). */}
-          {!overlayVisible && spotMode && !spotDraft && spotHoverPos && outputDims && (
+          {!overlayVisible && spotMode && !spotDraft && spotHoverPos && outputDims && anchorDims && (
             <SpotBrushCursor
               pos={spotHoverPos}
               radius={spotBrushRadius}
               view={view}
               canvasWidth={outputDims.width}
               canvasHeight={outputDims.height}
+              geometry={inputGeometry}
+              orientedWidth={anchorDims.width}
+              orientedHeight={anchorDims.height}
             />
           )}
           {!overlayVisible && eyedropperArmed && loupe && (
             <PixelLoupe source={canvasRef.current} point={loupe.point} bounds={loupe.bounds} />
           )}
           {!overlayVisible && compareMode && (
-            <div className="compare-pane-badge" data-testid="compare-pane-badge-main">
-              Current
+            <div
+              className="compare-pane-badge"
+              // Wipe: it rides just right of the divider (the top-right corner is the histogram's).
+              style={wipe ? { left: `calc(${wipePosition * 100}% + 10px)` } : undefined}
+              data-testid="compare-pane-badge-main"
+            >
+              {t.current}
             </div>
           )}
         </div>
@@ -2754,7 +2877,10 @@ export function CanvasView() {
             a child of its own pane, so it moves with it for free. */}
         {image && (
           <div
-            className={`canvas-compare-pane${compareMode ? ' canvas-compare-pane--compare-swap' : ' canvas-compare-pane--hidden'}`}
+            className={`canvas-compare-pane${
+              wipe ? ' canvas-compare-pane--wipe' : split ? ' canvas-compare-pane--compare-swap' : ' canvas-compare-pane--hidden'
+            }`}
+            style={wipe ? { clipPath: `inset(0 ${(1 - wipePosition) * 100}% 0 0)` } : undefined}
             data-testid="compare-pane"
           >
             <canvas
@@ -2765,11 +2891,12 @@ export function CanvasView() {
             />
             {!overlayVisible && compareMode && (
               <div className="compare-pane-badge" data-testid="compare-pane-badge">
-                {compareDocOverride ? 'Disk (sidecar diff)' : compareModeBNode ? outputName(compareModeBNode) : 'Before'}
+                {compareDocOverride ? t.diskDiff : compareModeBNode ? outputName(compareModeBNode) : t.before}
               </div>
             )}
           </div>
         )}
+        {!overlayVisible && wipe && <WipeDivider />}
       </div>
       {/* CropOverlay renders OUTSIDE .canvas-panes (which clips overflow to
           the zoomed/panned canvas via each pane's own .canvas-viewport)
@@ -2790,6 +2917,7 @@ export function CanvasView() {
           canvasWidth={outputDims.width}
           canvasHeight={outputDims.height}
           setViewFree={setViewFree}
+          onBarHeight={setCropBarHeight}
         />
       )}
       {/* Spot-mode brush-radius transient readout (round-10 fix pack item 7):
@@ -2809,7 +2937,7 @@ export function CanvasView() {
       {!overlayVisible && <HistogramPanel />}
       {!overlayVisible && showBefore && (
         <div className="before-badge" data-testid="before-badge">
-          Before
+          {t.before}
         </div>
       )}
       {/* Inspect mode (per-node-preview pack, tier 2): App.tsx's Escape chain
@@ -2818,42 +2946,44 @@ export function CanvasView() {
           of truth (setInspectNode(null)), three ways to reach it. */}
       {!overlayVisible && inspectedNode && (
         <div className="canvas-inspect-badge" data-testid="inspect-badge">
-          <span>Inspecting: {nodeLabel(inspectedNode, fileName)}</span>
-          <button
-            type="button"
-            className="canvas-inspect-exit"
+          <span>{t.inspecting(nodeName(inspectedNode, fileName))}</span>
+          <IconButton
+            variant="ghost"
+            label={t.stopInspecting}
             data-testid="inspect-exit"
             onClick={() => setInspectNode(null)}
-            title="Stop inspecting (Esc)"
           >
-            ×
-          </button>
+            <svg viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" aria-hidden="true">
+              <path d="M2 2l6 6M8 2l-6 6" />
+            </svg>
+          </IconButton>
         </div>
       )}
       {!overlayVisible && (
         <div className="canvas-controls">
-          <button
+          <Button
             onClick={toggleBefore}
             data-testid="view-before"
-            className={showBefore ? 'active' : undefined}
-            title="Show the unedited image (\)"
+            aria-pressed={showBefore}
+            tip={t.beforeTip}
           >
-            A/B
-          </button>
-          <button
+            {t.beforeButton}
+          </Button>
+          <Button
             onClick={toggleGrayscaleView}
             data-testid="view-grayscale"
-            className={grayscaleView ? 'active' : undefined}
-            title="Grayscale check view (G)"
+            aria-pressed={grayscaleView}
+            tip={t.grayscaleTip}
           >
-            BW
-          </button>
-          <button onClick={fit} data-testid="view-fit">
-            Fit
-          </button>
-          <button onClick={() => oneToOne()} data-testid="view-100">
+            {t.grayscale}
+          </Button>
+          <ProofControls />
+          <Button onClick={fit} data-testid="view-fit">
+            {t.fit}
+          </Button>
+          <Button onClick={() => oneToOne()} data-testid="view-100">
             100%
-          </button>
+          </Button>
           <span className="canvas-zoom-readout" data-testid="zoom-readout">
             {Math.round(view.scale * devicePixelRatio * 100)}%
           </span>
@@ -2874,7 +3004,7 @@ export function CanvasView() {
       {showOpeningPreview && frozenPreview && (
         <img
           src={frozenPreview.url}
-          alt="Camera preview"
+          alt={t.cameraPreview}
           className="opening-preview-overlay"
           data-testid="opening-preview-overlay"
           style={previewImgStyle}
@@ -2882,16 +3012,16 @@ export function CanvasView() {
       )}
       {showOpeningPreview && frozenPreview && (
         <div className="preview-badge" data-testid="preview-badge">
-          Preview
+          {t.preview}
         </div>
       )}
       {overlayVisible && (
         <div className="canvas-overlay">
           {gpuError !== null ? (
-            <span style={{ color: '#e06c75' }}>Render failed: {gpuError}</span>
+            <span className="canvas-error">{t.renderFailed(gpuError)}</span>
           ) : (
             <>
-              {imageStatus === 'idle' && <span>Open a RAW or JPEG file to start (⌘O / Open button)</span>}
+              {imageStatus === 'idle' && <span>{t.openHint}</span>}
               {imageStatus === 'loading' && (
                 // Round-10 fix pack item 4 ("decode… is easy to miss"): a
                 // pill with a spinner, not a bare word lost in the empty
@@ -2903,10 +3033,10 @@ export function CanvasView() {
                 // space of its own).
                 <div className="canvas-loading-chip" data-testid="canvas-loading-chip">
                   <span className="canvas-loading-spinner" aria-hidden="true" />
-                  {fileName && isRawFileName(fileName) ? 'Decoding RAW…' : 'Loading…'}
+                  {fileName && isRawFileName(fileName) ? t.decodingRaw : t.loading}
                 </div>
               )}
-              {imageStatus === 'error' && <span style={{ color: '#e06c75' }}>Decode failed: {imageError}</span>}
+              {imageStatus === 'error' && <span className="canvas-error">{t.decodeFailed(imageError ?? '')}</span>}
             </>
           )}
         </div>
@@ -2923,7 +3053,7 @@ export function CanvasView() {
         <div className="canvas-overlay">
           <div className="canvas-loading-chip" data-testid="canvas-loading-chip">
             <span className="canvas-loading-spinner" aria-hidden="true" />
-            Decoding RAW…
+            {t.decodingRaw}
           </div>
         </div>
       )}

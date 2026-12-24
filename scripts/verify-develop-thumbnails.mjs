@@ -57,6 +57,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { _electron as electron } from 'playwright';
 import { ensureTestProjectEnv, seedLibraryDir } from './lib/testProject.mjs';
+import { setChecked } from './lib/ui.mjs';
 
 process.env.SILVERBOX_TEST = '1';
 
@@ -119,7 +120,7 @@ try {
         const s = window.__debug?.imageState();
         return s?.status === 'ready' || s?.status === 'error';
       },
-      { timeout: 120_000 }
+      null, { timeout: 120_000 }
     );
   const openImageFireAndForget = (path, opts) =>
     page.evaluate(({ p, o }) => void window.__openImageByPath(p, o), { p: path, o: opts });
@@ -176,9 +177,8 @@ try {
   const setFamilyCheckboxes = async (idsToCheck) => {
     const want = new Set(idsToCheck);
     for (const id of ALL_FAMILY_IDS) {
-      const checkbox = page.locator(`[data-testid="family-scope-checkbox-${id}"] input[type="checkbox"]`);
-      if (want.has(id)) await checkbox.check();
-      else await checkbox.uncheck();
+      const checkbox = page.locator(`[data-testid="family-scope-checkbox-${id}"]`);
+      await setChecked(checkbox, want.has(id));
     }
   };
   const saveWithFamilies = async (name, families) => {
@@ -197,7 +197,7 @@ try {
     PRIMARY,
     { timeout: 120_000 }
   );
-  await page.waitForFunction(() => document.querySelectorAll('[data-testid="filmstrip-cell"]').length === 3, { timeout: 15_000 });
+  await page.waitForFunction(() => document.querySelectorAll('[data-testid="filmstrip-cell"]').length === 3, null, { timeout: 30_000 });
   await waitForCellImg(PRIMARY);
   await waitForCellImg(TARGET1);
   await waitForCellImg(TARGET2);
@@ -433,7 +433,7 @@ try {
       bPhoto,
       { timeout: 120_000 }
     );
-    await page.waitForFunction(() => document.querySelectorAll('[data-testid="filmstrip-cell"]').length === 4, { timeout: 15_000 });
+    await page.waitForFunction(() => document.querySelectorAll('[data-testid="filmstrip-cell"]').length === 4, null, { timeout: 30_000 });
     const revokedAfterSwitch = await revocations();
     const newlyRevoked = revokedAfterSwitch.filter((u) => !revokedBeforeSwitch.has(u));
     // Every URL the OLD folder's cells were ever shown (plain preview for

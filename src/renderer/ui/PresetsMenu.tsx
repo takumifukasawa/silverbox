@@ -2,6 +2,10 @@ import { useEffect, useRef, useState } from 'react';
 import { useAppStore } from '../store/appStore';
 import { parsePresetFile, type ParsedPreset } from '../engine/graph/presetDoc';
 import { FamilyScopeDialog } from './FamilyScopeDialog';
+import { keepInWindow } from './keepInWindow';
+import { Button, TextField } from './kit';
+import { CaretIcon } from './toolbarIcons';
+import { useText } from '../i18n';
 
 /** Debounce for the hover-preview fetch/render (round-7 UX pack G §4) — long
  *  enough that skimming past several rows doesn't trigger a full-graph render
@@ -54,13 +58,14 @@ const HOVER_PREVIEW_DELAY_MS = 120;
  * (`presets`, backed by `presetsList()`) is now the union of the library
  * (`~/Silverbox/Library/` by default) and the legacy `<userData>/presets`
  * dir — Save/Update/Delete above all resolve to the library only (semantic
- * 2), and "プロジェクトに取り込む"/"ライブラリに取り込む…" below are this
+ * 2), and "Add to project"/"Import to library…" below are this
  * stage's two new gestures (vendor-in and file-picker import — semantics 4
  * and 6). Presets and shared-look TEMPLATES are the same file format
  * (semantic 7), so this one list is also the closest thing to a "library
  * browser" the app has — no separate UI for it.
  */
 export function PresetsMenu() {
+  const t = useText('menus');
   const imageStatus = useAppStore((s) => s.imageStatus);
   const imagePath = useAppStore((s) => s.imagePath);
   const project = useAppStore((s) => s.project);
@@ -178,19 +183,20 @@ export function PresetsMenu() {
 
   return (
     <span className="presets-menu">
-      <button
+      <Button
         data-testid="presets-button"
-        title="Save/apply a whole-look develop preset (a JSON file under presets/, git-shareable)"
+        tip={t.presetsTip}
         onClick={() => setOpen(!open)}
       >
-        Presets ▾
-      </button>
+        {t.presets}
+        <CaretIcon />
+      </Button>
       {open && (
         <>
           <div className="add-node-menu-backdrop" onClick={() => setOpen(false)} />
-          <div className="presets-menu-list" data-testid="presets-menu">
-            <div className="preset-rows" data-testid="preset-select" role="listbox" title="Saved develop presets — hover to preview">
-              {presets.length === 0 && <div className="preset-row preset-row--empty">No presets saved</div>}
+          <div ref={keepInWindow} className="presets-menu-list" data-testid="presets-menu">
+            <div className="preset-rows" data-testid="preset-select" role="listbox" title={t.presetListTip}>
+              {presets.length === 0 && <div className="preset-row preset-row--empty">{t.noPresets}</div>}
               {presets.map((p) => (
                 <div
                   key={p.slug}
@@ -208,18 +214,17 @@ export function PresetsMenu() {
               ))}
             </div>
             <div className="presets-menu-row">
-              <button
-                type="button"
+              <Button
                 data-testid="preset-apply"
                 disabled={!ready || !selected}
                 onClick={() => {
                   setPreviewLook(null);
                   void applyPreset(selected);
                 }}
-                title="Apply the selected preset to the open image (one undo entry)"
+                tip={t.applyTip}
               >
-                Apply
-              </button>
+                {t.apply}
+              </Button>
               {/* Apply-to-selection (docs/brief-bank/apply-preset-to-selection.md,
                   linked-looks stage A — visible-path principle: the SAME
                   preset row, not a new modifier-key-only gesture) — appears
@@ -227,33 +232,31 @@ export function PresetsMenu() {
                   OWN saved scope to every one of them (primary included) as
                   ONE undoable batch, no apply-time dialog. */}
               {totalSelectedCount >= 2 && (
-                <button
-                  type="button"
+                <Button
                   data-testid="preset-apply-selection"
                   disabled={!ready || !selected}
                   onClick={() => {
                     setPreviewLook(null);
                     void applyPresetToSelection(selected);
                   }}
-                  title={`Apply the selected preset to every one of the ${totalSelectedCount} selected photos (one undo entry — ⌘Z reverts all of them)`}
+                  tip={t.applyToSelectionTip(totalSelectedCount)}
                 >
-                  選択中の{totalSelectedCount}枚に適用
-                </button>
+                  {t.applyToSelection(totalSelectedCount)}
+                </Button>
               )}
-              <button
-                type="button"
+              <Button
                 data-testid="preset-update"
                 disabled={!ready || !selected}
                 onClick={() => {
                   setPreviewLook(null);
                   if (selectedPreset) void savePreset(selectedPreset.name);
                 }}
-                title="Overwrite this preset with the current look (same file: slug/created date are kept)"
+                tip={t.updateTip}
               >
-                Update with current look
-              </button>
-              <button
-                type="button"
+                {t.update}
+              </Button>
+              <Button
+                variant="danger"
                 data-testid="preset-delete"
                 disabled={!selected}
                 onClick={() => {
@@ -262,64 +265,61 @@ export function PresetsMenu() {
                   setSelected('');
                   void deletePreset(slug);
                 }}
-                title="Delete this preset's file — no confirm dialog (undo doesn't cover file deletion), enabled only once a preset is explicitly selected"
+                tip={t.presetDeleteTip}
               >
-                Delete
-              </button>
+                {t.delete}
+              </Button>
               {/* Vendor in (linked-looks-stage-e.md semantic 4, parent §6):
                   copy this library row into the active project's
                   shared-looks/ — it then appears in SharedLookMenu, and
                   linking happens against the copy via the ordinary flow. */}
-              <button
-                type="button"
+              <Button
                 data-testid="preset-vendor-in"
                 disabled={!project || !selected}
                 onClick={() => {
                   const slug = selected;
                   void vendorPresetIntoProject(slug);
                 }}
-                title="プロジェクトに取り込む — copy this library file into the active project's shared-looks/, so it can be linked from here"
+                tip={t.vendorInTip}
               >
-                プロジェクトに取り込む
-              </button>
+                {t.vendorIn}
+              </Button>
             </div>
             <div className="presets-menu-row">
-              <input
-                type="text"
-                placeholder="preset name"
+              <TextField
+                aria-label={t.presetName}
+                placeholder={t.presetName}
                 value={saveName}
                 data-testid="preset-save-name"
                 onChange={(ev) => setSaveName(ev.target.value)}
               />
-              <button
-                type="button"
+              <Button
                 data-testid="preset-save"
                 disabled={!ready || saveName.trim() === ''}
                 onClick={() => setSaveScopeOpen(true)}
-                title="Choose which develop families to save as a named preset (same name overwrites it)"
+                tip={t.presetSaveTip}
               >
-                Save
-              </button>
+                {t.save}
+              </Button>
               {/* Import (linked-looks-stage-e.md semantic 6): a native file
                   picker whose implementation is a file copy into the
                   library — the other half of "putting a file in the folder
                   IS the import" is the library's own dir-watch (external
                   drops need no button at all). */}
-              <button
-                type="button"
+              <Button
                 data-testid="preset-import"
                 onClick={() => void importPresetFile()}
-                title="ライブラリに取り込む… — pick a preset/look .json file and copy it into the library"
+                tip={t.importToLibraryTip}
               >
-                ライブラリに取り込む…
-              </button>
+                {t.importToLibrary}
+              </Button>
             </div>
             <FamilyScopeDialog
               open={saveScopeOpen}
-              title="Save preset"
-              targetDescription={`Save "${saveName.trim()}" with:`}
+              title={t.savePresetTitle}
+              targetDescription={t.savePresetTarget(saveName.trim())}
               settingsKey="presetSaveFamilies"
-              confirmLabel="Save"
+              confirmLabel={t.save}
               onCancel={() => setSaveScopeOpen(false)}
               onConfirm={(families) => {
                 setSaveScopeOpen(false);
@@ -334,24 +334,22 @@ export function PresetsMenu() {
                 the persistent cousin of the same concept (captureLook/
                 applyLook are literally shared). */}
             <div className="presets-menu-row">
-              <button
-                type="button"
+              <Button
                 data-testid="preset-copy-settings"
                 disabled={!ready}
                 onClick={copyDevelopSettings}
-                title="Copy the current develop settings for pasting onto another photo (⌘⇧C)"
+                tip={t.copySettingsTip}
               >
-                Copy settings
-              </button>
-              <button
-                type="button"
+                {t.copySettings}
+              </Button>
+              <Button
                 data-testid="preset-paste-settings"
                 disabled={!ready || !hasClipboard}
                 onClick={pasteDevelopSettings}
-                title="Paste the copied develop settings onto this photo — one undo entry (⌘⇧V)"
+                tip={t.pasteTip}
               >
-                Paste
-              </button>
+                {t.paste}
+              </Button>
             </div>
           </div>
         </>

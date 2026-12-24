@@ -1,0 +1,219 @@
+/*
+ * What the modal dialogs add to the kit's Dialog frame (ui/kit/Dialog.tsx, kit.css).
+ */
+
+/* the heading of a group of rows */
+.dialog-group-label {
+  color: var(--vn-text-muted);
+}
+
+/* a note about the row above it: closer to that row than to the next one */
+.dialog-hint {
+  margin-top: calc(var(--vn-gap-related) - var(--vn-gap-control));
+}
+
+/* ---- SettingsDialog: the longest labels (Japanese) beside the language choice, and folder paths ---- */
+
+.settings-dialog {
+  width: 440px;
+}
+
+/* ---- ExportDialog: wider than the default frame, so an override note fits beside its field; it
+   wraps below the field in a narrow window ---- */
+
+.export-dialog {
+  width: 520px;
+}
+
+.export-dialog .sb-dialog-field {
+  flex-wrap: wrap;
+}
+
+.export-dialog .sb-dialog-field > :is(.sb-num, .sb-select, .vn-text) {
+  min-width: 100px;
+}
+
+.export-override-note {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--vn-gap-related);
+  white-space: nowrap;
+}
+
+.export-effective {
+  overflow-x: auto;
+}
+
+.export-effective table {
+  width: 100%;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+
+.export-effective caption {
+  padding-bottom: var(--vn-gap-related);
+  text-align: left;
+  color: var(--vn-text-muted);
+}
+
+.export-effective :is(th, td) {
+  padding: 2px var(--vn-gap-control) 2px 0;
+  text-align: left;
+  vertical-align: top;
+  font-weight: 400;
+  color: var(--vn-text-muted);
+}
+
+.export-effective tbody th {
+  max-width: 110px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.export-effective :is(tbody th, td.overridden) {
+  color: var(--vn-text);
+}
+
+.export-warnings {
+  color: var(--vn-warning);
+}
+
+/* a warning can hold a path or an error text without spaces: wrap it, and let it be copied */
+.export-warnings ul {
+  margin: var(--vn-gap-related) 0 0;
+  padding-left: var(--vn-gap-section);
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+/* ---- BatchExportDialog ---- */
+
+/* paths and error texts have no spaces to break at; the ones here are worth copying */
+:is(.export-folder, .export-notice, .export-current, .export-results) {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.export-folder {
+  flex: 1 1 0;
+}
+
+.export-notice {
+  color: var(--vn-warning);
+}
+
+.export-notice.error {
+  color: var(--vn-error);
+}
+
+.export-notice ul {
+  margin: var(--vn-gap-related) 0 0;
+  padding-left: var(--vn-gap-section);
+}
+
+.export-notice-help {
+  margin-top: var(--vn-gap-related);
+  color: var(--vn-text-muted);
+}
+
+.export-progress {
+  height: 4px;
+  border-radius: 2px;
+  overflow: hidden;
+  background: var(--vn-input);
+}
+
+.export-progress > div {
+  height: 100%;
+  background: var(--vn-accent);
+}
+
+/* room for a name on two lines, so the dialog does not change height from photo to photo */
+.export-current {
+  min-height: 2lh;
+}
+
+.export-counts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--vn-gap-related) var(--vn-gap-section);
+}
+
+.export-results {
+  display: flex;
+  flex-direction: column;
+  gap: var(--vn-gap-control);
+  max-height: 45vh;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.export-result-name {
+  display: grid;
+  grid-template-columns: 70px minmax(0, 1fr);
+}
+
+:is(.export-result-reason, .export-result-detail) {
+  margin-left: 70px;
+}
+
+.export-result-detail {
+  color: var(--vn-text-muted);
+}
+
+.export-status-warning {
+  color: var(--vn-warning);
+}
+
+.export-status-failed {
+  color: var(--vn-error);
+}
+
+.export-results :is(.export-status-ok, .export-status-skipped) {
+  color: var(--vn-text-muted);
+}
+
+/* ---- FamilyScopeDialog (preset-scoping brief §1) ---- */
+
+.family-scope-target {
+  color: var(--vn-text-muted);
+}
+
+.family-scope-list {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--vn-gap-related);
+}
+
+.family-scope-divider {
+  margin-top: var(--vn-gap-control);
+}
+
+/* ---- SidecarDiffDialog (git-native completion brief §1): wider than the default frame since
+   diff lines run long, with its own scrollable line list ---- */
+
+.sidecar-diff-dialog {
+  width: 560px;
+}
+
+.sidecar-diff-lines {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  max-height: 40vh;
+  overflow-y: auto;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  display: flex;
+  flex-direction: column;
+  gap: var(--vn-gap-related);
+}
+
+.sidecar-diff-lines li {
+  white-space: pre-wrap;
+  word-break: break-word;
+}

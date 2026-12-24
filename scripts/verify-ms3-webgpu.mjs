@@ -67,7 +67,7 @@ try {
         const s = window.__debug?.imageState();
         return s?.status === 'ready' || s?.status === 'error';
       },
-      { timeout: 120_000 }
+      null, { timeout: 120_000 }
     );
     return page.evaluate(() => window.__debug.imageState());
   };

@@ -1,5 +1,33 @@
 import { create } from 'zustand';
 import { OpenSession, StaleOpenError } from './openSession';
+import { isLookBeingSaved, lookSavesSettled, lookTurn, queueLookSave } from './lookSaves';
+import {
+  batchDestinationDirs,
+  batchExportPhotoPaths,
+  resolveDestinationCheck,
+  isBlockedBatchUpdate,
+  resolveBatchPrecondition,
+  resolveBatchTargets,
+  summarizeBatchResults,
+  type BatchExportOptions,
+  type BatchExportPhotoResult,
+  type BatchExportPrecondition,
+  type BatchExportState,
+  type BatchExportSummary,
+} from './batchExport';
+import {
+  addNodeAtPort,
+  insertRerouteOnEdge,
+  createNode,
+  graphError,
+  lookFileError,
+  moveNodesInGraph,
+  removeNodeFromGraph,
+  removeSelection,
+  toggleBypass,
+  type PortRef,
+  type SelectionRemoval,
+} from './nodeEdits';
 import {
   emptyUndoStackState,
   moveTopToRedo,
@@ -8,6 +36,9 @@ import {
   peekRedo,
   peekUndo,
   pushUndoEntry,
+  isMemoryEntry,
+  stepEntryInMemory,
+  type MemoryStepState,
   type ArrangeUndoEntry,
   type FlagUndoEntry,
   type GraphEntryKind,
@@ -20,6 +51,7 @@ import {
   type UndoEntry,
   type UndoStackState,
 } from './undoStack';
+import { reasonText, errorText } from './reasonText';
 import { loadImage } from '../engine/decoder/imageLoader';
 import { isRawFileName } from '../engine/decoder/librawDecoder';
 import { extractSonyEmbeddedPreview } from '../engine/lens/sonyLensProfile';
@@ -50,7 +82,10 @@ import {
   type LensParams,
   type SidecarDoc,
   type SidecarSource,
+  nodeBlendMode,
 } from '../engine/graph/graphDoc';
+import type { BlendMode } from '../engine/graph/blendModes';
+import { lookHash, lookHashOfFile } from '../engine/graph/lookHash';
 import {
   defaultProjectManifest,
   deriveLookName,
@@ -78,15 +113,18 @@ import {
 } from '../engine/graph/repairSheetTransform';
 import { parseRepairSheet, serializeRepairSheet, type RepairSheetDoc } from '../engine/graph/repairSheetDoc';
 import { defaultImageParams, dirnameOf, IMAGE_KIND } from '../engine/graph/imageNode';
-import { clearImageNodeSourceCache } from '../engine/graph/imageNodeSource';
+import { clearImageNodeSourceCache, loadImageNodeSources } from '../engine/graph/imageNodeSource';
 import { defaultExternalParams, EXTERNAL_KIND } from '../engine/graph/externalNode';
-import { confirmAndRetry, pendingExternalRequest } from '../engine/graph/externalNodeRunner';
+import { confirmAndRetry, pendingExternalRequest, setExternalRunsSuspended } from '../engine/graph/externalNodeRunner';
 import { defaultDenoiseParams, DENOISE_KIND } from '../engine/graph/denoiseNode';
 import { retryPendingDenoise } from '../engine/graph/denoiseNodeRunner';
 import { defaultLutParams, LUT_KIND } from '../engine/graph/lutNode';
 import { defaultLocalToneParams, LOCALTONE_KIND, type LocalToneParams } from '../engine/graph/localToneNode';
-import { clearLutSourceCache } from '../engine/graph/lutSource';
+import { REROUTE_KIND } from '../engine/graph/rerouteNode';
+import { addSnapshot, removeSnapshot, renameSnapshot, snapshotGraphAt, type SnapshotFieldsResult } from '../engine/graph/snapshots';
+import { clearLutSourceCache, loadLutSources } from '../engine/graph/lutSource';
 import { DENOISE_MODEL_SHA256 } from '../../../shared/denoiseModel';
+import { exportFormatExtension, exportFormatFromPath, type ExportFormat } from '../../../shared/exportFormat';
 import { sha256Hex, type HistogramData, type ScopeSamples } from '../engine/gpu/graphRenderer';
 import {
   RenderWorkerClient,
@@ -104,6 +142,7 @@ import {
   makeCustomShaderArtifact,
   seedDefaultCustomShaderArtifact,
   setCustomShaderArtifact,
+  getCustomShaderArtifact,
   WGSL_IDENT_RE,
   type CustomShaderParams,
 } from '../engine/graph/customShaderNode';
@@ -128,6 +167,8 @@ import {
 } from '../engine/graph/presetFamilies';
 import { diffLook } from '../engine/look/diffLook';
 import { computeLookConsensus, formatConsensusReport } from '../engine/look/consensus';
+import { setLanguageSetting, text as uiText } from '../i18n'; // `text` is what the actions below call a file's content
+import { notices } from '../i18n/notices';
 import { aggregateSignature } from '../engine/look/signature';
 import { PLACEHOLDER_BASELINE_SIGNATURE, formatToneSolveReport, solveToneCurve } from '../engine/look/solve';
 import {
@@ -142,16 +183,23 @@ import {
   type CliExtractLookResult,
   type CliExtractReferencesJob,
   type CliExtractReferencesResult,
+  type CliLookHashJob,
+  type CliLookHashResult,
   type CliRenderJob,
   type CliRenderResult,
   type FolderImageEntry,
   type MoveProjectFilesResult,
   type PhotoFlag,
   type PresetSummary,
+  type ExportSettingsShape,
+  type ReproductionInfo,
   type Settings,
 } from '../../../shared/ipc';
 
 export type ImageStatus = 'idle' | 'loading' | 'ready' | 'error';
+
+/** removeNodesAndEdges' result: nodeEdits.ts's SelectionRemoval without the graph. */
+export type SelectionRemovalReport = Omit<SelectionRemoval, 'graph'>;
 
 /** NG2 fix pack — see raiseNotice's doc comment: how long a 'success'-kind dismissable notice stays visible before auto-clearing. */
 const NOTICE_AUTO_EXPIRE_MS = 8000;
@@ -170,6 +218,9 @@ interface ActiveProject {
   photos: ProjectPhoto[];
   unknown: Record<string, unknown> | null;
 }
+
+/** What a snapshot action did; `reason` is ready to show to the user, in the language shown now. */
+export type SnapshotActionResult = { ok: true } | { ok: false; reason: string };
 
 interface AppState {
   imageStatus: ImageStatus;
@@ -235,7 +286,9 @@ interface AppState {
    * readable/valid project.silverbox: the drag-drop handler's own
    * file-vs-folder-vs-project disambiguation relies on that (App.tsx),
    * exactly the same shape openFolder's own false return has for "not
-   * actually a directory". The verify harness's `__openProjectByPath` debug
+   * actually a directory". True does not promise the switch: when the open
+   * photo's pending edit cannot be written, the current project stays, with
+   * a notice. The verify harness's `__openProjectByPath` debug
    * hook (App.tsx) is the other caller.
    */
   openProjectByPath(dir: string): Promise<boolean>;
@@ -265,6 +318,14 @@ interface AppState {
    * opened.
    */
   currentLookPath: string | null;
+  /**
+   * The photo the open document (`graph`, `currentLookPath`, `sidecar*`,
+   * `lastSidecarText`) belongs to while `imagePath` does not say so: an open
+   * moves `imagePath` to the new photo first, and the document follows only
+   * when the load succeeds. Null while `imageStatus` is 'ready' (then it is
+   * `imagePath`'s own) or nothing was open. Read it through documentPhoto().
+   */
+  departingPhoto: DocumentPhoto | null;
   /**
    * Legacy-adjacent-sidecar import offer (project-storage migration,
    * coupling point 7): set when the just-opened photo has no look yet in
@@ -589,7 +650,8 @@ interface AppState {
    * isn't a canvas POINTER tool (no gesture of its own), so it does NOT go
    * through deactivateOtherTools. Cleared on image switch (openImageByPath)
    * and whenever the inspected node itself disappears (see this file's
-   * inspectNodeId-prune subscribe, near the bottom).
+   * inspectNodeId-prune subscribe, near the bottom). A reroute node is never
+   * inspected (features-next.md D5): asking for one is a no-op.
    */
   inspectNodeId: string | null;
   setInspectNode(id: string | null): void;
@@ -687,8 +749,30 @@ interface AppState {
    * selected playlist entry without any change to this action's signature.
    */
   setFlag(lookPath: string, flag: PhotoFlag | null): Promise<void>;
-  /** Unrecognized wrapper-level sidecar keys (DESIGN §9 passthrough) — round-tripped verbatim on save. */
+  /**
+   * Unrecognized wrapper-level sidecar keys (DESIGN §9 passthrough) —
+   * round-tripped verbatim on save. The open photo's snapshots live in here
+   * too: read them with snapshots.ts's listSnapshots, change them only
+   * through the snapshot actions below.
+   */
   sidecarUnknownFields: Record<string, unknown> | null;
+  /**
+   * Keep the open photo's current graph (geometry and links included) as a
+   * named snapshot. Like setRating it only marks the document dirty; the
+   * usual autosave or ⌘S writes it. No undo entry: the graph did not change.
+   * Refused, with a reason to show, at MAX_SNAPSHOTS and while the look file
+   * cannot be saved.
+   */
+  saveSnapshot(name: string): SnapshotActionResult;
+  /**
+   * Replace the open photo's graph with a snapshot's, as ONE undo entry.
+   * `index` is SnapshotInfo.index (all three actions below). A linked look
+   * is restored as it was saved and treated like an external edit of the
+   * file: no sync runs here, the drift and fork checks at the next open do.
+   */
+  applySnapshot(index: number): SnapshotActionResult;
+  renameSnapshot(index: number, name: string): SnapshotActionResult;
+  deleteSnapshot(index: number): SnapshotActionResult;
   /**
    * The current look's `fingerprint` wrapper field, as last read from/
    * written to disk this session (project-storage migration, stage 3) —
@@ -1272,14 +1356,20 @@ interface AppState {
    * resolveCliProjectLook). Mutually exclusive with `legacySidecarOnly` —
    * exactly one of the two is set by the CLI runners, based on whether
    * `--project` was given.
+   *
+   * `opts.batchToken` (startBatchExport only): while a batch export runs,
+   * every open is a no-op except the batch's own, which carry its token
+   * (docs/spec/features-next.md A11).
    */
   openImageByPath(
     path: string,
-    opts?: { skipSidecar?: boolean; keepFolderContext?: boolean; legacySidecarOnly?: boolean; cliProjectDir?: string }
+    opts?: { skipSidecar?: boolean; keepFolderContext?: boolean; legacySidecarOnly?: boolean; cliProjectDir?: string; batchToken?: symbol }
   ): Promise<void>;
   openImageViaDialog(): Promise<void>;
   selectNode(id: string | null): void;
   updateNodeParam(nodeId: string, key: string, value: number): void;
+  /** How a blend node layers `b` over `a` (blendModes.ts); its own undo entry. */
+  setBlendMode(nodeId: string, mode: BlendMode): void;
   /**
    * B&W enable toggle (docs/brief-bank/bw-mixer.md) — a boolean, so it can't
    * ride updateNodeParam's numeric `value` (n.develop.bw.enabled: boolean).
@@ -1341,6 +1431,50 @@ interface AppState {
   connectEdge(source: string, target: string, targetHandle?: 'a' | 'b' | 'mask'): void;
   /** Delete an edge (allowed to break the path — the preview passes through). */
   removeEdge(edgeId: string): void;
+  /**
+   * Group move (spec D2): writes every node position in `positions` that
+   * actually changed, as ONE undo entry ('Move node' / 'Move nodes'); no
+   * entry and `false` when nothing moved. Unknown ids are ignored. Unlike
+   * moveNode there is no coalescing: each call is one gesture (a drag end).
+   * Returns whether the graph changed (false while a batch export runs).
+   */
+  moveNodes(positions: Record<string, { x: number; y: number }>): boolean;
+  /**
+   * Delete a selection of nodes and edges as ONE undo entry (spec D2), with
+   * nodeEdits.ts's removeSelection rules: the input and the last output are
+   * skipped (the active output is the one kept when every output is
+   * selected), each deleted node is bypassed exactly like removeOpNode, and
+   * a selected edge touching a deleted node goes with that node. No entry
+   * when nothing is deleted. Returns what happened so the editor can update
+   * its selection, or null while a batch export runs (nothing changed).
+   */
+  removeNodesAndEdges(nodeIds: string[], edgeIds: string[]): SelectionRemovalReport | null;
+  /**
+   * Bypass (`m`) over a selection, ONE 'Toggle bypass' undo entry: if any
+   * selected bypassable node is active, all become bypassed; otherwise all
+   * are re-enabled (nodeEdits.ts's toggleBypass). Kinds that cannot be
+   * bypassed are ignored. Returns whether the graph changed.
+   */
+  toggleNodesDisabled(nodeIds: string[]): boolean;
+  /**
+   * Drag-from-port quick add (spec D4): adds a `kind` node at `position`
+   * and connects it to `port` in ONE undo entry (nodeEdits.ts's
+   * addNodeAtPort — from an output port the new node's input is connected;
+   * from an input port its output replaces the edge there). Selects the new
+   * node and returns its id. On a kind the port does not offer or an
+   * invalid result nothing changes, connectNotice reports why (same 4s
+   * notice as connectEdge) and null is returned; null too while a batch
+   * export runs. The menu's list comes from addableKindsForPort.
+   */
+  addNodeFromPort(kind: AddableKind, port: PortRef, position: { x: number; y: number }): string | null;
+  /**
+   * Reroute (spec D5): splits edge `edgeId` — an image or a mask edge — with
+   * a new reroute node at `position`, ONE 'Add reroute' undo entry
+   * (nodeEdits.ts's insertRerouteOnEdge). The render does not change. The
+   * selection is left alone. Returns the new node's id; null when the edge
+   * does not exist or while a batch export runs (nothing changed).
+   */
+  insertReroute(edgeId: string, position: { x: number; y: number }): string | null;
   /** Selected output node id when the doc has more than one (named outputs); null = the doc's first. */
   activeOutputId: string | null;
   setActiveOutputId(id: string | null): void;
@@ -1669,9 +1803,18 @@ interface AppState {
    * (unless `path` is pre-supplied, e.g. by a verify script). Per-output
    * `opts` here are the FALLBACKS (dialog controls / CLI flags) — a target
    * node's own `node.export` overrides win per field (resolveExportSettings,
-   * applied inside exportOnePath).
+   * applied inside exportOnePath). `onStart` is called once when the export
+   * starts, so not when the save dialog is cancelled.
    */
-  exportSelectedOutputs(target: 'active' | 'all' | string, path?: string, opts?: ExportOverrides): Promise<void>;
+  exportSelectedOutputs(target: 'active' | 'all' | string, path?: string, opts?: ExportOverrides, onStart?: () => void): Promise<void>;
+  /**
+   * Keep the export dialog's defaults in `settings.export`, where the dialog
+   * starts from the next time. The dialog calls it from `onStart`: values
+   * changed without exporting are not kept. A failed save is only logged, the
+   * export goes on. The CLI never reads `settings.export` (its defaults are
+   * cliArgs.ts's), so this cannot change what a CLI render writes.
+   */
+  rememberExportDefaults(values: ExportSettingsShape): void;
   /**
    * Headless CLI renderer's whole batch (main/index.ts's `--render` mode):
    * opens each image fresh (its own sidecar, or `job.preset` applied on the
@@ -1686,7 +1829,17 @@ interface AppState {
    * `input`), streamed as the render completes rather than batched at the
    * end, so main can print progress live.
    */
-  runCliRender(job: CliRenderJob, onResult: (result: CliRenderResult) => void): Promise<void>;
+  runCliRender(
+    job: CliRenderJob | CliLookHashJob,
+    onResult: (result: CliRenderResult | CliLookHashResult) => void
+  ): Promise<void>;
+  /**
+   * `--look-hash` (docs/spec/features-next-2.md H2): read each look file and
+   * report the hash an export from it carries (lookHashOfFile), or why the
+   * file alone cannot tell. Reached through runCliRender (App.tsx's CLI
+   * dispatch sends every mode it does not name there). Never throws per file.
+   */
+  runCliLookHash(job: CliLookHashJob, onResult: (result: CliLookHashResult) => void): Promise<void>;
   /**
    * Golden-render check/update (main/index.ts's `--check` mode, ROADMAP
    * "Golden renders"): opens each image fresh with its OWN sidecar-or-
@@ -1756,6 +1909,42 @@ interface AppState {
   /** Set after a successful exportSelectedOutputs batch — how many files, and their paths (dialog display / verify). */
   exportBatchInfo: { count: number; paths: string[] } | null;
   /**
+   * What the last exportImage / exportSelectedOutputs left out or could not do (a bypassed denoise
+   * node, metadata it could not embed), one line each, led by the output's name when several
+   * outputs were written. Kept when a later output fails: the files before it are on disk.
+   */
+  exportWarnings: string[];
+  /**
+   * Batch export of the filmstrip selection (docs/spec/features-next.md, A):
+   * progress while it runs, then the summary until `clearBatchExport()`.
+   * null when no batch has run (or its result was dismissed). While
+   * `running`, the store freezes everything A11 lists — photo switches
+   * (filmstrip, ←/→, ⌘O, Finder open/drop), undo/redo, ⌘S, other exports,
+   * graph/parameter edits, project switches — as silent no-ops inside the
+   * actions themselves; only the batch's own opens get through.
+   */
+  batchExport: BatchExportState | null;
+  /** Whether a batch export may start now, and what the dialog must ask first (A3). See BatchExportPrecondition. */
+  batchExportPrecondition(): BatchExportPrecondition;
+  /**
+   * Export every photo of the selection (`batchExportPhotoPaths`: the open
+   * photo plus `filmstripSelection`), each with its OWN saved look (or the
+   * default look a fresh open would get), into `opts.outDir` or next to each
+   * photo, never overwriting a file (A2–A12). Returns `{ started: false }`
+   * with the precondition that stopped it (A3: `needs-save-confirmation`
+   * without `opts.saveFirst`, `cannot-save`, `blocked`, or a save that did
+   * not leave the doc clean), else the summary once the original photo,
+   * filmstrip list and selection, selected node and active output are back
+   * (A10). Never throws for one photo's failure (A8).
+   */
+  startBatchExport(
+    opts: BatchExportOptions
+  ): Promise<{ started: false; precondition: BatchExportPrecondition } | { started: true; summary: BatchExportSummary }>;
+  /** Ask a running batch to stop before its next photo (A7); the photo in progress is still written in full. No-op when idle. */
+  cancelBatchExport(): void;
+  /** Drop a finished batch's summary (the dialog closing). No-op while a batch is running. */
+  clearBatchExport(): void;
+  /**
    * LUT export (task #33): captures the ACTIVE output's color pipeline as a
    * .cube + Unity/UE strip PNGs + WebGL snippet — pure function of the graph
    * + wbModel (engine/color/lutExport.ts), no re-decode needed. `path` (a
@@ -1776,9 +1965,19 @@ interface AppState {
    * and the entry stays on the stack untouched (not silently skipped, not
    * applied blind). A no-op with an empty stack.
    */
-  undo(): Promise<void>;
+  undo(jumpToken?: symbol): Promise<void>;
   /** Redo — symmetric with `undo()` above (same jump/block semantics, reversed direction). */
-  redo(): Promise<void>;
+  redo(jumpToken?: symbol): Promise<void>;
+  /**
+   * History panel (docs/spec/features-next-3.md W3): move the timeline to
+   * just after the entry with `seq` (undo or redo side), or before the first
+   * entry with null. Same result as pressing undo()/redo() that many times;
+   * consecutive steps on the open photo are one state update, so only the
+   * final state is rendered and autosaved. Stops at a blocked entry.
+   */
+  jumpToHistory(seq: number | null): Promise<void>;
+  /** True while jumpToHistory runs; undo() and redo() are ignored meanwhile. */
+  historyJumping: boolean;
   /** `<userData>/settings.json`, loaded at boot; DEFAULT_SETTINGS until that IPC round-trip resolves. */
   settings: Settings;
   /** Merge `partial` into the persisted settings via IPC; updates local state with the sanitized result. */
@@ -1796,6 +1995,136 @@ interface AppState {
    * OpenSession epoch guard openImageByPath uses.
    */
   reloadImageForSettings(): Promise<void>;
+}
+
+// --- Batch export lock (docs/spec/features-next.md A11) ---------------------
+//
+// Module scope (not store state) so every check is synchronous and cannot be
+// raced by a React render: non-null exactly while startBatchExport runs.
+// `batchExportBlocks()` is the one-line guard at the top of every action A11
+// freezes; the store's own `set` (see the top of the store creator) drops
+// document edits while the lock is held, which covers the many graph/param
+// actions without a guard in each. The batch's own opens pass the token
+// through openImageByPath's `batchToken` option.
+let batchExportToken: symbol | null = null;
+/** Passed by jumpToHistory to undo()/redo(), which ignore every other caller while it runs. */
+const HISTORY_JUMP = Symbol('history-jump');
+/** How many times startBatchExport checks the destination folders before giving up on a selection that keeps moving to other folders. */
+const BATCH_DESTINATION_CHECKS = 3;
+/**
+ * True only for the duration of a synchronous `set` the batch's OWN flow
+ * makes that would otherwise look like an edit — the DCP/acrlook profile
+ * refreshes' one-time tone-curve swap, which an interactive open also gets
+ * (A2 "開いたときと同じ既定の look"). See withBatchSetBypass.
+ */
+let batchSetBypass = false;
+
+function batchExportBlocks(): boolean {
+  return batchExportToken !== null;
+}
+
+/** Run `fn` (a synchronous `set`) past the batch edit freeze. */
+function withBatchSetBypass(fn: () => void): void {
+  batchSetBypass = true;
+  try {
+    fn();
+  } finally {
+    batchSetBypass = false;
+  }
+}
+
+// --- Preview image delivery (one-shot renders, review finding 3) ------------
+//
+// The render worker clears its LUT tables and image-node sources whenever it
+// receives a new main image, and the preview (CanvasView's render effect)
+// is what posts that image, some time after an open commits. A one-shot
+// render (batch export, CLI) may only hand those files to the worker once
+// the image it renders has been posted — otherwise the post wipes them.
+// CanvasView reports each post here, and each failure that means the post,
+// or any render, will not happen — so the wait has an end without a timeout.
+let previewImagePosted: PreparedImage | null = null;
+/** The image whose post threw in CanvasView's render effect, and why. */
+let previewImageFailure: { image: PreparedImage; message: string } | null = null;
+/** Set while the render worker's renderer could not start: no render will ever answer. */
+let previewRendererFailure: string | null = null;
+let previewImageWaiters: (() => void)[] = [];
+/** Rejects the one-shot render calls in flight when the renderer fails (see untilRendererFails). */
+let rendererFailureWaiters: ((message: string) => void)[] = [];
+
+function wakePreviewWaiters(): void {
+  const waiters = previewImageWaiters;
+  previewImageWaiters = [];
+  for (const wake of waiters) wake();
+}
+
+/** CanvasView: the render worker has just been sent `image` as its main image. */
+export function notePreviewImagePosted(image: PreparedImage): void {
+  previewImagePosted = image;
+  if (previewImageFailure?.image === image) previewImageFailure = null;
+  wakePreviewWaiters();
+}
+
+/** CanvasView: its render effect threw before `image` was posted to the render worker. */
+export function notePreviewImageFailed(image: PreparedImage, message: string): void {
+  previewImageFailure = { image, message };
+  wakePreviewWaiters();
+}
+
+/**
+ * CanvasView: the render worker's renderer could not start (`message`), so
+ * no render request will ever be answered; null once a frame has been
+ * presented again. Ends every wait for the preview and every one-shot render
+ * call in flight.
+ */
+export function notePreviewRendererFailed(message: string | null): void {
+  previewRendererFailure = message;
+  if (message === null) return;
+  wakePreviewWaiters();
+  const waiters = rendererFailureWaiters;
+  rendererFailureWaiters = [];
+  for (const fail of waiters) fail(message);
+}
+
+function rendererFailedError(message: string): Error {
+  return new Error(uiText('notices').rendererFailed(reasonText(message)));
+}
+
+/**
+ * `render` (a one-shot renderToPixels call), or a rejection as soon as the
+ * renderer is reported failed: a request the worker never answers would
+ * otherwise hold the batch, and its edit freeze, until the app restarts.
+ * The worker's request stays unanswered in renderClient's pending map.
+ */
+function untilRendererFails<T>(render: Promise<T>): Promise<T> {
+  if (previewRendererFailure !== null) return Promise.reject(rendererFailedError(previewRendererFailure));
+  let fail!: (message: string) => void;
+  const failed = new Promise<never>((_, reject) => {
+    fail = (message) => reject(rendererFailedError(message));
+  });
+  rendererFailureWaiters.push(fail);
+  return Promise.race([render, failed]).finally(() => {
+    rendererFailureWaiters = rendererFailureWaiters.filter((f) => f !== fail);
+  });
+}
+
+/**
+ * Resolve once the preview has posted `image` to the render worker: true,
+ * or false as soon as the store has moved on to another image (the caller's
+ * own staleness check then reports it). Bounded by the preview's own render
+ * effect, which runs for every image the store commits, and either posts
+ * the image or reports why it could not; throws on such a report, or when
+ * the renderer could not start.
+ */
+async function previewImageDelivered(image: PreparedImage): Promise<boolean> {
+  for (;;) {
+    if (previewRendererFailure !== null) throw rendererFailedError(previewRendererFailure);
+    if (previewImagePosted === image) return true;
+    if (previewImageFailure?.image === image) {
+      throw new Error(uiText('notices').previewRefused(reasonText(previewImageFailure.message)));
+    }
+    if (useAppStore.getState().image !== image) return false;
+    await new Promise<void>((wake) => previewImageWaiters.push(wake));
+  }
 }
 
 // --- Sidecar autosave (settings.autosaveSidecar, default ON) ---------------
@@ -1890,8 +2219,70 @@ async function loadAcrLookAssetCached(): Promise<AcrLookAsset | null> {
 // capture-then-write; only what happens with the *result* differs (see each
 // one's own guard).
 
+/** The photo an open document belongs to, with the `source` its look file records. */
+interface DocumentPhoto {
+  imagePath: string;
+  source: SidecarSource;
+}
+
+/** Which photo the open document belongs to — not always `imagePath`, see AppState.departingPhoto. */
+function documentPhoto(state: AppState): DocumentPhoto | null {
+  const { imageStatus, imagePath, fileName, image } = state;
+  if (imageStatus !== 'ready') return state.departingPhoto;
+  if (!imagePath || !fileName) return null;
+  return {
+    imagePath,
+    source: {
+      fileName,
+      ...(image?.capture?.cameraModel ? { cameraModel: image.capture.cameraModel } : {}),
+      kind: isRawFileName(fileName) ? 'raw' : 'jpg',
+    },
+  };
+}
+
+/**
+ * Under which photo an external command is confirmed, and looked up before it
+ * runs: the one whose graph holds the node. While another photo loads,
+ * `imagePath` names that one, and its confirmation must not run a command of
+ * the graph still open (nor the other way round).
+ */
+export function externalCommandDocKey(state: AppState): string {
+  return documentPhoto(state)?.imagePath ?? 'unsaved';
+}
+
+/** Counts document replacements (openImageByPath's success commit), so that A → B → A is not mistaken for "still the same A". */
+let documentGeneration = 0;
+
+/** Identity of the open document: take one before an await, ask isOpenDocument after it. */
+interface DocumentToken {
+  generation: number;
+  imagePath: string | null;
+}
+
+function documentToken(state: AppState): DocumentToken {
+  return { generation: documentGeneration, imagePath: documentPhoto(state)?.imagePath ?? null };
+}
+
+/** True while the store still holds the document `token` was taken from — also when its look file got a new place (saveQuickProjectAs). */
+function isOpenDocument(token: DocumentToken): boolean {
+  const now = documentToken(useAppStore.getState());
+  return now.generation === token.generation && now.imagePath === token.imagePath;
+}
+
+/** The project directory a look path lies in (`<dir>/looks/<name>.json`), or null for an adjacent sidecar. */
+function lookProjectDir(lookPath: string): string | null {
+  return /^(.*)\/looks\/[^/]+$/.exec(lookPath)?.[1] ?? null;
+}
+
+/** Set while saveQuickProjectAs moves the look files; saveGraph waits for it, so that it writes to the new place. */
+let lookMove: Promise<void> | null = null;
+
+/** Look file a change notice named while its own photo was being read again; that open re-checks it once it is done. */
+let lookChangedDuringReopen: string | null = null;
+
 /** Pure snapshot of everything saveGraph needs to serialize ONE photo's look. */
 interface GraphSaveSnapshot {
+  document: DocumentToken;
   imagePath: string;
   currentLookPath: string;
   source: SidecarSource;
@@ -1902,12 +2293,12 @@ interface GraphSaveSnapshot {
   sidecarUnknownFields: Record<string, unknown> | null;
   sidecarFingerprint: string | null;
   sidecarPhotoAtOpen: string | null;
-  project: ActiveProject | null;
+  projectDir: string | null;
 }
 
 /**
  * Capture step — mirrors saveGraph's own early-return guard exactly
- * (`imagePath`/`fileName`/`sidecarUnreadable`/`currentLookPath`), so a caller
+ * (`documentPhoto`/`sidecarUnreadable`/`currentLookPath`), so a caller
  * gets `null` in precisely the cases saveGraph itself would silently no-op
  * for. Callers that stand in for the debounced autosave timer (rather than
  * an explicit save) additionally check `graphDirty && settings.autosaveSidecar`
@@ -1915,9 +2306,6 @@ interface GraphSaveSnapshot {
  */
 function captureGraphSaveSnapshot(state: AppState): GraphSaveSnapshot | null {
   const {
-    imagePath,
-    fileName,
-    image,
     graph,
     sidecarCreatedAt,
     sidecarRating,
@@ -1929,15 +2317,13 @@ function captureGraphSaveSnapshot(state: AppState): GraphSaveSnapshot | null {
     project,
     currentLookPath,
   } = state;
-  if (!imagePath || !fileName || sidecarUnreadable || !currentLookPath) return null;
+  const photo = documentPhoto(state);
+  if (!photo || sidecarUnreadable || !currentLookPath) return null;
   return {
-    imagePath,
+    document: documentToken(state),
+    imagePath: photo.imagePath,
     currentLookPath,
-    source: {
-      fileName,
-      ...(image?.capture?.cameraModel ? { cameraModel: image.capture.cameraModel } : {}),
-      kind: isRawFileName(fileName) ? 'raw' : 'jpg',
-    },
+    source: photo.source,
     graph,
     sidecarCreatedAt,
     sidecarRating,
@@ -1945,8 +2331,45 @@ function captureGraphSaveSnapshot(state: AppState): GraphSaveSnapshot | null {
     sidecarUnknownFields,
     sidecarFingerprint,
     sidecarPhotoAtOpen,
-    project,
+    // The look's own project: a project switch replaces `project` before the
+    // old project's document is gone.
+    projectDir: project ? (lookProjectDir(currentLookPath) ?? project.dir) : null,
   };
+}
+
+/** False when the graph or the snapshot list changed after `saved` was captured, so the file just written lacks that change — or that file is no longer the document's. */
+function savedDocIsCurrent(state: AppState, saved: GraphSaveSnapshot): boolean {
+  return (
+    state.graph === saved.graph &&
+    state.sidecarUnknownFields === saved.sidecarUnknownFields &&
+    state.currentLookPath === saved.currentLookPath
+  );
+}
+
+/**
+ * Why saveGraph would silently write nothing for `state` — the same cases
+ * captureGraphSaveSnapshot returns null for, worded for the batch export's
+ * `cannot-save` precondition (docs/spec/features-next.md A3). null = it can save.
+ */
+function batchSaveBlockedReason(state: AppState): string | null {
+  if (!documentPhoto(state)) return uiText('notices').saveNoPhoto;
+  if (state.sidecarUnreadable) return uiText('notices').saveUnreadable;
+  if (!state.currentLookPath) return uiText('notices').saveNoLookFile;
+  return null;
+}
+
+/**
+ * Whether `notice` is the one an open sets when a look file exists but could not be read or parsed
+ * (the open then uses the default look). In either language: it stays in the one it was made in.
+ */
+export function lookWasIgnored(notice: string | null): boolean {
+  return notice !== null && [notices.en, notices.ja].some((t) => notice.startsWith(t.sidecarIgnored('')));
+}
+
+/** The undo label of a flag change. */
+function flagUndoLabel(next: PhotoFlag | null): string {
+  const { pick, reject, unflag } = uiText('notices').undo;
+  return next === 'pick' ? pick : next === 'reject' ? reject : unflag;
 }
 
 /**
@@ -1957,16 +2380,25 @@ function captureGraphSaveSnapshot(state: AppState): GraphSaveSnapshot | null {
  * it captured is still the store's current photo before applying it (see
  * saveGraph and flushPendingAutosave).
  */
-async function writeGraphSaveSnapshot(
-  snapshot: GraphSaveSnapshot
-): Promise<{ createdAt: string; fingerprint: string | null; photo: string | null; content: string }> {
+function writeGraphSaveSnapshot(snapshot: GraphSaveSnapshot): Promise<GraphSaveResult> {
+  return queueLookSave(snapshot.currentLookPath, () => writeGraphSaveSnapshotNow(snapshot));
+}
+
+interface GraphSaveResult {
+  createdAt: string;
+  fingerprint: string | null;
+  photo: string | null;
+  content: string;
+}
+
+async function writeGraphSaveSnapshotNow(snapshot: GraphSaveSnapshot): Promise<GraphSaveResult> {
   const createdAt = snapshot.sidecarCreatedAt ?? new Date().toISOString();
   // `photo` (project-storage migration): only meaningful inside a project —
   // see saveGraph's own doc comment on this and the fingerprint fallback
   // below, which this mirrors exactly.
-  const photo = snapshot.project ? relativizeProjectPath(snapshot.project.dir, snapshot.imagePath) : undefined;
+  const photo = snapshot.projectDir !== null ? relativizeProjectPath(snapshot.projectDir, snapshot.imagePath) : undefined;
   let fingerprint = snapshot.sidecarFingerprint ?? undefined;
-  if (snapshot.project && photo !== undefined && (fingerprint === undefined || snapshot.sidecarPhotoAtOpen !== photo)) {
+  if (photo !== undefined && (fingerprint === undefined || snapshot.sidecarPhotoAtOpen !== photo)) {
     fingerprint = (await computeFingerprintCached(snapshot.imagePath)) ?? undefined;
   }
   const content = serializeGraphDoc(
@@ -2045,7 +2477,7 @@ function graphHasUnsavedDevelopLinkChange(state: AppState): boolean {
  * was silently lost, because nothing else ever gets another chance to save
  * it once the new open replaces `graph`/`imagePath` in memory.
  *
- * CALLER CONTRACT — do not call this for a same-path reopen. A first version
+ * CALLER CONTRACT — do not call this for a same-path reopen (isReopen). A first version
  * of this fix called it unconditionally from openImageByPath, including when
  * the path being opened is the SAME one already open; that write races the
  * reopen's OWN upcoming read of the identical look file and can hand it back
@@ -2087,31 +2519,18 @@ function flushPendingAutosave(state: AppState): Promise<void> {
   if (!state.settings.autosaveSidecar && !graphHasUnsavedDevelopLinkChange(state)) return Promise.resolve();
   const snapshot = captureGraphSaveSnapshot(state);
   if (!snapshot) return Promise.resolve();
-  // Epoch token (conductor review finding #2): `imagePath` equality alone
-  // can't tell "the session this flush belongs to" apart from "a LATER
-  // reopen of that same path" — e.g. A (dirty) → switch to B (this flush
-  // fires, fire-and-forget) → switch back to A before the write resolves.
-  // By the time it resolves, `imagePath` reads A again — coincidentally
-  // matching — even though a brand-new session now owns A. Snapshotting the
-  // current OpenSession epoch here and comparing it after the write closes
-  // that gap: any open (same path or not) constructed after this moment
-  // bumps the epoch, so a real "still current" check needs both this AND
-  // the imagePath check below (imagePath alone would wrongly apply a stale
-  // flush's bookkeeping onto a *different* photo that hasn't superseded the
-  // epoch yet — see openImageByPath, which constructs its OpenSession
-  // before calling this).
-  const epochAtCapture = OpenSession.currentEpoch();
   return writeGraphSaveSnapshot(snapshot).then((result) => {
     // The disk write already happened — that's the point, the edit is safe.
-    // Only the in-memory bookkeeping is stale if a newer session has since
-    // claimed the epoch, OR a different photo now owns `imagePath` (same
-    // idea as saveGraph's own post-write guard); skipping lastSidecarText
-    // here is correct too — the hot-reload watcher has re-armed onto the
-    // new photo's look by the time this resolves.
-    if (OpenSession.currentEpoch() !== epochAtCapture) return;
-    if (useAppStore.getState().imagePath !== snapshot.imagePath) return;
+    // The in-memory bookkeeping applies only while the document it was
+    // captured from is still the open one: another photo's document, or a
+    // later reopen of this same photo (A → B → A), must not get it. While B
+    // is still loading the document IS still A's, so A is marked clean here
+    // and nothing writes it a second time.
+    if (!isOpenDocument(snapshot.document)) return;
     useAppStore.setState({
-      graphDirty: false,
+      // An edit made while the write was in flight is not in the file: the
+      // doc stays dirty for it (same rule as saveGraph).
+      graphDirty: savedDocIsCurrent(useAppStore.getState(), snapshot) ? false : useAppStore.getState().graphDirty,
       sidecarCreatedAt: result.createdAt,
       sidecarFingerprint: result.fingerprint,
       sidecarPhotoAtOpen: result.photo,
@@ -2119,6 +2538,18 @@ function flushPendingAutosave(state: AppState): Promise<void> {
       sidecarHotReloadNotice: null,
     });
   });
+}
+
+/**
+ * True when opening `path` reads the open document's own look again rather
+ * than switching away from it. Not one: the previous open of `path` failed
+ * (the document is still another photo's), or the project changed under it
+ * (the same photo has another look file there).
+ */
+function isReopen(state: AppState, path: string): boolean {
+  if (state.imagePath !== path || documentPhoto(state)?.imagePath !== path) return false;
+  const dir = state.currentLookPath && lookProjectDir(state.currentLookPath);
+  return !dir || !state.project || dir === state.project.dir;
 }
 
 /**
@@ -2254,7 +2685,14 @@ function emptyPhotoFields(): Partial<AppState> {
     imageError: null,
     settingsReloading: false,
     currentLookPath: null,
+    departingPhoto: null,
     currentPhotoMissingNotice: null,
+    // a refresh still reading for the closed photo reports nothing any more
+    dcpProfileStatus: 'idle',
+    dcpHasToneCurve: false,
+    dcpProfileError: null,
+    acrLookStatus: 'idle',
+    acrLookError: null,
     graph: defaultGraphDoc(),
     graphDirty: false,
     selectedNodeId: null,
@@ -2277,6 +2715,7 @@ function emptyPhotoFields(): Partial<AppState> {
     sidecarDiffDialog: null,
     sharedLookHotReloadNotice: null,
     exportInfo: null,
+    exportWarnings: [],
     wbModel: DEFAULT_WB_MODEL,
     activeOutputId: null,
     maskOverlay: false,
@@ -2297,7 +2736,7 @@ function emptyPhotoFields(): Partial<AppState> {
  * global-undo.md) — the direct successor of the old per-photo `pushHistory`
  * (whole-`GraphDoc` `past`/`future` arrays): `key` still coalesces a slider-
  * drag run into ONE entry, exactly as before, but the entry itself now lands
- * on the GLOBAL stack, tagged with the currently open photo (`target`) and a
+ * on the GLOBAL stack, tagged with the photo the document belongs to (`target`) and a
  * `kind`/`label` pair the undo/redo dispatcher and the tooltip surface use.
  * No-op (leaves the stack untouched) if no image is open — every call site
  * below only ever runs while one is, so this is defensive, not load-bearing.
@@ -2307,10 +2746,10 @@ function pushHistory(
   key: string | null,
   opts?: { kind?: GraphEntryKind; label?: string }
 ): { undoStack: UndoStackState } {
-  const target = s.imagePath;
+  const target = documentPhoto(s)?.imagePath;
   if (!target) return { undoStack: s.undoStack };
   const kind = opts?.kind ?? 'photo-edit';
-  const label = opts?.label ?? 'Edit';
+  const label = opts?.label ?? uiText('notices').undo.edit;
   const top = peekUndo(s.undoStack);
   const coalesce = key !== null && top?.kind === kind && top.target === target && top.coalesceKey === key;
   if (coalesce) return { undoStack: { ...s.undoStack, redo: [] } };
@@ -2324,6 +2763,35 @@ function pushHistory(
     coalesceKey: key,
   };
   return { undoStack: pushUndoEntry(s.undoStack, entry) };
+}
+
+/**
+ * Per-node UI state to drop when `removed` nodes leave the graph (shared by
+ * removeOpNode and removeNodesAndEdges): selection, active/compare output
+ * (null falls back to the doc's first output / Mode A everywhere they are
+ * consumed), inspect mode, and each node's own thumbnail (revoking its blob:
+ * URL now rather than at the next debounced refresh) and missing-file badge
+ * state, rather than waiting for the next sync pass to notice.
+ */
+function pruneRemovedNodeState(s: AppState, removed: readonly string[]): Partial<AppState> {
+  const gone = new Set(removed);
+  const dropKeys = <T,>(rec: Record<string, T>): Record<string, T> => {
+    if (!removed.some((id) => id in rec)) return rec;
+    return Object.fromEntries(Object.entries(rec).filter(([id]) => !gone.has(id)));
+  };
+  let nodeThumbs = s.nodeThumbs;
+  for (const id of removed) nodeThumbs = pruneNodeThumb(nodeThumbs, id);
+  const keep = (id: string | null) => (id !== null && gone.has(id) ? null : id);
+  return {
+    selectedNodeId: keep(s.selectedNodeId),
+    activeOutputId: keep(s.activeOutputId),
+    compareOutputId: keep(s.compareOutputId),
+    inspectNodeId: keep(s.inspectNodeId),
+    nodeThumbs,
+    imageNodeMissing: dropKeys(s.imageNodeMissing),
+    imageNodeSourceThumbs: dropKeys(s.imageNodeSourceThumbs),
+    lutNodeMissing: dropKeys(s.lutNodeMissing),
+  };
 }
 
 export function isJpegFileName(name: string): boolean {
@@ -2456,9 +2924,11 @@ export function rawOpenPresetSlug(settings: Pick<Settings, 'rawOpenPreset' | 'ra
  * the look (geometry kept), a scoped one merges only its known families.
  */
 export function applyPresetOnFreshGraph(graph: GraphDoc, preset: ParsedPreset): GraphDoc {
-  if (!preset.includes) return mergeLookWithCurrentGeometry(graph, preset.look);
-  const families = new Set(preset.includes.filter(isKnownFamilyId));
-  return structuredClone(mergeScopedLook(graph, preset.look, families, chainScope(graph, null)));
+  const families = preset.includes ? new Set(preset.includes.filter(isKnownFamilyId)) : null;
+  const merged = families
+    ? structuredClone(mergeScopedLook(graph, preset.look, families, chainScope(graph, null)))
+    : mergeLookWithCurrentGeometry(graph, preset.look);
+  return unwritableLook(merged, 'preset on open', preset.name) ? graph : merged;
 }
 
 /** Slugs already reported missing this session: a deleted default preset is announced once, not on every open. */
@@ -2584,7 +3054,7 @@ function buildLocalAdjustmentPatch(s: AppState, shape?: MaskShape): Partial<AppS
   addEdge(blendId, activeOutput.id);
 
   return {
-    ...pushHistory(s, null, { label: 'Add local adjustment' }),
+    ...pushHistory(s, null, { label: uiText('notices').undo.addLocalAdjustment }),
     graph: scratch,
     graphDirty: true,
     selectedNodeId: maskId,
@@ -2806,6 +3276,19 @@ function mergeFamiliesWithSkipDetection(
 }
 
 /**
+ * The guard every action that applies or syncs a look runs on each photo's
+ * result (lookFileError, nodeEdits.ts), with the reason logged: true when
+ * `g` must be neither written nor made the open document. The caller then
+ * leaves that photo untouched, records no undo for it, and counts it in its
+ * own notice.
+ */
+function unwritableLook(g: GraphDoc, action: string, photo: string): boolean {
+  const err = lookFileError(g);
+  if (err !== null) console.warn(`${action}: the result for ${photo} would not open again, left untouched: ${err}`);
+  return err !== null;
+}
+
+/**
  * Multi-output whole-look apply/paste fix (virtual-copy.md — "the real
  * hazard" the brief ships alongside "Duplicate output"): applyLook's old
  * mergeLookWithCurrentGeometry wholesale-replaces `graph.nodes`/`edges`,
@@ -3024,16 +3507,17 @@ export function suffixExportPath(path: string, name: string): string {
 
 /**
  * Headless CLI renderer's default output path for one input (main/index.ts's
- * `--render` mode, job.outDir): `<input-stem>.jpg`, either alongside the
+ * `--render` mode, job.outDir) — also the batch export's: `<input-stem>.jpg`
+ * (or `.png`/`.tif` for `format`, docs/spec/features-next-2.md G9), either alongside the
  * input (outDir null, matching exportImage's own dialog-default naming) or
  * inside `outDir` (basename only — the input's own directory is dropped, not
  * mirrored). Plain string ops rather than node's `path` module: this file is
  * renderer code (bundled for the browser-like renderer process), and macOS
  * paths are POSIX regardless (DESIGN.md's macOS-only scope for now).
  */
-export function cliOutputPath(input: string, outDir: string | null): string {
+export function cliOutputPath(input: string, outDir: string | null, format: ExportFormat = 'jpeg'): string {
   const stem = input.replace(/\.[^./]+$/, '');
-  const base = `${stem}.jpg`;
+  const base = `${stem}${exportFormatExtension(format)}`;
   if (!outDir) return base;
   const name = base.slice(base.lastIndexOf('/') + 1);
   return `${outDir.replace(/\/+$/, '')}/${name}`;
@@ -3114,7 +3598,7 @@ function mergeLookWithCurrentGeometry(currentGraph: GraphDoc, look: GraphDoc): G
 function applyLook(
   s: AppState,
   look: GraphDoc,
-  opts: { kind?: GraphEntryKind; label: string } = { label: 'Paste develop settings' }
+  opts: { kind?: GraphEntryKind; label: string } = { label: uiText('notices').undo.pasteSettings }
 ): Partial<AppState> & { graph: GraphDoc } {
   const outputs = s.graph.nodes.filter((n) => n.kind === 'output');
   const graph =
@@ -3141,7 +3625,7 @@ function applyLook(
  * a generic photo-edit).
  */
 function applyParsedPreset(s: AppState, parsed: ParsedPreset): Partial<AppState> & { graph: GraphDoc } {
-  const opts: { kind: GraphEntryKind; label: string } = { kind: 'preset-apply', label: 'Apply preset' };
+  const opts: { kind: GraphEntryKind; label: string } = { kind: 'preset-apply', label: uiText('notices').undo.applyPreset };
   if (!parsed.includes) return applyLook(s, parsed.look, opts);
   const families = new Set(parsed.includes.filter(isKnownFamilyId));
   const scope = chainScope(s.graph, s.activeOutputId);
@@ -3181,32 +3665,32 @@ async function readAndParseSidecar(
 ): Promise<{ ok: true; text: string; parsed: SidecarDoc } | { ok: false; notice: string }> {
   const unreadable = (detail: string): { ok: false; notice: string } => ({
     ok: false,
-    notice: `sidecar on disk is unreadable — keeping the in-app state (${detail})`,
+    notice: uiText('notices').sidecarUnreadable(detail),
   });
   let text: string | null;
   try {
     text = await window.silverbox.readSidecar(sidecarPath);
   } catch (err) {
-    return unreadable(err instanceof Error ? err.message : String(err));
+    return unreadable(errorText(err));
   }
   if (text === null) {
     // Deleted externally (`rm`, or a `git checkout` of a commit predating
     // the sidecar) — same "keep the good in-app copy" policy as malformed
     // content: there is nothing valid on disk to load.
-    return { ok: false, notice: 'sidecar removed from disk — keeping the in-app state' };
+    return { ok: false, notice: uiText('notices').sidecarRemoved };
   }
   try {
     const parsed = parseGraphDoc(text, { width: image.width, height: image.height });
     return { ok: true, text, parsed };
   } catch (err) {
-    return unreadable(err instanceof Error ? err.message : String(err));
+    return unreadable(errorText(err));
   }
 }
 
 function applyExternalGraph(s: AppState, parsed: SidecarDoc, rawText: string): Partial<AppState> & { graph: GraphDoc } {
   const graph = parsed.graph;
   return {
-    ...pushHistory(s, null, { label: 'Reload from disk' }),
+    ...pushHistory(s, null, { label: uiText('notices').undo.reloadFromDisk }),
     graph,
     graphDirty: false,
     selectedNodeId: graph.nodes.some((n) => n.id === s.selectedNodeId) ? s.selectedNodeId : null,
@@ -3246,7 +3730,29 @@ function withShader(
   };
 }
 
-export const useAppStore = create<AppState>((set, get) => {
+export const useAppStore = create<AppState>((rawSet, get) => {
+  // Batch export freeze (A11): while a batch runs, an update that edits the
+  // document (see isBlockedBatchUpdate) is dropped here — one choke point
+  // for every graph/param/rating action instead of a guard in each.
+  // Function updates are resolved against the current state first, exactly
+  // as zustand itself would, so the check sees what the update would write.
+  const set = ((partial: AppState | Partial<AppState> | ((state: AppState) => AppState | Partial<AppState>)) => {
+    if (batchExportToken === null || batchSetBypass) {
+      rawSet(partial);
+      return;
+    }
+    const prev = get();
+    const next = typeof partial === 'function' ? partial(prev) : partial;
+    if (isBlockedBatchUpdate(prev, next)) return;
+    rawSet(next);
+  }) as typeof rawSet;
+  /** Show a refused connection's reason in the toolbar for 4s (connectEdge, addNodeFromPort). */
+  const showConnectNotice = (message: string): void => {
+    set({ connectNotice: message });
+    setTimeout(() => {
+      if (get().connectNotice === message) set({ connectNotice: null });
+    }, 4000);
+  };
   /** Supersede stale validations: per-node sequence + a global epoch bumped on open/undo/redo. */
   const validationSeq = new Map<string, number>();
   let shaderEpoch = 0;
@@ -3270,7 +3776,7 @@ export const useAppStore = create<AppState>((set, get) => {
     try {
       error = await validateWgsl(wgsl, userLineOffset);
     } catch (err) {
-      error = err instanceof Error ? err.message : String(err);
+      error = errorText(err);
     }
     if (validationSeq.get(nodeId) !== seq || shaderEpoch !== epoch) return;
     const now = getShader(get().graph, nodeId);
@@ -3282,7 +3788,7 @@ export const useAppStore = create<AppState>((set, get) => {
       mirrorShaderArtifactSet(nodeId, artifact);
       if (now.code.src !== src || now.code.lastValidSrc !== src) {
         set((s) => ({
-          ...(opts.history ? pushHistory(s, null, { label: 'Edit shader source' }) : {}),
+          ...(opts.history ? pushHistory(s, null, { label: uiText('notices').undo.editShaderSource }) : {}),
           graph: withShader(s.graph, nodeId, (p) => ({ ...p, code: { src, lastValidSrc: src } })),
           graphDirty: true,
         }));
@@ -3303,6 +3809,7 @@ export const useAppStore = create<AppState>((set, get) => {
    * gets its editing source surfaced through the normal path.
    */
   const revalidateShaders = (graph: GraphDoc): void => {
+    const pending: Promise<void>[] = [];
     for (const node of graph.nodes) {
       if (node.kind !== CUSTOM_KIND || !node.shader) continue;
       const { code, params } = node.shader;
@@ -3311,12 +3818,12 @@ export const useAppStore = create<AppState>((set, get) => {
       const seq = (validationSeq.get(nodeId) ?? 0) + 1;
       validationSeq.set(nodeId, seq);
       const epoch = shaderEpoch;
-      void (async () => {
+      const validation = (async () => {
         let error: string | null;
         try {
           error = await validateWgsl(wgsl, userLineOffset);
         } catch (err) {
-          error = err instanceof Error ? err.message : String(err);
+          error = errorText(err);
         }
         if (validationSeq.get(nodeId) !== seq || shaderEpoch !== epoch) return;
         if (!getShader(get().graph, nodeId)) return;
@@ -3332,7 +3839,53 @@ export const useAppStore = create<AppState>((set, get) => {
           void validateShaderSource(nodeId, code.src, { history: false });
         }
       })();
+      pending.push(validation);
     }
+    if (pending.length > 0) {
+      const all = Promise.all(pending).then(() => {
+        pendingShaderValidations.delete(all);
+      });
+      pendingShaderValidations.add(all);
+    }
+  };
+
+  /** revalidateShaders runs still in flight — what prepareReferencedFiles waits for. */
+  const pendingShaderValidations = new Set<Promise<void>>();
+
+  /**
+   * Before a one-shot render (batch export A6, CLI): everything the open
+   * document refers to outside the graph itself — LUT tables, image-node
+   * sources, custom shader artifacts — loaded and in the render worker,
+   * waiting on the loads themselves (no time limit). Resolves to one warning
+   * per thing that did not load (the render then goes on without it, as the
+   * preview does); throws when the open photo changed meanwhile.
+   */
+  const prepareReferencedFiles = async (assertCurrent: () => void): Promise<string[]> => {
+    const { image, imagePath, renderer } = get();
+    if (!image || !imagePath || !renderer) throw new Error(uiText('notices').noImageOpen);
+    if (!(await previewImageDelivered(image))) assertCurrent();
+    assertCurrent();
+    const doc = get().graph;
+    const sidecarDir = dirnameOf(imagePath);
+    const stale = (): boolean => get().image !== image;
+    const [badLuts, badImages] = await Promise.all([
+      loadLutSources(doc, sidecarDir, renderer, stale, () => get().bumpLutNodeRev()),
+      loadImageNodeSources(doc, sidecarDir, renderer, stale, () => get().bumpImageNodeRev()),
+      (async () => {
+        while (pendingShaderValidations.size > 0) await Promise.all([...pendingShaderValidations]);
+      })(),
+    ]);
+    assertCurrent();
+    const warnings = [
+      ...badLuts.map((p) => uiText('notices').lutNotLoaded(p)),
+      ...badImages.map((p) => uiText('notices').imageNodeNotLoaded(p)),
+    ];
+    for (const node of get().graph.nodes) {
+      if (node.kind === CUSTOM_KIND && !getCustomShaderArtifact(node.id)) {
+        warnings.push(uiText('notices').shaderNotCompiled(node.id));
+      }
+    }
+    return warnings;
   };
 
   /**
@@ -3499,11 +4052,11 @@ export const useAppStore = create<AppState>((set, get) => {
           data: captured.data.buffer as ArrayBuffer,
         });
         if (!result.ok) {
-          const msg = result.needsConsent
-            ? `denoise node bypassed — model not downloaded (grant consent in the Inspector, then export again)`
-            : `denoise node failed during export, passing through: ${result.reason}`;
-          console.warn(`${msg} (node ${nodeId})`);
-          warnings.push(msg);
+          // the console keeps the English whatever the language is
+          const { needsConsent, reason } = result;
+          console.warn(`${needsConsent ? notices.en.denoiseNoModel : notices.en.denoiseFailed(reason)} (node ${nodeId})`);
+          const t = uiText('notices');
+          warnings.push(needsConsent ? t.denoiseNoModel : t.denoiseFailed(reasonText(reason)));
           working = bypass(working);
           continue;
         }
@@ -3535,21 +4088,47 @@ export const useAppStore = create<AppState>((set, get) => {
         };
       } catch (err) {
         console.warn(`denoise node ${nodeId} failed during export, passing through:`, err);
-        warnings.push(`denoise node failed during export, passing through: ${err instanceof Error ? err.message : String(err)}`);
+        warnings.push(uiText('notices').denoiseFailed(errorText(err)));
         working = bypass(working);
       }
     }
     return { graph: working, warnings };
   };
 
+  /**
+   * `batch` (batch export only, docs/spec/features-next.md A5/A9/A12):
+   * `assertCurrent` throws unless the store still holds the photo this
+   * export is for — called before anything is read, again before the render
+   * and once more right before the encode/write, so an open that slipped in
+   * between can never put one photo's pixels under another photo's name.
+   * The write is `noOverwrite` (main numbers the name instead of replacing a
+   * file; the returned `path` is the name it got), and a bypassed external
+   * node reports `externalWarning` instead of the CLI's flag hint.
+   *
+   * `lookDoc` (docs/spec/features-next-2.md H2): the document whose look hash
+   * the file's reproduction info carries — the batch and the CLI pass the
+   * one they had right after opening the photo and applying its look, before
+   * the DCP/acrlook refresh's profile-curve swap; omitted (the interactive
+   * exports) it is the open document as it is when this export starts.
+   * Either way it is taken before the external/denoise rewrites below.
+   *
+   * `doc`: render this document instead of the open one (an export of
+   * several outputs passes the one it started with to each of them).
+   */
   const exportOnePath = async (
     targetPath: string,
     outputId: string | undefined,
     opts?: ExportOverrides,
-    allowExternal = true
-  ): Promise<{ width: number; height: number; bytes: number; warnings?: string[] }> => {
-    const { imagePath, fileName, graph, renderer } = get();
-    if (!imagePath || !fileName || !renderer) throw new Error('no image open');
+    allowExternal = true,
+    batch?: { assertCurrent: () => void; externalWarning: string },
+    lookDoc?: GraphDoc,
+    doc?: GraphDoc
+  ): Promise<{ path: string; width: number; height: number; bytes: number; warnings?: string[]; reproduction?: ReproductionInfo }> => {
+    batch?.assertCurrent();
+    const { imagePath, fileName, renderer } = get();
+    const graph = doc ?? get().graph;
+    const hashDoc = lookDoc ?? graph;
+    if (!imagePath || !fileName || !renderer) throw new Error(uiText('notices').noImageOpen);
     // Resolve which output node this export actually targets — same
     // "matching id, else the doc's first output" rule buildPlan itself
     // applies (CompileContext.outputId's doc comment) — so the settings
@@ -3557,9 +4136,14 @@ export const useAppStore = create<AppState>((set, get) => {
     const outputs = graph.nodes.filter((n) => n.kind === 'output');
     const targetNode = (outputId && outputs.find((n) => n.id === outputId)) || outputs[0];
     const effective = resolveExportSettings(targetNode, opts ?? {});
+    const metadata = effective.metadata ?? 'all';
+    // Reproduction info (spec H): only metadata 'all' carries it (H5), so
+    // 'minimal'/'none' never even compute the hash.
+    const lookHashHex = metadata === 'all' ? await lookHash(hashDoc) : null;
     const bytes = await window.silverbox.readFile(imagePath);
     const kind = isRawFileName(fileName) ? 'raw' : 'jpg';
-    const full = await loadImage(bytes, kind, Number.MAX_SAFE_INTEGER, get().settings.baselineExposureEV);
+    const baselineExposureEV = get().settings.baselineExposureEV;
+    const full = await loadImage(bytes, kind, Number.MAX_SAFE_INTEGER, baselineExposureEV);
     const colorSpace = effective.colorSpace ?? 'srgb';
     // External-tool hook node (task #41): a headless CLI render WITHOUT
     // --allow-external never rewrites anything (allowExternal:false makes
@@ -3575,7 +4159,7 @@ export const useAppStore = create<AppState>((set, get) => {
       try {
         const probe = buildPlan(graph, { outputId, srcWidth: full.width, srcHeight: full.height });
         if (probe.steps.some((s) => s.type === 'external')) {
-          warnings = ['external node(s) bypassed — pass --allow-external to run them'];
+          warnings = [batch?.externalWarning ?? 'external node(s) bypassed — pass --allow-external to run them'];
         }
       } catch {
         // a broken graph surfaces via the render call below; nothing to warn about here
@@ -3594,17 +4178,39 @@ export const useAppStore = create<AppState>((set, get) => {
     if (denoiseResolved.warnings.length > 0) {
       warnings = [...(warnings ?? []), ...denoiseResolved.warnings];
     }
-    const { data, width, height } = await renderer.renderToPixels(full, exportGraph, 1, colorSpace, outputId, allowExternal);
+    batch?.assertCurrent();
+    // 16-bit TIFF (docs/spec/features-next-2.md G): the same render read back
+    // as packed RGB u16 instead of RGBA8; the path's extension is the only
+    // format switch (main picks its encoder from it too). Every other format
+    // keeps the 8-bit call unchanged.
+    const tiff = exportFormatFromPath(targetPath) === 'tiff';
+    const { data, width, height } = tiff
+      ? await untilRendererFails(renderer.renderToPixels16(full, exportGraph, 1, colorSpace, outputId, allowExternal))
+      : await untilRendererFails(renderer.renderToPixels(full, exportGraph, 1, colorSpace, outputId, allowExternal));
+    batch?.assertCurrent();
     const cap = full.capture;
     const encodeResult = await window.silverbox.exportEncode({
-      data: data.buffer,
+      ...(batch ? { noOverwrite: true } : {}),
+      ...(tiff ? { pixelFormat: 'rgb16' as const } : {}),
+      // The worker's readback array owns its whole buffer, so this hands that
+      // buffer to the IPC as is; a view into a larger buffer is cut out first.
+      data:
+        data.byteOffset === 0 && data.byteLength === data.buffer.byteLength
+          ? data.buffer
+          : (data.slice().buffer as ArrayBuffer),
       width,
       height,
       outPath: targetPath,
       quality: Math.min(100, Math.max(1, Math.round(effective.quality ?? 90))),
       maxDim: effective.maxDim ?? null,
-      metadata: effective.metadata ?? 'all',
+      metadata,
       colorSpace,
+      ...(lookHashHex !== null
+        ? { reproduction: { lookHash: lookHashHex, baselineExposureEV, ...(targetNode ? { outputId: targetNode.id } : {}) } }
+        : {}),
+      // Absent everywhere (no override, no dialog/CLI value) → 'none': main
+      // never calls sharpen and the file is byte-identical to before (spec F1).
+      sharpen: effective.sharpen ?? 'none',
       meta: {
         ...(cap?.cameraMake ? { cameraMake: cap.cameraMake } : {}),
         ...(cap?.cameraModel ? { cameraModel: cap.cameraModel } : {}),
@@ -3615,7 +4221,120 @@ export const useAppStore = create<AppState>((set, get) => {
         ...(cap?.timestamp ? { timestampIso: new Date(cap.timestamp).toISOString() } : {}),
       },
     });
-    return { ...encodeResult, ...(warnings ? { warnings } : {}) };
+    // Main's own notes (reproduction info it could not embed) join the
+    // render's warnings — the same path the CLI and the batch report.
+    const { warnings: encodeWarnings, ...written } = encodeResult;
+    if (encodeWarnings && encodeWarnings.length > 0) warnings = [...(warnings ?? []), ...encodeWarnings.map(reasonText)];
+    return { ...written, ...(warnings ? { warnings } : {}) };
+  };
+
+  /**
+   * Why the photo just opened did not get its own look (review finding 2):
+   * its look file exists but could not be read or parsed, so the open fell
+   * back to the default look (`sidecarUnreadable`, or a read error — both
+   * report through a "sidecar ignored" notice). Null when the look was used
+   * or the photo has none yet.
+   */
+  const unreadableLookReason = (s: AppState): string | null =>
+    s.sidecarUnreadable || lookWasIgnored(s.sidecarNotice) ? (s.sidecarNotice ?? uiText('notices').unreadable) : null;
+
+  /**
+   * Warnings for what the profile refreshes and the link check at open could
+   * not load (review finding 2) — read right after them. The render goes on
+   * without each, as the preview does.
+   */
+  const profileAndLinkWarnings = (missingSharedLook: string | null): string[] => {
+    const s = get();
+    const warnings: string[] = [];
+    const profile = s.graph.nodes.find((n) => n.kind === DEVELOP_KIND && n.develop)?.develop?.profile;
+    if (s.dcpProfileStatus === 'error') {
+      warnings.push(uiText('notices').dcpNotLoaded(s.dcpProfileError ?? uiText('notices').unknownError));
+    }
+    if (profile && profileSource(profile) === 'acrlook' && s.acrLookStatus === 'error') {
+      warnings.push(uiText('notices').adobeColorNotLoaded(s.acrLookError ?? uiText('notices').unknownError));
+    }
+    if (missingSharedLook !== null) {
+      warnings.push(uiText('notices').exportedWithoutSharedLook(missingSharedLook));
+    }
+    return warnings;
+  };
+
+  /**
+   * One photo of a batch export (docs/spec/features-next.md A2/A4/A6/A9/A12):
+   * open it through the ordinary interactive path (its own look, or the
+   * default look a fresh open gets — preset-on-open included), let the DCP/
+   * acrlook profile bake finish (the CLI's order), resolve the output choice
+   * against THIS photo's outputs, and write each target with no overwrite
+   * and no external commands. Never throws: any failure becomes this
+   * photo's `failed` result. The photo's in-memory doc is left clean
+   * afterwards, so the next open's autosave flush never writes the batch's
+   * own profile-curve swap into its look file.
+   */
+  const exportBatchPhoto = async (
+    path: string,
+    opts: BatchExportOptions,
+    format: ExportFormat,
+    token: symbol
+  ): Promise<BatchExportPhotoResult> => {
+    const result: BatchExportPhotoResult = { input: path, status: 'ok', outputs: [], warnings: [], error: null };
+    try {
+      await get().openImageByPath(path, { keepFolderContext: true, batchToken: token });
+      const opened = get();
+      if (opened.imagePath !== path) throw new Error(uiText('notices').otherPhotoOpened);
+      if (opened.imageStatus !== 'ready') throw new Error(opened.imageError ?? uiText('notices').openFailed(path));
+      // A2 covers photos WITHOUT a look; a look that exists but cannot be
+      // read is not replaced by the default look — nothing is written.
+      const unreadable = unreadableLookReason(opened);
+      if (unreadable !== null) {
+        throw new Error(uiText('notices').lookUnreadable(unreadable));
+      }
+      const missingSharedLook = opened.sharedLookHotReloadNotice?.kind === 'missing' ? opened.sharedLookHotReloadNotice.slug : null;
+      // Spec H2: the look as opened — before the profile refreshes below can
+      // swap its tone curve (a swap this batch never saves).
+      const lookDoc = opened.graph;
+      // A12: the photo this result is for must still be the open one — same
+      // OpenSession epoch, same path, ready — before the render and right
+      // before the write (exportOnePath calls this at both points).
+      const epoch = OpenSession.currentEpoch();
+      const assertCurrent = (): void => {
+        const s = get();
+        if (OpenSession.currentEpoch() !== epoch || s.imagePath !== path || s.imageStatus !== 'ready') {
+          throw new Error(uiText('notices').photoChanged);
+        }
+      };
+      await get().refreshDcpProfile();
+      await get().refreshAcrLook();
+      assertCurrent();
+      result.warnings.push(...profileAndLinkWarnings(missingSharedLook));
+      // A6, extended to every file the look refers to (review finding 3).
+      result.warnings.push(...(await prepareReferencedFiles(assertCurrent)));
+      const outputs = get()
+        .graph.nodes.filter((n) => n.kind === 'output')
+        .map((n) => ({ id: n.id, name: outputName(n) }));
+      const resolved = resolveBatchTargets(outputs, opts.output);
+      if ('error' in resolved) throw new Error(resolved.error);
+      const basePath = cliOutputPath(path, opts.outDir, format);
+      for (const target of resolved.targets) {
+        const written = await exportOnePath(
+          target.suffix !== null ? suffixExportPath(basePath, target.suffix) : basePath,
+          target.id,
+          opts.overrides,
+          false,
+          { assertCurrent, externalWarning: uiText('notices').externalSkipped },
+          lookDoc
+        );
+        result.outputs.push(written.path);
+        for (const w of written.warnings ?? []) if (!result.warnings.includes(w)) result.warnings.push(w);
+      }
+      if (result.warnings.length > 0) result.status = 'warning';
+    } catch (err) {
+      result.status = 'failed';
+      result.error = errorText(err);
+    } finally {
+      cancelAutosaveTimer();
+      if (get().imagePath === path && get().graphDirty) set({ graphDirty: false });
+    }
+    return result;
   };
 
   /**
@@ -3717,7 +4436,7 @@ export const useAppStore = create<AppState>((set, get) => {
       dir = override;
     } else {
       const root = get().settings.quickProjectDir;
-      if (!root) throw new Error('quick project directory is not yet known (settings still loading)');
+      if (!root) throw new Error(uiText('notices').quickProjectUnknown);
       if (quickSessionDir === null) {
         quickSessionDir = await window.silverbox.resolveQuickSessionDir(root);
         set({ quickSessionDir });
@@ -3856,7 +4575,7 @@ export const useAppStore = create<AppState>((set, get) => {
   const reportMissingOpenPreset = (slug: string): void =>
     raiseNotice('projectNotice', {
       kind: 'error',
-      message: `preset "${slug}" (Settings › Preset on RAW open) was not found — opened with the neutral default`,
+      message: uiText('notices').openPresetMissing(slug),
     });
 
   /**
@@ -3884,7 +4603,7 @@ export const useAppStore = create<AppState>((set, get) => {
     const name = target.split('/').pop() ?? target;
     raiseNotice('projectNotice', {
       kind: 'error',
-      message: `could not ${action} "${label}" — ${name} could not be opened (missing file? relink it from the filmstrip, then try again)`,
+      message: uiText('notices').undoBlocked(action, label, name),
     });
   };
 
@@ -3909,6 +4628,12 @@ export const useAppStore = create<AppState>((set, get) => {
     const project = get().project;
     if (!project) return { ok: false, failedTarget: targets[0] ?? '' };
     const writes: { lookPath: string; content: string; photoPath: string }[] = [];
+    using _turn = await lookTurn(
+      ...targets.flatMap((photoPath) => {
+        const row = findPlaylistPhoto(project, photoPath);
+        return row ? [`${project.dir}/looks/${row.look}`] : [];
+      })
+    );
     for (const photoPath of targets) {
       const row = findPlaylistPhoto(project, photoPath);
       const targetGraph = graphs[photoPath];
@@ -3959,9 +4684,155 @@ export const useAppStore = create<AppState>((set, get) => {
     // EXTERNAL change, clobbering the just-pushed redo entry with a spurious
     // "Reload from disk" entry (caught by this feature's own verify script,
     // where the primary being a target is the COMMON case, not an edge one).
-    const openPath = get().imagePath;
-    const openWrite = writes.find((w) => w.photoPath === openPath);
-    if (openWrite) set({ lastSidecarText: openWrite.content });
+    const openWrite = writes.find((w) => w.lookPath === get().currentLookPath);
+    if (openWrite) {
+      // The document takes the restored look in here, whatever photo
+      // `imagePath` names: the callers read only THAT one again, and while it
+      // is another photo still loading, this document's old graph would be
+      // saved over the look just restored when that photo opens.
+      const graph = graphs[openWrite.photoPath]!;
+      set((s) => ({
+        lastSidecarText: openWrite.content,
+        graph,
+        selectedNodeId: graph.nodes.some((n) => n.id === s.selectedNodeId) ? s.selectedNodeId : null,
+        selectedSpotIndex: null,
+      }));
+      shaderEpoch++;
+      revalidateShaders(graph);
+    }
+    return { ok: true };
+  };
+
+  /** `dcpPath` whose lattice the render worker holds, and whether it holds the "Adobe Color (local)" one — see ensureProfileLattice. */
+  let bakedDcpPath: string | null = null;
+  let acrLookBaked = false;
+
+  /**
+   * Bake the camera-profile lattice the open graph names when the worker does
+   * not hold it. Applying a snapshot (or undoing/redoing that) can bring back
+   * another `profile`, unlike the profile actions, which refresh by
+   * themselves. Skipped when the lattice is already there, so stepping
+   * through the history of a profile switch does not run the refresh's
+   * tone-curve swap again.
+   */
+  const ensureProfileLattice = (): void => {
+    const profile = get().graph.nodes.find((n) => n.kind === DEVELOP_KIND && n.develop)?.develop?.profile;
+    if (!profile) return;
+    const source = profileSource(profile);
+    if (source === 'dcp' && profile.dcpPath && profile.dcpPath !== bakedDcpPath) void get().refreshDcpProfile();
+    if (source === 'acrlook' && !acrLookBaked) void get().refreshAcrLook();
+  };
+
+  /**
+   * Apply up to `limit` consecutive memory entries of the open photo in ONE
+   * state update; returns how many. The caller opens the photo first.
+   */
+  const applyMemorySteps = (direction: 'undo' | 'redo', limit: number): number => {
+    let state: MemoryStepState = get();
+    let patch: Partial<MemoryStepState> = {};
+    let applied = 0;
+    for (; applied < limit; applied++) {
+      const step = stepEntryInMemory(state, direction);
+      if (!step) break;
+      patch = { ...patch, ...step };
+      state = { ...state, ...step };
+    }
+    if (applied === 0) return 0;
+    set(patch);
+    if (patch.graph) {
+      // the graph may hold shader sources whose artifacts are stale
+      shaderEpoch++;
+      revalidateShaders(get().graph);
+      ensureProfileLattice();
+    }
+    return applied;
+  };
+
+  /**
+   * True when the open document is `photoPath`'s, in this look file. The
+   * photo path alone is not enough: right after a project switch the old
+   * project's document is still open, and both can list the same photo.
+   */
+  const holdsLook = (photoPath: string, lookPath: string): boolean =>
+    documentPhoto(get())?.imagePath === photoPath && get().currentLookPath === lookPath;
+
+  /**
+   * readAndParseSidecar for the open document's own look file. Null when
+   * there is none, or when another document is open by the time the read
+   * ends (another photo, or this one read again) — the text is not about
+   * that one. Read again when a save of ours finished meanwhile: the text may
+   * be from before it, and would look like an outside change.
+   */
+  const readOpenLook = async (): Promise<Awaited<ReturnType<typeof readAndParseSidecar>> | null> => {
+    const { image, currentLookPath } = get();
+    const openDoc = documentToken(get());
+    if (openDoc.imagePath === null || !image || !currentLookPath) return null;
+    for (;;) {
+      await lookSavesSettled(currentLookPath);
+      const known = get().lastSidecarText;
+      const result = await readAndParseSidecar(currentLookPath, image);
+      if (!isOpenDocument(openDoc) || get().currentLookPath !== currentLookPath) return null;
+      if (get().lastSidecarText === known && !isLookBeingSaved(currentLookPath)) return result;
+    }
+  };
+
+  /** flushPendingAutosave's failure, which would otherwise go unseen: `state`'s photo keeps an edit its file does not have. */
+  const reportUnsavedEdit = (state: AppState, err: unknown): void => {
+    const name = documentPhoto(state)?.source.fileName ?? null;
+    raiseNotice('projectNotice', {
+      kind: 'error',
+      message: uiText('notices').editsNotSaved(name, errorText(err)),
+    });
+  };
+
+  /**
+   * Before the open photo is closed: save its pending edit. `session` is the
+   * one the caller just made, so an open still loading has been stopped and
+   * nothing will finish it. False when the edit could not be written: it is
+   * only in memory then, so its photo stays open (or comes back in place of
+   * the one that was loading), and the caller must not close it.
+   */
+  const saveBeforeClosing = async (session: OpenSession): Promise<boolean> => {
+    const closing = get();
+    try {
+      await flushPendingAutosave(closing);
+      cancelAutosaveTimer();
+      return true;
+    } catch (err) {
+      reportUnsavedEdit(closing, err);
+      const { imageStatus, image, departingPhoto } = get();
+      if (session.stale() || imageStatus !== 'loading') return false;
+      if (image && departingPhoto) {
+        set({
+          imageStatus: 'ready',
+          imagePath: departingPhoto.imagePath,
+          fileName: departingPhoto.source.fileName,
+          departingPhoto: null,
+        });
+      } else {
+        // the photo before the loading one failed to open, so there is no picture to go back to
+        set({ imageStatus: 'error', imageError: uiText('notices').openInterrupted });
+      }
+      return false;
+    }
+  };
+
+  /** Close the open photo, and any open still loading, down to the empty state; the project stays. */
+  const closeOpenPhoto = async (): Promise<void> => {
+    const session = new OpenSession('');
+    if ((await saveBeforeClosing(session)) && !session.stale()) set(emptyPhotoFields());
+  };
+
+  /** Why no snapshot action can run right now, or null. */
+  const snapshotRefusal = (s: AppState): string | null => {
+    if (batchExportBlocks()) return uiText('notices').batchRunning;
+    return s.imageStatus === 'ready' ? null : uiText('notices').saveNoPhoto;
+  };
+
+  /** Store a changed snapshot list (or pass the refusal on). */
+  const commitSnapshotFields = (result: SnapshotFieldsResult): SnapshotActionResult => {
+    if (!result.ok) return { ok: false, reason: reasonText(result.reason) };
+    set({ sidecarUnknownFields: result.fields, graphDirty: true });
     return { ok: true };
   };
 
@@ -4036,7 +4907,7 @@ export const useAppStore = create<AppState>((set, get) => {
 
     for (const row of project.photos) {
       const photoPath = resolveProjectPath(project.dir, row.path);
-      const isOpen = photoPath === get().imagePath && get().imageStatus === 'ready';
+      const isOpen = holdsLook(photoPath, `${project.dir}/looks/${row.look}`);
 
       if (isOpen) {
         const liveGraph = get().graph;
@@ -4047,6 +4918,7 @@ export const useAppStore = create<AppState>((set, get) => {
           ...liveGraph,
           nodes: liveGraph.nodes.map((n) => (n.id === node.id ? { ...n, ...materialized } : n)),
         };
+        if (unwritableLook(nextGraph, 'reMaterializeSharedLook', photoPath)) continue;
         before[photoPath] = structuredClone(liveGraph);
         after[photoPath] = nextGraph;
         set({ graph: nextGraph, graphDirty: true });
@@ -4056,6 +4928,7 @@ export const useAppStore = create<AppState>((set, get) => {
       }
 
       const lookPath = `${project.dir}/looks/${row.look}`;
+      using _turn = await lookTurn(lookPath);
       let existingText: string | null;
       try {
         existingText = await window.silverbox.readSidecar(lookPath);
@@ -4078,6 +4951,7 @@ export const useAppStore = create<AppState>((set, get) => {
         ...parsedLook.graph,
         nodes: parsedLook.graph.nodes.map((n) => (n.id === node.id ? { ...n, ...materialized } : n)),
       };
+      if (unwritableLook(nextGraph, 'reMaterializeSharedLook', photoPath)) continue;
       const content = serializeGraphDoc(
         nextGraph,
         parsedLook.source ?? null,
@@ -4132,7 +5006,17 @@ export const useAppStore = create<AppState>((set, get) => {
     return { targetCount: targets.length };
   };
 
-  /** reMaterializeSharedLook + the transient 'applied' notice (semantic 3) — shared by the watch handler, the drift checks, and the pending notice's reflect button. Silent (no notice, no undo entry) when nothing follows the look. */
+  /**
+   * Shared-look work a running batch export put off (review finding 1): the
+   * batch exports every photo's look file as it was when the batch started,
+   * so no follower file is written while it runs. `sharedLooksChanged` = the
+   * watcher's handler was called; `slugs` = looks whose re-materialization
+   * was asked for (a batch photo's open found a stale follower). Run once,
+   * after the batch has restored its state — runDeferredSharedLookWork.
+   */
+  const deferredSharedLookWork = { sharedLooksChanged: false, slugs: new Set<string>() };
+
+  /** reMaterializeSharedLook + the transient 'applied' notice (semantic 3) — shared by the watch handler, the drift checks, and the pending notice's reflect button. Silent (no notice, no undo entry) when nothing follows the look. Put off while a batch export runs. */
   const runSharedLookReMaterialization = async (
     slug: string,
     lookName: string,
@@ -4140,12 +5024,16 @@ export const useAppStore = create<AppState>((set, get) => {
     lookTextAfter: string,
     label: string
   ): Promise<void> => {
+    if (batchExportBlocks()) {
+      deferredSharedLookWork.slugs.add(slug);
+      return;
+    }
     const result = await reMaterializeSharedLook(slug, lookTextBefore, lookTextAfter, label);
     if (!result || result.targetCount === 0) return;
     const notice = {
       kind: 'applied' as const,
       slug,
-      message: `共通ルック「${lookName}」が変更されました — ${result.targetCount}枚に反映 (⌘Zで取り消し)`,
+      message: uiText('notices').sharedLookApplied(lookName, result.targetCount),
     };
     set({ sharedLookHotReloadNotice: notice });
     setTimeout(() => {
@@ -4176,7 +5064,7 @@ export const useAppStore = create<AppState>((set, get) => {
         sharedLookHotReloadNotice: {
           kind: 'pending',
           slug,
-          message: `共通ルック「${lookName}」が変更されました — 未保存の編集があります (反映で適用)`,
+          message: uiText('notices').sharedLookPending(lookName),
           label,
           lookTextBefore,
           lookTextAfter,
@@ -4213,10 +5101,11 @@ export const useAppStore = create<AppState>((set, get) => {
    * of drift (avoids a false-positive fan-out from the FIRST watch event
    * that lands afterward). No-op without an active project.
    */
-  const checkSharedLookDriftAtOpen = async (): Promise<void> => {
+  const checkSharedLookDriftAtOpen = async (onlySlugs?: ReadonlySet<string>): Promise<void> => {
     const project = get().project;
     if (!project) return;
     for (const { slug, name } of get().sharedLooks) {
+      if (onlySlugs && !onlySlugs.has(slug)) continue;
       let text: string | null;
       try {
         text = await window.silverbox.sharedLookRead(project.dir, slug);
@@ -4229,13 +5118,14 @@ export const useAppStore = create<AppState>((set, get) => {
       let anyMismatch = false;
       for (const row of project.photos) {
         const photoPath = resolveProjectPath(project.dir, row.path);
-        const isOpen = photoPath === get().imagePath && get().imageStatus === 'ready';
+        const isOpen = holdsLook(photoPath, `${project.dir}/looks/${row.look}`);
         let link: DevelopLink | undefined;
         if (isOpen) {
           link = get().graph.nodes.find((n) => n.kind === DEVELOP_KIND && n.link?.look === slug)?.link;
         } else {
           const lookPath = `${project.dir}/looks/${row.look}`;
           try {
+            await lookSavesSettled(lookPath);
             const t = await window.silverbox.readSidecar(lookPath);
             if (t) link = parseGraphDoc(t).graph.nodes.find((n) => n.kind === DEVELOP_KIND && n.link?.look === slug)?.link;
           } catch {
@@ -4249,7 +5139,28 @@ export const useAppStore = create<AppState>((set, get) => {
       }
       set((st) => ({ sharedLookTexts: { ...st.sharedLookTexts, [slug]: text! } }));
       if (!anyMismatch) continue;
-      await runSharedLookReMaterialization(slug, name, text, text, `共通ルック「${name}」のドリフトを検出 (project open)`);
+      await runSharedLookReMaterialization(slug, name, text, text, uiText('notices').undo.sharedLookChangedAtProjectOpen(name));
+    }
+  };
+
+  /**
+   * After a batch export has restored its state: the shared-look work it put
+   * off, once — the watcher's handler if it was called (it compares each
+   * look with the last text this session saw, so every change during the
+   * batch is caught at once), then the drift check for the looks a batch
+   * photo's open found stale (a no-op for any the handler already brought
+   * up to date). Same code paths as without a batch, so the result is
+   * undoable the same way.
+   */
+  const runDeferredSharedLookWork = async (): Promise<void> => {
+    const { sharedLooksChanged } = deferredSharedLookWork;
+    const slugs = new Set(deferredSharedLookWork.slugs);
+    deferredSharedLookWork.sharedLooksChanged = false;
+    deferredSharedLookWork.slugs.clear();
+    if (sharedLooksChanged) await get().handleSharedLooksChanged();
+    if (slugs.size > 0) {
+      await get().refreshSharedLooks();
+      await checkSharedLookDriftAtOpen(slugs);
     }
   };
 
@@ -4309,7 +5220,7 @@ export const useAppStore = create<AppState>((set, get) => {
       }
       const info = cache.get(slug) ?? null;
       if (!info) {
-        if (!missingNotice) missingNotice = { slug, message: `共通ルック「${slug}」が見つかりません — リンクは保持されます` };
+        if (!missingNotice) missingNotice = { slug, message: uiText('notices').sharedLookMissing(slug) };
         continue;
       }
       const current = working.nodes.find((n) => n.id === node.id);
@@ -4320,7 +5231,7 @@ export const useAppStore = create<AppState>((set, get) => {
         working = { ...working, nodes: working.nodes.map((n) => (n.id === node.id ? forkedNode : n)) };
       }
       if (effective.link && effective.link.materializedFrom !== info.hash) {
-        void runSharedLookReMaterialization(slug, info.name, info.text, info.text, `共通ルック「${info.name}」の変更を検出 (photo open)`);
+        void runSharedLookReMaterialization(slug, info.name, info.text, info.text, uiText('notices').undo.sharedLookChangedAtPhotoOpen(info.name));
       }
     }
     return { graph: working, missingNotice };
@@ -4337,6 +5248,7 @@ export const useAppStore = create<AppState>((set, get) => {
   quickSessionDir: null,
   projectNotice: null,
   currentLookPath: null,
+  departingPhoto: null,
   legacySidecarImportNotice: null,
   relinkMismatchNotice: null,
   folderDir: null,
@@ -4359,6 +5271,8 @@ export const useAppStore = create<AppState>((set, get) => {
   exportDialogOpen: false,
   settingsDialogOpen: false,
   exportBatchInfo: null,
+  exportWarnings: [],
+  batchExport: null,
   exportLutInfo: null,
   histogram: null,
   scopeMode: 'histogram',
@@ -4398,8 +5312,10 @@ export const useAppStore = create<AppState>((set, get) => {
 
   async openImageByPath(
     path: string,
-    opts?: { skipSidecar?: boolean; keepFolderContext?: boolean; legacySidecarOnly?: boolean; cliProjectDir?: string }
+    opts?: { skipSidecar?: boolean; keepFolderContext?: boolean; legacySidecarOnly?: boolean; cliProjectDir?: string; batchToken?: symbol }
   ) {
+    // Batch export freeze (A11): only the running batch's own opens.
+    if (batchExportToken !== null && opts?.batchToken !== batchExportToken) return;
     // Newest-open-wins epoch guard + cleanup ledger (OpenSession extraction —
     // architecture-audit risk #1) — see openSession.ts's doc comment for the
     // race this guards (the filmstrip's arrow-key switching resolving
@@ -4430,16 +5346,21 @@ export const useAppStore = create<AppState>((set, get) => {
     // Flushing here would write straight into the file this reopen's own
     // upcoming readSidecar is about to read, racing it.
     const priorState = get();
-    if (priorState.imagePath !== path) {
-      void flushPendingAutosave(priorState);
+    if (!isReopen(priorState, path)) {
+      void flushPendingAutosave(priorState).catch((err) => reportUnsavedEdit(priorState, err));
     }
     cancelAutosaveTimer();
+    // `imagePath` (or `imageStatus`) moves on below; the document stays the
+    // prior photo's until this open succeeds.
+    const departingPhoto = documentPhoto(priorState);
+    lookChangedDuringReopen = null;
     const fileName = path.split('/').pop() ?? path;
     const kind = isRawFileName(fileName) ? 'raw' : isJpegFileName(fileName) ? 'jpg' : null;
     if (!kind) {
       set({
         imageStatus: 'error',
-        imageError: `unsupported file type: ${fileName}`,
+        departingPhoto,
+        imageError: uiText('notices').unsupportedFile(fileName),
         // Folder filmstrip (ROADMAP "nice to have"): exit folder-browsing by
         // default, same end-state the old top-of-function clear used to
         // produce unconditionally — reproduced HERE (a terminal point)
@@ -4465,6 +5386,7 @@ export const useAppStore = create<AppState>((set, get) => {
     // `finally` hasn't run yet.
     set({
       imageStatus: 'loading',
+      departingPhoto,
       fileName,
       imagePath: path,
       imageError: null,
@@ -4560,6 +5482,7 @@ export const useAppStore = create<AppState>((set, get) => {
           const { project, look } = await session.guard(ensureProjectAndAddPhoto(path));
           projectPatch = project;
           watchPath = `${project.dir}/looks/${look}`;
+          await session.guard(lookSavesSettled(watchPath));
           sidecar = await session.guard(window.silverbox.readSidecar(watchPath));
           if (sidecar === null) {
             // No look for this photo yet in the active project — offer the
@@ -4592,7 +5515,7 @@ export const useAppStore = create<AppState>((set, get) => {
             sidecarPhotoAtOpen = parsed.photo ?? null;
             usedSidecar = true;
           } catch (err) {
-            sidecarNotice = `sidecar ignored: ${err instanceof Error ? err.message : String(err)}`;
+            sidecarNotice = uiText('notices').sidecarIgnored(errorText(err));
             sidecarUnreadable = true;
             console.warn(`ignoring unreadable sidecar for ${fileName}:`, err);
           }
@@ -4608,7 +5531,7 @@ export const useAppStore = create<AppState>((set, get) => {
         // final commit with staleness unchecked — the one path where a stale
         // open could still clobber a newer one's state. Re-check explicitly.
         if (session.stale()) throw new StaleOpenError();
-        sidecarNotice = `sidecar ignored: ${err instanceof Error ? err.message : String(err)}`;
+        sidecarNotice = uiText('notices').sidecarIgnored(errorText(err));
         console.warn(`ignoring invalid sidecar for ${fileName}:`, err);
       }
       // Fresh-open default-look seeding (WB Kelvin resolution, embedded lens
@@ -4631,6 +5554,18 @@ export const useAppStore = create<AppState>((set, get) => {
         graph = validated.graph;
         sharedLookMissingNotice = validated.missingNotice;
       }
+      // An edit made to the previous photo while this one was loading: save it
+      // under its own name before its document is replaced (same rules as at
+      // the start of the switch), and drop a timer that would save THIS photo.
+      const replaced = get();
+      if (documentPhoto(replaced)?.imagePath !== path || replaced.currentLookPath !== watchPath) {
+        void flushPendingAutosave(replaced).catch((err) => reportUnsavedEdit(replaced, err));
+      }
+      cancelAutosaveTimer();
+      // The list may have changed since this open looked its photo up (photos
+      // removed, others added): the project's own state is the current one.
+      if (projectPatch && replaced.project?.dir === projectPatch.dir) projectPatch = replaced.project;
+      documentGeneration++;
       // node ids of the previous doc must never alias into stale shaders
       clearCustomShaderArtifacts();
       mirrorShaderArtifactClear();
@@ -4671,6 +5606,7 @@ export const useAppStore = create<AppState>((set, get) => {
         // unchanged for callers that don't care which path did it.
         openingPreview: null,
         imageStatus: 'ready',
+        departingPhoto: null,
         image,
         graph,
         graphDirty: false,
@@ -4767,6 +5703,10 @@ export const useAppStore = create<AppState>((set, get) => {
       // comment. Fire-and-forget: a failure here just means no hot-reload
       // push for this image, not a broken open.
       void window.silverbox.watchSidecar(watchPath);
+      // A change notice that came while this same look was being read again:
+      // the read above may have got the text from before it.
+      if (lookChangedDuringReopen === watchPath) void get().handleExternalSidecarChange();
+      lookChangedDuringReopen = null;
       // Item B (cont.): a photo that's brand new to the playlist (just added
       // by ensureProjectAndAddPhoto above) needs its OWN cell to actually
       // show up — folderEntries is otherwise only rebuilt by folder/project-
@@ -4786,7 +5726,7 @@ export const useAppStore = create<AppState>((set, get) => {
         ...clearOpeningPreview(get()),
         imageStatus: 'error',
         image: null,
-        imageError: err instanceof Error ? err.message : String(err),
+        imageError: errorText(err),
         // Same "exit folder-browsing" end-state the deleted top-of-function
         // clear used to produce for a failed non-keepFolderContext open (open-
         // filmstrip-jank fix — see this method's `keepFolderContext` doc
@@ -4797,6 +5737,7 @@ export const useAppStore = create<AppState>((set, get) => {
   },
 
   async openImageViaDialog() {
+    if (batchExportBlocks()) return;
     if (get().imageStatus === 'loading') return;
     const result = await window.silverbox.openImageDialog();
     if (result.canceled) return;
@@ -4817,7 +5758,7 @@ export const useAppStore = create<AppState>((set, get) => {
     const imagePath = get().imagePath;
     const currentEntry = imagePath ? entries.find((e) => e.path === imagePath) : undefined;
     if (currentEntry?.missing) {
-      set({ currentPhotoMissingNotice: 'photo file is missing — relink from the filmstrip' });
+      set({ currentPhotoMissingNotice: uiText('notices').photoMissing });
     } else if (get().currentPhotoMissingNotice) {
       set({ currentPhotoMissingNotice: null });
     }
@@ -4833,6 +5774,7 @@ export const useAppStore = create<AppState>((set, get) => {
   },
 
   async openFolder(dir: string) {
+    if (batchExportBlocks()) return true; // handled (ignored) — the drop handler must not fall back to another open
     // Project-storage migration (stage 1): "open a folder" now means EXTEND
     // the active project's playlist with this folder's images (create/
     // activate the quick project first if none) — listImages stays pure
@@ -4875,6 +5817,7 @@ export const useAppStore = create<AppState>((set, get) => {
   },
 
   async openMultiDrop(paths: string[]) {
+    if (batchExportBlocks()) return;
     if (paths.length === 0) return;
     // Project-wins detection (see this action's own interface doc comment
     // above): tried against EVERY dropped path, same basename-strip
@@ -4896,12 +5839,14 @@ export const useAppStore = create<AppState>((set, get) => {
       // openProjectByPath — nothing more to do either way: a mixed drop
       // resolves to "the project" (full stop) or errors outright, never a
       // partial fallback onto the other dropped paths as images.
-      if (opened) {
+      // (`opened` alone also covers a switch given up because the open photo
+      // could not be saved, which has its own notice too)
+      if (opened && get().project?.dir === projectDirCandidates[projectIndex]) {
         const ignored = paths.length - 1;
         if (ignored > 0) {
           raiseNotice('projectNotice', {
             kind: 'success',
-            message: `Dropped project.silverbox opened — ${ignored} other dropped file${ignored === 1 ? '' : 's'} ignored.`,
+            message: uiText('notices').projectDropped(ignored),
           });
         }
       }
@@ -4931,14 +5876,14 @@ export const useAppStore = create<AppState>((set, get) => {
   },
 
   async openProjectByPath(dir: string) {
+    if (batchExportBlocks()) return false;
     set({ projectNotice: null }); // a fresh attempt (including a retry) starts clean
     let text: string | null;
     try {
       text = await window.silverbox.readProjectManifest(dir);
     } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
       console.warn(`openProjectByPath: could not read a project manifest at ${dir}:`, err);
-      raiseNotice('projectNotice', { kind: 'error', message: `could not open project at ${dir}: ${message}` });
+      raiseNotice('projectNotice', { kind: 'error', message: uiText('notices').projectOpenFailed(dir, errorText(err)) });
       return false;
     }
     if (text === null) return false;
@@ -4946,11 +5891,10 @@ export const useAppStore = create<AppState>((set, get) => {
     try {
       manifest = parseProjectManifest(text);
     } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
       console.warn(`openProjectByPath: ignoring a malformed project manifest at ${dir}:`, err);
       raiseNotice('projectNotice', {
         kind: 'error',
-        message: `project.silverbox at ${dir} is corrupt, not opened: ${message}`,
+        message: uiText('notices').projectCorrupt(dir, errorText(err)),
       });
       return false;
     }
@@ -4960,7 +5904,9 @@ export const useAppStore = create<AppState>((set, get) => {
     // the project's first playlist entry below), so the currently open
     // photo's pending edit belongs here just as much. `get()` here still
     // reads whatever was open before this project switch — nothing above
-    // this line touches imagePath/graph/currentLookPath.
+    // this line touches imagePath/graph/currentLookPath. An edit made after
+    // it, before the new project's first photo opens, still belongs to the
+    // old project's look: the snapshot takes the project from the look path.
     //
     // AWAITED — unlike openImageByPath's own fire-and-forget flush.
     // captureGraphSaveSnapshot reads `project` to relativize the photo's
@@ -4977,8 +5923,19 @@ export const useAppStore = create<AppState>((set, get) => {
     // openImageByPath): `currentLookPath` is project-scoped, so switching
     // projects always changes the look file even when the underlying photo
     // path happens to repeat across projects.
-    await flushPendingAutosave(get());
-    cancelAutosaveTimer();
+    //
+    // An open still loading belongs to the old project: supersede it first,
+    // or its success commit would put the old project back (and its photo on
+    // the new playlist).
+    const session = new OpenSession(dir);
+    // Handled (the notice says what happened): the drop handler must not go
+    // on and open `dir` as a folder.
+    if (!(await saveBeforeClosing(session))) return true;
+    // The photo stopped above never finishes loading; close it when no other
+    // open takes its place.
+    const closeStoppedPhoto = async (): Promise<void> => {
+      if (!session.stale() && get().imageStatus === 'loading') await closeOpenPhoto();
+    };
     const project: ActiveProject = { dir, name: manifest.name, photos: manifest.photos, unknown: manifest.unknown ?? null };
     // sharedLookTexts is project-scoped (stage D's per-slug baseline cache) —
     // a fresh empty cache for the new project, same reset shared_Looks itself
@@ -4990,14 +5947,20 @@ export const useAppStore = create<AppState>((set, get) => {
     void window.silverbox.watchSharedLooks(dir);
     await get().refreshSharedLooks(); // linked-looks-stage-b.md: shared-looks/ is project-scoped
     void get().refreshRepairSheets(); // linked-looks-stage-f.md: repair-sheets/ is project-scoped, same refresh
-    if (get().project !== project) return true; // superseded by a newer project/folder open meanwhile
+    if (get().project !== project) { // superseded by a newer project/folder open meanwhile
+      await closeStoppedPhoto();
+      return true;
+    }
     // Stage D semantic 5: drift-at-open — compare every known shared look's
     // current hash against every follower's materializedFrom BEFORE the
     // first photo opens, so that open sees already-caught-up looks (the
     // per-photo "belt" check in openImageByPath/validatePhotoLinks is the
     // redundant backstop for a photo opened directly, not the primary path).
     await checkSharedLookDriftAtOpen();
-    if (get().project !== project) return true; // superseded while the drift scan was in flight
+    if (get().project !== project) { // superseded while the drift scan was in flight
+      await closeStoppedPhoto();
+      return true;
+    }
     // Captured BEFORE opening the first photo — openImageByPath's own commit
     // unconditionally resets sharedLookHotReloadNotice (same "cleared on
     // every image switch" rule sidecarHotReloadNotice already follows), which
@@ -5005,10 +5968,14 @@ export const useAppStore = create<AppState>((set, get) => {
     // raised before it's ever paintable.
     const driftNotice = get().sharedLookHotReloadNotice;
     const entries = await buildPlaylistEntries(project);
-    if (get().project !== project) return true; // superseded by a newer project/folder open meanwhile
+    if (get().project !== project) { // superseded by a newer project/folder open meanwhile
+      await closeStoppedPhoto();
+      return true;
+    }
     set({ folderEntries: entries });
     const first = entries.find((e) => !e.missing);
     if (first) await get().openImageByPath(first.path, { keepFolderContext: true });
+    else await closeStoppedPhoto();
     // Restore the drift notice UNLESS the just-opened photo raised its own
     // (a missing-look notice for THIS specific photo is more actionable than
     // an already-completed drift fan-out's transient confirmation).
@@ -5017,12 +5984,15 @@ export const useAppStore = create<AppState>((set, get) => {
   },
 
   async newProject() {
+    if (batchExportBlocks()) return;
     // Same flush-before-close as openProjectByPath's own AWAITED flush
     // (data-loss precedent) — closing the current project is itself a photo
     // switch a moment later (down to the empty state), so whatever's
-    // pending belongs here just as much.
-    await flushPendingAutosave(get());
-    cancelAutosaveTimer();
+    // pending belongs here just as much. An open still loading is superseded:
+    // it must not reopen a photo in the closed project.
+    const session = new OpenSession('');
+    if (!(await saveBeforeClosing(session))) return;
+    if (session.stale()) new OpenSession(''); // same for a photo clicked while that was written
     // Reset the per-session quick-project cache (ensureActiveProject's own
     // module-scope variable) — the NEXT photo open/drop that needs a quick
     // project mints a FRESH dated subdirectory instead of resuming this one.
@@ -5047,6 +6017,7 @@ export const useAppStore = create<AppState>((set, get) => {
   },
 
   stepFilmstrip(delta) {
+    if (batchExportBlocks()) return;
     const { folderDir, folderEntries, imagePath, imageStatus } = get();
     if (!folderDir || folderEntries.length === 0 || imageStatus === 'loading') return;
     const idx = folderEntries.findIndex((e) => e.path === imagePath);
@@ -5071,14 +6042,20 @@ export const useAppStore = create<AppState>((set, get) => {
   },
 
   setInspectNode(id) {
-    set((s) => (s.inspectNodeId === id ? {} : { inspectNodeId: id, ...(id !== null ? { compareMode: false } : {}) }));
+    set((s) => {
+      if (s.inspectNodeId === id) return {};
+      if (id !== null && s.graph.nodes.find((n) => n.id === id)?.kind === REROUTE_KIND) return {};
+      return { inspectNodeId: id, ...(id !== null ? { compareMode: false } : {}) };
+    });
   },
 
   // `key` is a flat param key for op nodes, or a dot path into the Develop
   // sections (e.g. 'basic.ev') for Develop nodes.
   updateNodeParam(nodeId, key, value) {
     set((s) => ({
-      ...pushHistory(s, `param:${nodeId}:${key}`, { label: `Adjust ${key.split('.').pop()}` }),
+      ...pushHistory(s, `param:${nodeId}:${key}`, {
+        label: uiText('notices').undo.adjustParam(key, s.graph.nodes.find((n) => n.id === nodeId)?.kind ?? ''),
+      }),
       graph: {
         ...s.graph,
         nodes: s.graph.nodes.map((n) => {
@@ -5098,6 +6075,21 @@ export const useAppStore = create<AppState>((set, get) => {
     }));
   },
 
+  setBlendMode(nodeId, mode) {
+    set((s) => {
+      const node = s.graph.nodes.find((n) => n.id === nodeId);
+      if (!node || node.kind !== BLEND_KIND || (nodeBlendMode(node) ?? 'normal') === mode) return {};
+      return {
+        ...pushHistory(s, null, { label: uiText('notices').undo.changeBlendMode }),
+        graph: {
+          ...s.graph,
+          nodes: s.graph.nodes.map((n) => (n.id === nodeId ? { ...n, blendMode: mode === 'normal' ? undefined : mode } : n)),
+        },
+        graphDirty: true,
+      };
+    });
+  },
+
   setDevelopBwEnabled(nodeId, enabled) {
     set((s) => {
       const node = s.graph.nodes.find((n) => n.id === nodeId);
@@ -5105,7 +6097,7 @@ export const useAppStore = create<AppState>((set, get) => {
       const develop = structuredClone(node.develop ?? defaultDevelopParams());
       develop.bw.enabled = enabled;
       return {
-        ...pushHistory(s, `param:${nodeId}:bw.enabled`, { label: 'Toggle black & white' }),
+        ...pushHistory(s, `param:${nodeId}:bw.enabled`, { label: uiText('notices').undo.toggleBw }),
         graph: {
           ...s.graph,
           nodes: s.graph.nodes.map((n) => (n.id === nodeId ? forkLinkedFamilies({ ...n, develop }, ['bw.enabled']) : n)),
@@ -5116,23 +6108,29 @@ export const useAppStore = create<AppState>((set, get) => {
   },
 
   toggleNodeDisabled(nodeId) {
+    // A one-node selection: nodeEdits.ts's mixed-state rule is a plain toggle here.
     set((s) => {
-      const node = s.graph.nodes.find((n) => n.id === nodeId);
-      if (!node || !isBypassableNodeKind(node.kind)) return {};
-      return {
-        ...pushHistory(s, null, { label: 'Toggle bypass' }),
-        graph: {
-          ...s.graph,
-          nodes: s.graph.nodes.map((n) => (n.id === nodeId ? { ...n, disabled: n.disabled ? undefined : true } : n)),
-        },
-        graphDirty: true,
-      };
+      const graph = toggleBypass(s.graph, [nodeId]);
+      if (!graph) return {};
+      return { ...pushHistory(s, null, { label: uiText('notices').undo.toggleBypass }), graph, graphDirty: true };
     });
+  },
+
+  toggleNodesDisabled(nodeIds) {
+    if (batchExportBlocks()) return false;
+    let changed = false;
+    set((s) => {
+      const graph = toggleBypass(s.graph, nodeIds);
+      if (!graph) return {};
+      changed = true;
+      return { ...pushHistory(s, null, { label: uiText('notices').undo.toggleBypass }), graph, graphDirty: true };
+    });
+    return changed;
   },
 
   moveNode(nodeId, position) {
     set((s) => ({
-      ...pushHistory(s, `move:${nodeId}`, { label: 'Move node' }),
+      ...pushHistory(s, `move:${nodeId}`, { label: uiText('notices').undo.moveNode }),
       graph: {
         ...s.graph,
         nodes: s.graph.nodes.map((n) => (n.id === nodeId ? { ...n, position } : n)),
@@ -5141,10 +6139,23 @@ export const useAppStore = create<AppState>((set, get) => {
     }));
   },
 
+  moveNodes(positions) {
+    if (batchExportBlocks()) return false;
+    let moved = false;
+    set((s) => {
+      const graph = moveNodesInGraph(s.graph, positions);
+      if (!graph) return {};
+      moved = true;
+      const count = graph.nodes.filter((n, i) => n !== s.graph.nodes[i]).length;
+      return { ...pushHistory(s, null, { label: count === 1 ? uiText('notices').undo.moveNode : uiText('notices').undo.moveNodes }), graph, graphDirty: true };
+    });
+    return moved;
+  },
+
   arrangeNodes(positions) {
     let moved = false;
     set((s) => {
-      const target = s.imagePath;
+      const target = documentPhoto(s)?.imagePath;
       if (!target) return {};
       // 1px tolerance (brief): dagre's float output re-run on the SAME
       // structure is deterministic (nodeAutoLayout.test.ts), so a second
@@ -5171,7 +6182,7 @@ export const useAppStore = create<AppState>((set, get) => {
         seq: nextUndoSeq(),
         at: Date.now(),
         kind: 'arrange',
-        label: 'Arrange nodes',
+        label: uiText('notices').undo.arrangeNodes,
         target,
         before,
         after,
@@ -5197,9 +6208,9 @@ export const useAppStore = create<AppState>((set, get) => {
 
       if (kind === 'output') {
         const id = nextId(g, 'output');
-        const node: GraphNode = { id, kind: 'output', position: { x: out.position.x, y: out.position.y + 140 } };
+        const node = createNode('output', id, { x: out.position.x, y: out.position.y + 140 }, { wbAsShot: s.wbModel.asShot });
         return {
-          ...pushHistory(s, null, { label: 'Add output node' }),
+          ...pushHistory(s, null, { label: uiText('notices').undo.addNode('output') }),
           graph: { ...g, nodes: [...g.nodes, node] },
           graphDirty: true,
           selectedNodeId: id,
@@ -5214,14 +6225,9 @@ export const useAppStore = create<AppState>((set, get) => {
         // blend's 'b'/'mask' port). Lands disconnected instead, same "wire
         // it up freely afterwards" treatment 'output' gets above.
         const id = nextId(g, 'image');
-        const node: GraphNode = {
-          id,
-          kind: IMAGE_KIND,
-          position: { x: out.position.x, y: out.position.y + 200 },
-          image: defaultImageParams(),
-        };
+        const node = createNode(IMAGE_KIND, id, { x: out.position.x, y: out.position.y + 200 }, { wbAsShot: s.wbModel.asShot });
         return {
-          ...pushHistory(s, null, { label: 'Add image node' }),
+          ...pushHistory(s, null, { label: uiText('notices').undo.addNode('image') }),
           graph: { ...g, nodes: [...g.nodes, node] },
           graphDirty: true,
           selectedNodeId: id,
@@ -5234,48 +6240,12 @@ export const useAppStore = create<AppState>((set, get) => {
       // Fresh custom nodes are seeded with the engine-authored identity
       // artifact — known valid, no async validation round-trip needed.
       if (kind === CUSTOM_KIND) mirrorShaderArtifactSet(id, seedDefaultCustomShaderArtifact(id));
-      let node: GraphNode;
-      if (kind === CUSTOM_KIND) {
-        node = { id, kind, position: { ...out.position }, shader: createDefaultCustomShaderParams() };
-      } else if (kind === MASK_KIND) {
-        node = { id, kind, position: { ...out.position }, mask: defaultMaskParams() };
-      } else if (kind === SPOTS_KIND) {
-        node = { id, kind, position: { ...out.position }, spots: defaultSpotsParams() };
-      } else if (kind === EXTERNAL_KIND) {
-        // Spliced into the chain like every other 1-in-1-out kind above (NOT
-        // the disconnected-source treatment IMAGE_KIND gets) — an empty
-        // command is identity (bit-exact pass-through), so adding one never
-        // changes the render until the user actually types a command.
-        node = { id, kind, position: { ...out.position }, external: defaultExternalParams() };
-      } else if (kind === DENOISE_KIND) {
-        // Spliced into the chain like every other 1-in-1-out kind (NOT the
-        // disconnected-source treatment IMAGE_KIND gets) — strength 0 is
-        // identity (bit-exact pass-through), so adding one never changes the
-        // render until the user raises the strength slider.
-        node = { id, kind, position: { ...out.position }, denoise: defaultDenoiseParams() };
-      } else if (kind === LUT_KIND) {
-        // Spliced into the chain like every other 1-in-1-out kind above (NOT
-        // the disconnected-source treatment IMAGE_KIND gets — a LUT is a
-        // color TRANSFORM, not a composite source). No path chosen yet ⇒
-        // identity (bit-exact pass-through, buildPlan's own "no file / no
-        // table loaded" fallback), so adding one never changes the render
-        // until a .cube is actually picked (Inspector's "Choose…", or the
-        // "+ LUT…" control's addLutNodeFromDialog, which skips this path
-        // entirely and sets `lut.path` directly from the dialog result).
-        node = { id, kind, position: { ...out.position }, lut: defaultLutParams() };
-      } else if (kind === LOCALTONE_KIND) {
-        // Local-adaptive tone node (docs/research/local-adaptive-tone.md,
-        // stage 1): spliced into the chain like every other 1-in-1-out kind
-        // above. Default params (shadows=highlights=0) are identity
-        // (isIdentityLocalTone), so adding one never changes the render
-        // until the user raises a slider.
-        node = { id, kind, position: { ...out.position }, localtone: defaultLocalToneParams() };
-      } else {
-        // fresh WB atomics start at the image's as-shot values (= identity)
-        const params =
-          kind === 'whitebalance' ? { temp: s.wbModel.asShot.temp, tint: s.wbModel.asShot.tint } : defaultParams(kind);
-        node = { id, kind, position: { ...out.position }, params };
-      }
+      // Every 1-in-1-out kind is spliced into the chain with its identity
+      // defaults (bit-exact pass-through until the user edits it: strength 0,
+      // no command, no LUT file, shadows=highlights=0, whitebalance at the
+      // image's as-shot values — see nodeEdits.ts's createNode). A LUT picked
+      // through "+ LUT…" skips this path (addLutNodeFromDialog).
+      const node = createNode(kind, id, out.position, { wbAsShot: s.wbModel.asShot });
       const nodes = g.nodes
         .map((n) => (n.id === out.id ? { ...n, position: { x: n.position.x + 180, y: n.position.y } } : n))
         .concat(node);
@@ -5292,7 +6262,7 @@ export const useAppStore = create<AppState>((set, get) => {
       }
       addEdge(id, out.id);
       return {
-        ...pushHistory(s, null, { label: `Add ${kind} node` }),
+        ...pushHistory(s, null, { label: uiText('notices').undo.addNode(kind) }),
         graph: scratch,
         graphDirty: true,
         selectedNodeId: id,
@@ -5301,88 +6271,53 @@ export const useAppStore = create<AppState>((set, get) => {
   },
 
   removeOpNode(nodeId) {
+    // Rules (input never; an output only while another remains; bypass
+    // rewiring with mask ports dropped) live in nodeEdits.ts's
+    // removeNodeFromGraph, shared with the multi-node removeNodesAndEdges.
     set((s) => {
-      const g = s.graph;
-      const node = g.nodes.find((n) => n.id === nodeId);
-      if (!node || node.kind === 'input') return {};
-      if (node.kind === 'output') {
-        // Named outputs (spec §6): deleting an output is legal while at least
-        // one output REMAINS — a doc whose last output is gone couldn't
-        // render or export anything. Outputs have no outgoing edges, so
-        // there's nothing to bypass: drop the node and its feeding edge(s).
-        const outputs = g.nodes.filter((n) => n.kind === 'output');
-        if (outputs.length < 2) return {};
-        return {
-          ...pushHistory(s, null, { label: 'Remove output node' }),
-          graph: {
-            ...g,
-            nodes: g.nodes.filter((n) => n.id !== nodeId),
-            edges: g.edges.filter((e) => e.target !== nodeId),
-          },
-          graphDirty: true,
-          selectedNodeId: s.selectedNodeId === nodeId ? null : s.selectedNodeId,
-          // null falls back to the doc's first output everywhere activeOutputId is consumed
-          activeOutputId: s.activeOutputId === nodeId ? null : s.activeOutputId,
-          // null falls back to Mode A (before) — the compare strip's dropdown
-          // just loses this option, same "graceful fallback" as activeOutputId
-          compareOutputId: s.compareOutputId === nodeId ? null : s.compareOutputId,
-          // Per-node-preview pack: prune this node's own thumbnail (revoking
-          // its blob: URL) immediately rather than waiting for the next
-          // debounced refresh, and exit inspect mode if it was targeting
-          // exactly this node.
-          nodeThumbs: pruneNodeThumb(s.nodeThumbs, nodeId),
-          inspectNodeId: s.inspectNodeId === nodeId ? null : s.inspectNodeId,
-        };
-      }
-      // bypass: route the node's input (blend: its 'a' input) to every target
-      // it fed, preserving handles — EXCEPT a target's 'mask' port (masks
-      // milestone): rewiring raw color into a blend's mask input would silently
-      // reinterpret arbitrary color as a mask value, which is never what the
-      // user wants. Deleting the node that fed a mask port instead just DROPS
-      // that edge, so the blend falls back to its uniform factor (same as an
-      // unmasked blend) — see graphDoc.ts's buildPlan blend branch.
-      const incoming = g.edges.filter((e) => e.target === nodeId);
-      const outgoing = g.edges.filter((e) => e.source === nodeId);
-      const bypass =
-        node.kind === BLEND_KIND ? incoming.find((e) => e.targetHandle === 'a')?.source : incoming[0]?.source;
-      let scratch: GraphDoc = {
-        ...g,
-        nodes: g.nodes.filter((n) => n.id !== nodeId),
-        edges: g.edges.filter((e) => e.source !== nodeId && e.target !== nodeId),
-      };
-      if (bypass) {
-        for (const e of outgoing) {
-          if (e.targetHandle === 'mask') continue; // drop, don't rewire
-          const edge = {
-            id: nextId(scratch, 'e'),
-            source: bypass,
-            target: e.target,
-            ...(e.targetHandle ? { targetHandle: e.targetHandle } : {}),
-          };
-          scratch = { ...scratch, edges: [...scratch.edges, edge] };
-        }
-      }
-      // Prune this node's own missing-file badge state (image node feature)
-      // the same immediate way nodeThumbs is pruned above it, rather than
-      // waiting for the next syncImageNodeSources pass to notice it's gone.
-      const { [nodeId]: _pruned, ...imageNodeMissing } = s.imageNodeMissing;
-      // Round-11 fix pack item 4: same immediate prune for the source-file
-      // thumbnail fallback, in case a removed node was kind 'image'.
-      const { [nodeId]: _prunedThumb, ...imageNodeSourceThumbs } = s.imageNodeSourceThumbs;
-      // Same immediate prune for a removed LUT node's own missing-file badge.
-      const { [nodeId]: _prunedLut, ...lutNodeMissing } = s.lutNodeMissing;
+      const node = s.graph.nodes.find((n) => n.id === nodeId);
+      const graph = removeNodeFromGraph(s.graph, nodeId);
+      if (!node || !graph) return {};
       return {
-        ...pushHistory(s, null, { label: `Remove ${node.kind} node` }),
-        graph: scratch,
+        ...pushHistory(s, null, { label: uiText('notices').undo.removeNode(node.kind) }),
+        graph,
         graphDirty: true,
-        selectedNodeId: s.selectedNodeId === nodeId ? null : s.selectedNodeId,
-        nodeThumbs: pruneNodeThumb(s.nodeThumbs, nodeId),
-        imageNodeMissing,
-        imageNodeSourceThumbs,
-        lutNodeMissing,
-        inspectNodeId: s.inspectNodeId === nodeId ? null : s.inspectNodeId,
+        ...pruneRemovedNodeState(s, [nodeId]),
       };
     });
+  },
+
+  removeNodesAndEdges(nodeIds, edgeIds) {
+    if (batchExportBlocks()) return null;
+    let report: SelectionRemovalReport = { removedNodeIds: [], removedEdgeIds: [], skippedNodeIds: [] };
+    set((s) => {
+      const keep = activeOutputNode(s.graph, s.activeOutputId)?.id ?? null;
+      const { graph, ...rest } = removeSelection(s.graph, nodeIds, edgeIds, keep);
+      report = rest;
+      if (graph === s.graph) return {};
+      const nodes = rest.removedNodeIds.length;
+      const edges = rest.removedEdgeIds.length;
+      const only = nodes === 1 ? s.graph.nodes.find((n) => n.id === rest.removedNodeIds[0]) : undefined;
+      // A one-item selection keeps the single-item actions' labels.
+      const names = uiText('notices').undo;
+      const label =
+        edges === 0
+          ? only
+            ? names.removeNode(only.kind)
+            : names.removeNodes(nodes)
+          : nodes === 0
+            ? edges === 1
+              ? names.disconnectNodes
+              : names.disconnectEdges(edges)
+            : names.deleteSelection;
+      return {
+        ...pushHistory(s, null, { label }),
+        graph,
+        graphDirty: true,
+        ...pruneRemovedNodeState(s, rest.removedNodeIds),
+      };
+    });
+    return report;
   },
 
   duplicateOutput() {
@@ -5460,7 +6395,7 @@ export const useAppStore = create<AppState>((set, get) => {
       addEdge(tailId, newOutId);
 
       return {
-        ...pushHistory(s, null, { label: 'Duplicate output' }),
+        ...pushHistory(s, null, { label: uiText('notices').undo.duplicateOutput }),
         graph: scratch,
         graphDirty: true,
         selectedNodeId: newOutId,
@@ -5486,27 +6421,56 @@ export const useAppStore = create<AppState>((set, get) => {
         ...(targetHandle ? { targetHandle } : {}),
       };
       const graph = { ...g, edges: [...edges, edge] };
-      try {
-        buildPlan(graph); // reject cycles / invalid wiring outright
-      } catch (err) {
-        rejected = err instanceof Error ? err.message : String(err);
+      rejected = graphError(graph); // reject cycles / invalid wiring outright
+      if (rejected !== null) return {};
+      return { ...pushHistory(s, null, { label: uiText('notices').undo.connectNodes }), graph, graphDirty: true, connectNotice: null };
+    });
+    if (rejected) showConnectNotice(rejected);
+  },
+
+  addNodeFromPort(kind, port, position) {
+    if (batchExportBlocks()) return null;
+    let added: string | null = null;
+    let rejected: string | null = null;
+    set((s) => {
+      const result = addNodeAtPort(s.graph, kind, port, position, { wbAsShot: s.wbModel.asShot });
+      if ('error' in result) {
+        rejected = result.error;
         return {};
       }
-      return { ...pushHistory(s, null, { label: 'Connect nodes' }), graph, graphDirty: true, connectNotice: null };
+      added = result.nodeId;
+      // Same seeding addOpNode does: a fresh custom node renders its
+      // engine-authored identity artifact without a validation round-trip.
+      if (kind === CUSTOM_KIND) mirrorShaderArtifactSet(result.nodeId, seedDefaultCustomShaderArtifact(result.nodeId));
+      return {
+        ...pushHistory(s, null, { label: uiText('notices').undo.addNode(kind) }),
+        graph: result.graph,
+        graphDirty: true,
+        selectedNodeId: result.nodeId,
+        connectNotice: null,
+      };
     });
-    if (rejected) {
-      set({ connectNotice: rejected });
-      setTimeout(() => {
-        if (get().connectNotice === rejected) set({ connectNotice: null });
-      }, 4000);
-    }
+    if (rejected) showConnectNotice(rejected);
+    return added;
+  },
+
+  insertReroute(edgeId, position) {
+    if (batchExportBlocks()) return null;
+    let added: string | null = null;
+    set((s) => {
+      const result = insertRerouteOnEdge(s.graph, edgeId, position);
+      if ('error' in result) return {};
+      added = result.nodeId;
+      return { ...pushHistory(s, null, { label: uiText('notices').undo.addReroute }), graph: result.graph, graphDirty: true };
+    });
+    return added;
   },
 
   removeEdge(edgeId) {
     set((s) => {
       if (!s.graph.edges.some((e) => e.id === edgeId)) return {};
       return {
-        ...pushHistory(s, null, { label: 'Disconnect nodes' }),
+        ...pushHistory(s, null, { label: uiText('notices').undo.disconnectNodes }),
         graph: { ...s.graph, edges: s.graph.edges.filter((e) => e.id !== edgeId) },
         graphDirty: true,
       };
@@ -5526,7 +6490,7 @@ export const useAppStore = create<AppState>((set, get) => {
       const node = s.graph.nodes.find((n) => n.id === nodeId);
       if (!node || node.kind !== 'output') return {};
       return {
-        ...pushHistory(s, coalesceKey, { label: 'Rename output' }),
+        ...pushHistory(s, coalesceKey, { label: uiText('notices').undo.renameOutput }),
         graph: { ...s.graph, nodes: s.graph.nodes.map((n) => (n.id === nodeId ? { ...n, name } : n)) },
         graphDirty: true,
       };
@@ -5543,7 +6507,7 @@ export const useAppStore = create<AppState>((set, get) => {
       const sanitized = sanitizeExportOverrides(overrides, nodeId);
       const nextExport = Object.keys(sanitized).length > 0 ? sanitized : undefined;
       return {
-        ...pushHistory(s, coalesceKey, { label: 'Edit export settings' }),
+        ...pushHistory(s, coalesceKey, { label: uiText('notices').undo.editExportSettings }),
         graph: {
           ...s.graph,
           nodes: s.graph.nodes.map((n) => (n.id === nodeId ? { ...n, export: nextExport } : n)),
@@ -5560,7 +6524,7 @@ export const useAppStore = create<AppState>((set, get) => {
       const mask = node.mask ?? defaultMaskParams();
       const clamped = clampMaskShape(shape);
       return {
-        ...pushHistory(s, coalesceKey, { label: 'Edit mask shape' }),
+        ...pushHistory(s, coalesceKey, { label: uiText('notices').undo.editMaskShape }),
         graph: {
           ...s.graph,
           nodes: s.graph.nodes.map((n) =>
@@ -5577,7 +6541,8 @@ export const useAppStore = create<AppState>((set, get) => {
   },
 
   setGpuError(message) {
-    set((s) => (s.gpuError === message ? {} : { gpuError: message }));
+    const gpuError = message === null ? null : reasonText(message);
+    set((s) => (s.gpuError === gpuError ? {} : { gpuError }));
   },
 
   // See the AppState doc comment: one undo entry builds Develop D (defaults)
@@ -5625,7 +6590,7 @@ export const useAppStore = create<AppState>((set, get) => {
       }
       if (result === null) return {};
       return {
-        ...pushHistory(s, null, { label: 'Add spot' }),
+        ...pushHistory(s, null, { label: uiText('notices').undo.addSpot }),
         graph: result.graph,
         graphDirty: true,
         selectedNodeId: result.nodeId,
@@ -5633,7 +6598,7 @@ export const useAppStore = create<AppState>((set, get) => {
       };
     });
     if (capped) {
-      const message = `spot cap reached (${SPOTS_CAP} max) — this spot was not added`;
+      const message = uiText('notices').spotLimit(SPOTS_CAP);
       set({ spotsCapNotice: message });
       setTimeout(() => {
         if (get().spotsCapNotice === message) set({ spotsCapNotice: null });
@@ -5650,7 +6615,7 @@ export const useAppStore = create<AppState>((set, get) => {
       if (!current) return {};
       const next = clampSpot({ ...current, ...patch });
       return {
-        ...pushHistory(s, coalesceKey, { label: 'Move spot' }),
+        ...pushHistory(s, coalesceKey, { label: uiText('notices').undo.moveSpot }),
         graph: {
           ...s.graph,
           nodes: s.graph.nodes.map((n) =>
@@ -5669,7 +6634,7 @@ export const useAppStore = create<AppState>((set, get) => {
       const list = node.spots?.spots ?? [];
       if (index < 0 || index >= list.length) return {};
       return {
-        ...pushHistory(s, null, { label: 'Remove spot' }),
+        ...pushHistory(s, null, { label: uiText('notices').undo.removeSpot }),
         graph: {
           ...s.graph,
           nodes: s.graph.nodes.map((n) =>
@@ -5688,7 +6653,7 @@ export const useAppStore = create<AppState>((set, get) => {
       if (!node || node.kind !== SPOTS_KIND) return {};
       const clamped = spots.slice(0, SPOTS_CAP).map(clampSpot);
       return {
-        ...pushHistory(s, coalesceKey, { label: 'Edit spots' }),
+        ...pushHistory(s, coalesceKey, { label: uiText('notices').undo.editSpots }),
         graph: {
           ...s.graph,
           nodes: s.graph.nodes.map((n) => (n.id === nodeId ? { ...n, spots: { spots: clamped } } : n)),
@@ -5701,6 +6666,9 @@ export const useAppStore = create<AppState>((set, get) => {
   shaderRev: 0,
 
   async applyShaderSource(nodeId, src) {
+    // A validated shader reaches the render worker outside `set`, so the
+    // edit freeze alone would let it change a batch photo's pixels.
+    if (batchExportBlocks()) return;
     await validateShaderSource(nodeId, src, { history: true });
   },
 
@@ -5709,7 +6677,7 @@ export const useAppStore = create<AppState>((set, get) => {
       const node = s.graph.nodes.find((n) => n.id === nodeId);
       if (!node || node.kind !== IMAGE_KIND) return {};
       return {
-        ...pushHistory(s, coalesceKey, { label: 'Set image source' }),
+        ...pushHistory(s, coalesceKey, { label: uiText('notices').undo.setImageSource }),
         graph: { ...s.graph, nodes: s.graph.nodes.map((n) => (n.id === nodeId ? { ...n, image: { path } } : n)) },
         graphDirty: true,
         // A path edit invalidates whatever "missing" verdict the OLD path
@@ -5748,7 +6716,7 @@ export const useAppStore = create<AppState>((set, get) => {
       if (!node || node.kind !== EXTERNAL_KIND) return {};
       const prevEncoded = node.external?.encoded ?? defaultExternalParams().encoded;
       return {
-        ...pushHistory(s, coalesceKey, { label: 'Edit external command' }),
+        ...pushHistory(s, coalesceKey, { label: uiText('notices').undo.editExternalCommand }),
         graph: {
           ...s.graph,
           nodes: s.graph.nodes.map((n) => (n.id === nodeId ? { ...n, external: { command, encoded: prevEncoded } } : n)),
@@ -5769,7 +6737,7 @@ export const useAppStore = create<AppState>((set, get) => {
       if (!node || node.kind !== EXTERNAL_KIND) return {};
       const prevCommand = node.external?.command ?? '';
       return {
-        ...pushHistory(s, null, { label: 'Edit external command' }),
+        ...pushHistory(s, null, { label: uiText('notices').undo.editExternalCommand }),
         graph: {
           ...s.graph,
           nodes: s.graph.nodes.map((n) => (n.id === nodeId ? { ...n, external: { command: prevCommand, encoded } } : n)),
@@ -5789,10 +6757,10 @@ export const useAppStore = create<AppState>((set, get) => {
   },
 
   confirmExternalNode(nodeId) {
-    const { imagePath, renderer, externalNodeNeedsConfirm } = get();
+    const { renderer, externalNodeNeedsConfirm } = get();
     const command = externalNodeNeedsConfirm[nodeId] ?? pendingExternalRequest(nodeId)?.command;
     if (!renderer || !command) return;
-    const docKey = imagePath ?? 'unsaved';
+    const docKey = externalCommandDocKey(get());
     set((s) => ({ externalNodeNeedsConfirm: { ...s.externalNodeNeedsConfirm, [nodeId]: undefined as unknown as string } }));
     confirmAndRetry(
       nodeId,
@@ -5808,7 +6776,7 @@ export const useAppStore = create<AppState>((set, get) => {
       },
       (settledNodeId, ok, error) => {
         get().setExternalNodeRunning(settledNodeId, false);
-        get().setExternalNodeError(settledNodeId, ok ? null : (error ?? 'unknown error'));
+        get().setExternalNodeError(settledNodeId, ok ? null : (error ?? uiText('notices').unknownError));
         get().bumpExternalNodeRev();
       }
     );
@@ -5816,10 +6784,11 @@ export const useAppStore = create<AppState>((set, get) => {
 
   externalNodeErrors: {},
   setExternalNodeError(nodeId, error) {
+    const shown = error === null ? null : reasonText(error);
     set((s) =>
-      error === (s.externalNodeErrors[nodeId] ?? null)
+      shown === (s.externalNodeErrors[nodeId] ?? null)
         ? {}
-        : { externalNodeErrors: { ...s.externalNodeErrors, [nodeId]: error ?? (undefined as unknown as string) } }
+        : { externalNodeErrors: { ...s.externalNodeErrors, [nodeId]: shown ?? (undefined as unknown as string) } }
     );
   },
 
@@ -5843,7 +6812,7 @@ export const useAppStore = create<AppState>((set, get) => {
       const node = s.graph.nodes.find((n) => n.id === nodeId);
       if (!node || node.kind !== DENOISE_KIND) return {};
       return {
-        ...pushHistory(s, coalesceKey, { label: 'Adjust denoise strength' }),
+        ...pushHistory(s, coalesceKey, { label: uiText('notices').undo.adjustDenoiseStrength }),
         graph: {
           ...s.graph,
           nodes: s.graph.nodes.map((n) => (n.id === nodeId ? { ...n, denoise: { strength } } : n)),
@@ -5863,6 +6832,9 @@ export const useAppStore = create<AppState>((set, get) => {
   },
 
   async consentDenoiseModel(nodeId) {
+    // Persists a setting and starts a denoise run on the open photo — the
+    // batch's photo while a batch runs.
+    if (batchExportBlocks()) return;
     const { renderer } = get();
     if (!renderer) return;
     // Persisted, install-wide consent (Settings.denoiseModelConsent's doc
@@ -5879,7 +6851,7 @@ export const useAppStore = create<AppState>((set, get) => {
       },
       (settledNodeId, ok, error) => {
         get().setDenoiseNodeRunning(settledNodeId, false);
-        get().setDenoiseNodeError(settledNodeId, ok ? null : (error ?? 'unknown error'));
+        get().setDenoiseNodeError(settledNodeId, ok ? null : (error ?? uiText('notices').unknownError));
         get().bumpDenoiseNodeRev();
       }
     );
@@ -5887,10 +6859,11 @@ export const useAppStore = create<AppState>((set, get) => {
 
   denoiseNodeErrors: {},
   setDenoiseNodeError(nodeId, error) {
+    const shown = error === null ? null : reasonText(error);
     set((s) =>
-      error === (s.denoiseNodeErrors[nodeId] ?? null)
+      shown === (s.denoiseNodeErrors[nodeId] ?? null)
         ? {}
-        : { denoiseNodeErrors: { ...s.denoiseNodeErrors, [nodeId]: error ?? (undefined as unknown as string) } }
+        : { denoiseNodeErrors: { ...s.denoiseNodeErrors, [nodeId]: shown ?? (undefined as unknown as string) } }
     );
   },
 
@@ -5914,7 +6887,9 @@ export const useAppStore = create<AppState>((set, get) => {
   dcpProfileError: null,
   dcpProfileRev: 0,
   async refreshDcpProfile() {
+    bakedDcpPath = null;
     const { graph, wbModel } = get();
+    const openDoc = documentToken(get());
     const devNode = graph.nodes.find((n) => n.kind === DEVELOP_KIND && n.develop);
     const profile = devNode?.develop?.profile;
     if (!profile || profileSource(profile) !== 'dcp' || !profile.dcpPath) {
@@ -5926,6 +6901,7 @@ export const useAppStore = create<AppState>((set, get) => {
     set({ dcpProfileStatus: 'loading', dcpHasToneCurve: false, dcpProfileError: null });
     try {
       const buf = await window.silverbox.readFile(profile.dcpPath);
+      if (!isOpenDocument(openDoc)) return; // the next photo's open runs its own refresh
       const parsed = parseDcp(buf, profile.dcpPath);
       // camXyz/rgbCam are the SAME matrices whiteBalance.ts carries for its own
       // WB math (see WbModel.camXyz / WbModel.rgbCam's doc comments) — cast
@@ -5938,6 +6914,7 @@ export const useAppStore = create<AppState>((set, get) => {
       );
       const lattice = bakeDcpLattice(parsed, cameraFromWorking, wbModel.asShot.temp, PROFILE_LATTICE_N);
       mirrorDcpLattice(lattice);
+      bakedDcpPath = profile.dcpPath;
       set((s) => ({ dcpProfileStatus: 'ready', dcpHasToneCurve: parsed.toneCurve != null, dcpProfileError: null, dcpProfileRev: s.dcpProfileRev + 1 }));
       // DCP double-tone fix (docs/brief-bank/dcp-double-tone-fix.md, option a').
       // bakeDcpLattice above bakes the DCP's OWN ProfileToneCurve INTO the
@@ -5963,26 +6940,35 @@ export const useAppStore = create<AppState>((set, get) => {
         const isUntouchedSeed =
           node?.kind === DEVELOP_KIND && node.develop != null && curvePointsEqual(node.develop.toneCurve.rgb, seed);
         if (isUntouchedSeed) {
-          set((s) => ({
-            ...pushHistory(s, null, { label: 'Flatten tone curve for DCP profile' }),
-            graph: {
-              ...s.graph,
-              nodes: s.graph.nodes.map((n) => {
-                if (n.id !== nodeId || n.kind !== DEVELOP_KIND || !n.develop) return n;
-                const develop = { ...n.develop, toneCurve: { ...n.develop.toneCurve, rgb: identityCurvePoints() } };
-                return forkLinkedFamilies({ ...n, develop }, ['toneCurve.rgb']);
-              }),
-            },
-            graphDirty: true,
-          }));
-          raiseNotice('projectNotice', {
-            kind: 'success',
-            message: 'DCPプロファイルのトーンカーブを使用中 — 写真側のトーンカーブはフラットにしました（元に戻すには ⌘Z）',
-          });
+          // Bypasses the batch-export edit freeze: a batch photo must get the
+          // same swap an interactive open gets (A2); the batch drops the undo
+          // entry again when it restores the stack. No notice for a photo
+          // that is only open inside a batch.
+          withBatchSetBypass(() =>
+            set((s) => ({
+              ...pushHistory(s, null, { label: uiText('notices').undo.flattenCurveForDcp }),
+              graph: {
+                ...s.graph,
+                nodes: s.graph.nodes.map((n) => {
+                  if (n.id !== nodeId || n.kind !== DEVELOP_KIND || !n.develop) return n;
+                  const develop = { ...n.develop, toneCurve: { ...n.develop.toneCurve, rgb: identityCurvePoints() } };
+                  return forkLinkedFamilies({ ...n, develop }, ['toneCurve.rgb']);
+                }),
+              },
+              graphDirty: true,
+            }))
+          );
+          if (!batchExportBlocks()) {
+            raiseNotice('projectNotice', {
+              kind: 'success',
+              message: uiText('notices').dcpCurveFlattened,
+            });
+          }
         }
       }
     } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
+      if (!isOpenDocument(openDoc)) return;
+      const message = errorText(err);
       mirrorDcpLattice(null);
       set((s) => ({ dcpProfileStatus: 'error', dcpHasToneCurve: false, dcpProfileError: message, dcpProfileRev: s.dcpProfileRev + 1 }));
     }
@@ -5994,7 +6980,7 @@ export const useAppStore = create<AppState>((set, get) => {
       const develop = structuredClone(node.develop ?? defaultDevelopParams());
       develop.profile.source = source;
       return {
-        ...pushHistory(s, `param:${nodeId}:profile.source`, { label: 'Switch profile source' }),
+        ...pushHistory(s, `param:${nodeId}:profile.source`, { label: uiText('notices').undo.switchProfileSource }),
         graph: {
           ...s.graph,
           nodes: s.graph.nodes.map((n) => (n.id === nodeId ? forkLinkedFamilies({ ...n, develop }, ['profile.source']) : n)),
@@ -6012,7 +6998,7 @@ export const useAppStore = create<AppState>((set, get) => {
       const develop = structuredClone(node.develop ?? defaultDevelopParams());
       develop.profile.dcpPath = dcpPath;
       return {
-        ...pushHistory(s, `param:${nodeId}:profile.dcpPath`, { label: 'Choose DCP file' }),
+        ...pushHistory(s, `param:${nodeId}:profile.dcpPath`, { label: uiText('notices').undo.chooseDcpFile }),
         graph: {
           ...s.graph,
           nodes: s.graph.nodes.map((n) => (n.id === nodeId ? forkLinkedFamilies({ ...n, develop }, ['profile.dcpPath']) : n)),
@@ -6031,7 +7017,7 @@ export const useAppStore = create<AppState>((set, get) => {
       develop.profile.baseTone = baseTone;
       return {
         // discrete choice: never coalesce (each pick is its own undo step)
-        ...pushHistory(s, null, { label: 'Change base tone' }),
+        ...pushHistory(s, null, { label: uiText('notices').undo.changeBaseTone }),
         graph: {
           ...s.graph,
           nodes: s.graph.nodes.map((n) => (n.id === nodeId ? forkLinkedFamilies({ ...n, develop }, ['profile.baseTone']) : n)),
@@ -6064,7 +7050,9 @@ export const useAppStore = create<AppState>((set, get) => {
   acrLookError: null,
   acrLookRev: 0,
   async refreshAcrLook() {
+    acrLookBaked = false;
     const { graph, image, wbModel } = get();
+    const openDoc = documentToken(get());
     const devNode = graph.nodes.find((n) => n.kind === DEVELOP_KIND && n.develop);
     const profile = devNode?.develop?.profile;
     const cameraMake = image?.capture?.cameraMake ?? null;
@@ -6096,14 +7084,15 @@ export const useAppStore = create<AppState>((set, get) => {
     set({ acrLookStatus: active ? 'loading' : 'idle', acrLookError: null });
     try {
       const [dcp, look] = await Promise.all([loadAdobeStandardDcpCached(cameraMake, cameraModel), loadAcrLookAssetCached()]);
+      if (!isOpenDocument(openDoc)) return; // the next photo's open runs its own refresh
       const available = dcp != null && look != null;
       if (!active || !nodeId) {
         mirrorAcrLookLattice(null);
         set((s) => ({ acrLookAvailable: available, acrLookStatus: 'idle', acrLookError: null, acrLookRev: s.acrLookRev + 1 }));
         return;
       }
-      if (!dcp) throw new Error(`No local Adobe Standard DCP found for ${cameraMake} ${cameraModel}`);
-      if (!look) throw new Error('No local "Adobe Color" Look preset (Adobe Color.xmp) found, or it could not be decoded');
+      if (!dcp) throw new Error(uiText('notices').noAdobeStandard(`${cameraMake} ${cameraModel}`));
+      if (!look) throw new Error(uiText('notices').noAdobeColor);
       // Same rgb_cam/camXyz reconstruction 'dcp' mode already uses (see
       // dcp/pipeline.ts's `cameraFromWorkingMatrix` doc comment) — Adobe
       // Standard's own ForwardMatrix (illuminant-interpolated inside
@@ -6122,6 +7111,7 @@ export const useAppStore = create<AppState>((set, get) => {
         PROFILE_LATTICE_N
       );
       mirrorAcrLookLattice(lattice);
+      acrLookBaked = true;
       set((s) => ({ acrLookAvailable: true, acrLookStatus: 'ready', acrLookError: null, acrLookRev: s.acrLookRev + 1 }));
       // Double-application trap (b) — the brief's own naming, RESOLVED
       // DIFFERENTLY from the DCP double-tone fix after measurement: Adobe
@@ -6141,25 +7131,32 @@ export const useAppStore = create<AppState>((set, get) => {
       const isUntouchedBuiltinSeed = currentCurve != null && curvePointsEqual(currentCurve, builtinSeed);
       const alreadyAcrlookCurve = currentCurve != null && curvePointsEqual(currentCurve, ACRLOOK_BASE_CURVE);
       if (isUntouchedBuiltinSeed && !alreadyAcrlookCurve) {
-        set((s) => ({
-          ...pushHistory(s, null, { label: 'Switch tone curve for Adobe Color (local)' }),
-          graph: {
-            ...s.graph,
-            nodes: s.graph.nodes.map((n) => {
-              if (n.id !== nodeId || n.kind !== DEVELOP_KIND || !n.develop) return n;
-              const develop = { ...n.develop, toneCurve: { ...n.develop.toneCurve, rgb: ACRLOOK_BASE_CURVE.map((p) => [p[0], p[1]] as [number, number]) } };
-              return forkLinkedFamilies({ ...n, develop }, ['toneCurve.rgb']);
-            }),
-          },
-          graphDirty: true,
-        }));
-        raiseNotice('projectNotice', {
-          kind: 'success',
-          message: 'Adobe Color (local) 用のトーンカーブに切り替えました（元に戻すには ⌘Z）',
-        });
+        // Past the batch-export edit freeze, no notice inside a batch — same
+        // reasoning as refreshDcpProfile's flatten.
+        withBatchSetBypass(() =>
+          set((s) => ({
+            ...pushHistory(s, null, { label: uiText('notices').undo.switchCurveForAdobeColor }),
+            graph: {
+              ...s.graph,
+              nodes: s.graph.nodes.map((n) => {
+                if (n.id !== nodeId || n.kind !== DEVELOP_KIND || !n.develop) return n;
+                const develop = { ...n.develop, toneCurve: { ...n.develop.toneCurve, rgb: ACRLOOK_BASE_CURVE.map((p) => [p[0], p[1]] as [number, number]) } };
+                return forkLinkedFamilies({ ...n, develop }, ['toneCurve.rgb']);
+              }),
+            },
+            graphDirty: true,
+          }))
+        );
+        if (!batchExportBlocks()) {
+          raiseNotice('projectNotice', {
+            kind: 'success',
+            message: uiText('notices').adobeColorCurve,
+          });
+        }
       }
     } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
+      if (!isOpenDocument(openDoc)) return;
+      const message = errorText(err);
       mirrorAcrLookLattice(null);
       set((s) => ({ acrLookAvailable: false, acrLookStatus: 'error', acrLookError: message, acrLookRev: s.acrLookRev + 1 }));
     }
@@ -6197,7 +7194,7 @@ export const useAppStore = create<AppState>((set, get) => {
       if (!node || node.kind !== LUT_KIND) return {};
       const lut = { ...(node.lut ?? defaultLutParams()), path };
       return {
-        ...pushHistory(s, coalesceKey, { label: 'Set LUT file' }),
+        ...pushHistory(s, coalesceKey, { label: uiText('notices').undo.setLutFile }),
         graph: { ...s.graph, nodes: s.graph.nodes.map((n) => (n.id === nodeId ? { ...n, lut } : n)) },
         graphDirty: true,
         // A path edit invalidates whatever "missing" verdict the OLD path
@@ -6214,7 +7211,7 @@ export const useAppStore = create<AppState>((set, get) => {
       if (!node || node.kind !== LUT_KIND) return {};
       const lut = { ...(node.lut ?? defaultLutParams()), inputSpace };
       return {
-        ...pushHistory(s, null, { label: 'Set LUT input space' }),
+        ...pushHistory(s, null, { label: uiText('notices').undo.setLutInputSpace }),
         graph: { ...s.graph, nodes: s.graph.nodes.map((n) => (n.id === nodeId ? { ...n, lut } : n)) },
         graphDirty: true,
       };
@@ -6227,7 +7224,7 @@ export const useAppStore = create<AppState>((set, get) => {
       if (!node || node.kind !== LUT_KIND) return {};
       const lut = { ...(node.lut ?? defaultLutParams()), amount: Math.min(1, Math.max(0, amount)) };
       return {
-        ...pushHistory(s, coalesceKey, { label: 'Adjust LUT amount' }),
+        ...pushHistory(s, coalesceKey, { label: uiText('notices').undo.adjustLutAmount }),
         graph: { ...s.graph, nodes: s.graph.nodes.map((n) => (n.id === nodeId ? { ...n, lut } : n)) },
         graphDirty: true,
       };
@@ -6245,8 +7242,9 @@ export const useAppStore = create<AppState>((set, get) => {
   },
 
   async addLutNodeFromDialog() {
+    const openDoc = documentToken(get());
     const result = await window.silverbox.openLutDialog();
-    if (result.canceled) return;
+    if (result.canceled || !isOpenDocument(openDoc)) return;
     set((s) => {
       const g = s.graph;
       const outputs = g.nodes.filter((n) => n.kind === 'output');
@@ -6272,7 +7270,7 @@ export const useAppStore = create<AppState>((set, get) => {
       addEdge(inEdge.source, id);
       addEdge(id, out.id);
       return {
-        ...pushHistory(s, null, { label: 'Add LUT node' }),
+        ...pushHistory(s, null, { label: uiText('notices').undo.addLutNode }),
         graph: scratch,
         graphDirty: true,
         selectedNodeId: id,
@@ -6288,7 +7286,7 @@ export const useAppStore = create<AppState>((set, get) => {
       if (!node || node.kind !== LOCALTONE_KIND) return {};
       const current = node.localtone ?? defaultLocalToneParams();
       return {
-        ...pushHistory(s, coalesceKey, { label: 'Adjust local tone' }),
+        ...pushHistory(s, coalesceKey, { label: uiText('notices').undo.adjustLocalTone }),
         graph: {
           ...s.graph,
           nodes: s.graph.nodes.map((n) => (n.id === nodeId ? { ...n, localtone: { ...current, ...patch } } : n)),
@@ -6300,7 +7298,7 @@ export const useAppStore = create<AppState>((set, get) => {
 
   updateNodeParamsBatch(nodeId, entries, coalesceKey) {
     set((s) => ({
-      ...pushHistory(s, coalesceKey, { label: 'Adjust develop' }),
+      ...pushHistory(s, coalesceKey, { label: uiText('notices').undo.adjustDevelop }),
       graph: {
         ...s.graph,
         nodes: s.graph.nodes.map((n) => {
@@ -6323,7 +7321,7 @@ export const useAppStore = create<AppState>((set, get) => {
     const sanitized = sanitizeCurvePoints(points);
     if (!sanitized) return;
     set((s) => ({
-      ...pushHistory(s, `curve:${nodeId}:${channel}:${session}`, { label: `Edit tone curve (${channel})` }),
+      ...pushHistory(s, `curve:${nodeId}:${channel}:${session}`, { label: uiText('notices').undo.editToneCurve(channel) }),
       graph: {
         ...s.graph,
         nodes: s.graph.nodes.map((n) => {
@@ -6341,12 +7339,12 @@ export const useAppStore = create<AppState>((set, get) => {
 
   addShaderParam(nodeId, def) {
     const shader = getShader(get().graph, nodeId);
-    if (!shader) return 'no such shader node';
-    if (!WGSL_IDENT_RE.test(def.name)) return `"${def.name}" is not a valid WGSL identifier`;
-    if (shader.params.some((p) => p.name === def.name)) return `param "${def.name}" already exists`;
-    if (![def.min, def.max, def.default].every(Number.isFinite) || def.min > def.max) return 'invalid range';
+    if (!shader) return uiText('notices').noShaderNode;
+    if (!WGSL_IDENT_RE.test(def.name)) return uiText('notices').paramNameInvalid(def.name);
+    if (shader.params.some((p) => p.name === def.name)) return uiText('notices').paramNameTaken(def.name);
+    if (![def.min, def.max, def.default].every(Number.isFinite) || def.min > def.max) return uiText('notices').paramRangeInvalid;
     set((s) => ({
-      ...pushHistory(s, null, { label: 'Add shader parameter' }),
+      ...pushHistory(s, null, { label: uiText('notices').undo.addShaderParam }),
       graph: withShader(s.graph, nodeId, (p) => ({
         ...p,
         params: [...p.params, { ...def, value: def.default }],
@@ -6362,7 +7360,7 @@ export const useAppStore = create<AppState>((set, get) => {
   removeShaderParam(nodeId, name) {
     if (!getShader(get().graph, nodeId)) return;
     set((s) => ({
-      ...pushHistory(s, null, { label: 'Remove shader parameter' }),
+      ...pushHistory(s, null, { label: uiText('notices').undo.removeShaderParam }),
       graph: withShader(s.graph, nodeId, (p) => ({ ...p, params: p.params.filter((x) => x.name !== name) })),
       graphDirty: true,
     }));
@@ -6372,7 +7370,7 @@ export const useAppStore = create<AppState>((set, get) => {
 
   updateShaderParam(nodeId, name, value) {
     set((s) => ({
-      ...pushHistory(s, `shaderparam:${nodeId}:${name}`, { label: `Adjust shader parameter "${name}"` }),
+      ...pushHistory(s, `shaderparam:${nodeId}:${name}`, { label: uiText('notices').undo.adjustShaderParam(name) }),
       graph: withShader(s.graph, nodeId, (p) => ({
         ...p,
         params: p.params.map((x) => (x.name === name ? { ...x, value } : x)),
@@ -6381,52 +7379,25 @@ export const useAppStore = create<AppState>((set, get) => {
     }));
   },
 
-  async undo() {
+  async undo(jumpToken) {
+    if (batchExportBlocks() || (get().historyJumping && jumpToken !== HISTORY_JUMP)) return;
     const entry = peekUndo(get().undoStack);
     if (!entry) return;
     switch (entry.kind) {
       case 'photo-edit':
       case 'preset-apply':
       case 'develop-reset':
-      case 'reset-all': {
+      case 'reset-all':
+      case 'rating':
+      case 'flag':
+      case 'arrange': {
+        // arrange too: a later entry of another photo, undone first, can have
+        // left this entry's photo closed
         if (!(await ensurePhotoOpenForUndo(entry.target))) {
           blockUndoRedo('undo', entry.label, entry.target);
           return;
         }
-        // Current graph == this entry's `after` (LIFO invariant — see
-        // undoStack.ts's file doc comment): nothing else could have touched
-        // this same photo without ITSELF being a later, still-undone entry.
-        const after = get().graph;
-        set((s) => ({
-          graph: entry.before,
-          graphDirty: true,
-          selectedNodeId: entry.before.nodes.some((n) => n.id === s.selectedNodeId) ? s.selectedNodeId : null,
-          // a jump (or just a different graph) can change/shorten any spots
-          // node's list — a stale index would point at the wrong spot or past the end
-          selectedSpotIndex: null,
-          undoStack: moveTopToRedo(s.undoStack, { ...entry, after }),
-        }));
-        // a jump may restore shader sources whose artifacts are stale
-        shaderEpoch++;
-        revalidateShaders(get().graph);
-        return;
-      }
-      case 'rating': {
-        if (!(await ensurePhotoOpenForUndo(entry.target))) {
-          blockUndoRedo('undo', entry.label, entry.target);
-          return;
-        }
-        const after = get().sidecarRating;
-        set((s) => ({ sidecarRating: entry.before, graphDirty: true, undoStack: moveTopToRedo(s.undoStack, { ...entry, after }) }));
-        return;
-      }
-      case 'flag': {
-        if (!(await ensurePhotoOpenForUndo(entry.target))) {
-          blockUndoRedo('undo', entry.label, entry.target);
-          return;
-        }
-        const after = get().sidecarFlag;
-        set((s) => ({ sidecarFlag: entry.before, graphDirty: true, undoStack: moveTopToRedo(s.undoStack, { ...entry, after }) }));
+        applyMemorySteps('undo', 1);
         return;
       }
       case 'sync': {
@@ -6449,28 +7420,6 @@ export const useAppStore = create<AppState>((set, get) => {
         }
         return;
       }
-      case 'arrange': {
-        // "Jump semantics don't apply — arrange is always on the OPEN
-        // photo's doc" (node-editor-ux.md): still runs through the same
-        // ensurePhotoOpenForUndo/blockUndoRedo machinery as every other
-        // single-photo entry for the (rare) case a LATER entry for a
-        // DIFFERENT photo was undone first and this Arrange entry's photo
-        // is consequently not the one currently open — it's a no-op whenever
-        // that photo already is.
-        if (!(await ensurePhotoOpenForUndo(entry.target))) {
-          blockUndoRedo('undo', entry.label, entry.target);
-          return;
-        }
-        set((s) => ({
-          graph: {
-            ...s.graph,
-            nodes: s.graph.nodes.map((n) => (entry.before[n.id] ? { ...n, position: entry.before[n.id]! } : n)),
-          },
-          graphDirty: true,
-          undoStack: moveTopToRedo(s.undoStack, entry),
-        }));
-        return;
-      }
       case 'remove-photos': {
         // Batch, no single photo to jump to (SyncUndoEntry's own shape) — the
         // project itself has to still be the SAME one this removal happened
@@ -6479,7 +7428,7 @@ export const useAppStore = create<AppState>((set, get) => {
         if (!project || project.dir !== entry.projectDir) {
           raiseNotice('projectNotice', {
             kind: 'error',
-            message: `could not undo "${entry.label}" — the active project has changed since`,
+            message: uiText('notices').undoOtherProject('undo', entry.label),
           });
           return;
         }
@@ -6504,7 +7453,7 @@ export const useAppStore = create<AppState>((set, get) => {
         if (!project || project.dir !== entry.projectDir) {
           raiseNotice('projectNotice', {
             kind: 'error',
-            message: `could not undo "${entry.label}" — the active project has changed since`,
+            message: uiText('notices').undoOtherProject('undo', entry.label),
           });
           return;
         }
@@ -6542,7 +7491,7 @@ export const useAppStore = create<AppState>((set, get) => {
         if (!project || project.dir !== entry.projectDir) {
           raiseNotice('projectNotice', {
             kind: 'error',
-            message: `could not undo "${entry.label}" — the active project has changed since`,
+            message: uiText('notices').undoOtherProject('undo', entry.label),
           });
           return;
         }
@@ -6568,47 +7517,24 @@ export const useAppStore = create<AppState>((set, get) => {
     }
   },
 
-  async redo() {
+  async redo(jumpToken) {
+    if (batchExportBlocks() || (get().historyJumping && jumpToken !== HISTORY_JUMP)) return;
     const entry = peekRedo(get().undoStack);
     if (!entry) return;
     switch (entry.kind) {
       case 'photo-edit':
       case 'preset-apply':
       case 'develop-reset':
-      case 'reset-all': {
+      case 'reset-all':
+      case 'rating':
+      case 'flag':
+      case 'arrange': {
         if (entry.after === undefined) return; // defensive: undo() always populates `after` before an entry reaches the redo stack
         if (!(await ensurePhotoOpenForUndo(entry.target))) {
           blockUndoRedo('redo', entry.label, entry.target);
           return;
         }
-        const after = entry.after;
-        set((s) => ({
-          graph: after,
-          graphDirty: true,
-          selectedNodeId: after.nodes.some((n) => n.id === s.selectedNodeId) ? s.selectedNodeId : null,
-          selectedSpotIndex: null,
-          undoStack: moveTopToUndo(s.undoStack, entry),
-        }));
-        shaderEpoch++;
-        revalidateShaders(get().graph);
-        return;
-      }
-      case 'rating': {
-        if (entry.after === undefined) return;
-        if (!(await ensurePhotoOpenForUndo(entry.target))) {
-          blockUndoRedo('redo', entry.label, entry.target);
-          return;
-        }
-        set((s) => ({ sidecarRating: entry.after!, graphDirty: true, undoStack: moveTopToUndo(s.undoStack, entry) }));
-        return;
-      }
-      case 'flag': {
-        if (entry.after === undefined) return;
-        if (!(await ensurePhotoOpenForUndo(entry.target))) {
-          blockUndoRedo('redo', entry.label, entry.target);
-          return;
-        }
-        set((s) => ({ sidecarFlag: entry.after ?? null, graphDirty: true, undoStack: moveTopToUndo(s.undoStack, entry) }));
+        applyMemorySteps('redo', 1);
         return;
       }
       case 'sync': {
@@ -6625,30 +7551,13 @@ export const useAppStore = create<AppState>((set, get) => {
         }
         return;
       }
-      case 'arrange': {
-        if (entry.after === undefined) return; // defensive: arrangeNodes always populates `after` eagerly (both sides known synchronously at push time, like a sync entry)
-        if (!(await ensurePhotoOpenForUndo(entry.target))) {
-          blockUndoRedo('redo', entry.label, entry.target);
-          return;
-        }
-        const after = entry.after;
-        set((s) => ({
-          graph: {
-            ...s.graph,
-            nodes: s.graph.nodes.map((n) => (after[n.id] ? { ...n, position: after[n.id]! } : n)),
-          },
-          graphDirty: true,
-          undoStack: moveTopToUndo(s.undoStack, entry),
-        }));
-        return;
-      }
       case 'remove-photos': {
         const before = get();
         const project = before.project;
         if (!project || project.dir !== entry.projectDir) {
           raiseNotice('projectNotice', {
             kind: 'error',
-            message: `could not redo "${entry.label}" — the active project has changed since`,
+            message: uiText('notices').undoOtherProject('redo', entry.label),
           });
           return;
         }
@@ -6682,9 +7591,7 @@ export const useAppStore = create<AppState>((set, get) => {
           if (neighbor) {
             await get().openImageByPath(neighbor, { keepFolderContext: true });
           } else {
-            await flushPendingAutosave(get());
-            cancelAutosaveTimer();
-            set(emptyPhotoFields());
+            await closeOpenPhoto();
           }
         }
         await get().refreshPlaylistStatus();
@@ -6696,7 +7603,7 @@ export const useAppStore = create<AppState>((set, get) => {
         if (!project || project.dir !== entry.projectDir) {
           raiseNotice('projectNotice', {
             kind: 'error',
-            message: `could not redo "${entry.label}" — the active project has changed since`,
+            message: uiText('notices').undoOtherProject('redo', entry.label),
           });
           return;
         }
@@ -6732,7 +7639,7 @@ export const useAppStore = create<AppState>((set, get) => {
         if (!project || project.dir !== entry.projectDir) {
           raiseNotice('projectNotice', {
             kind: 'error',
-            message: `could not redo "${entry.label}" — the active project has changed since`,
+            message: uiText('notices').undoOtherProject('redo', entry.label),
           });
           return;
         }
@@ -6757,6 +7664,47 @@ export const useAppStore = create<AppState>((set, get) => {
         await get().refreshPlaylistStatus();
         return;
       }
+    }
+  },
+
+  historyJumping: false,
+
+  async jumpToHistory(seq) {
+    if (batchExportBlocks() || get().historyJumping) return;
+    const { undo, redo } = get().undoStack;
+    const index = seq === null ? -1 : [...undo, ...redo].findIndex((e) => e.seq === seq);
+    if (seq !== null && index < 0) return;
+    const steps = index + 1 - undo.length;
+    if (steps === 0) return;
+    const direction = steps < 0 ? 'undo' : 'redo';
+    /** The entries to pass, in the order they apply. */
+    const plan = steps < 0 ? undo.slice(index + 1).reverse() : redo.slice(0, steps);
+    const top = () => (direction === 'undo' ? peekUndo(get().undoStack) : peekRedo(get().undoStack));
+    set({ historyJumping: true });
+    try {
+      let done = 0;
+      while (done < plan.length) {
+        const entry = top();
+        // an edit made while a photo was opening changes the timeline: stop there
+        if (!entry || entry.seq !== plan[done]!.seq) break;
+        if (isMemoryEntry(entry)) {
+          if (!(await ensurePhotoOpenForUndo(entry.target))) {
+            blockUndoRedo(direction, entry.label, entry.target);
+            break;
+          }
+          if (top()?.seq !== entry.seq) continue; // the open itself changed the timeline: recheck
+          const applied = applyMemorySteps(direction, plan.length - done);
+          if (applied === 0) break;
+          done += applied;
+        } else {
+          // these rewrite files or the playlist, one entry at a time
+          await get()[direction](HISTORY_JUMP);
+          if (top()?.seq === entry.seq) break; // blocked; the notice says why
+          done++;
+        }
+      }
+    } finally {
+      set({ historyJumping: false });
     }
   },
 
@@ -6821,20 +7769,70 @@ export const useAppStore = create<AppState>((set, get) => {
   },
 
   pasteDevelopSettings() {
+    if (batchExportBlocks()) return;
     let nextGraph: GraphDoc | null = null;
+    let rejected = false;
     set((s) => {
       const clip = s.developClipboard;
       if (!clip) return {};
       const patch = applyLook(s, clip);
+      if (unwritableLook(patch.graph, 'pasteDevelopSettings', documentPhoto(s)?.imagePath ?? '')) {
+        rejected = true;
+        return {};
+      }
       nextGraph = patch.graph;
       return patch;
     });
+    if (rejected) raiseNotice('projectNotice', { kind: 'error', message: uiText('notices').pasteRejected });
     // node ids referenced by the pasted custom nodes need fresh compiled
     // artifacts in THIS session's cache (same as opening a doc with shaders)
     if (nextGraph) revalidateShaders(nextGraph);
   },
 
+  saveSnapshot(name) {
+    const s = get();
+    const refusal = snapshotRefusal(s) ?? batchSaveBlockedReason(s);
+    if (refusal !== null) return { ok: false, reason: refusal };
+    return commitSnapshotFields(addSnapshot(s.sidecarUnknownFields, name, s.graph, new Date().toISOString()));
+  },
+
+  applySnapshot(index) {
+    const refusal = snapshotRefusal(get());
+    if (refusal !== null) return { ok: false, reason: refusal };
+    const result = snapshotGraphAt(get().sidecarUnknownFields, index);
+    if (!result.ok) return { ok: false, reason: reasonText(result.reason) };
+    const { graph, name } = result;
+    // An id the snapshot uses for another kind of node counts as removed: a
+    // selection or active output must not carry over to an unrelated node.
+    const kinds = new Map(graph.nodes.map((n) => [n.id, n.kind]));
+    set((s) => ({
+      ...pushHistory(s, null, { label: uiText('notices').undo.applySnapshot(name) }),
+      ...pruneRemovedNodeState(s, s.graph.nodes.filter((n) => kinds.get(n.id) !== n.kind).map((n) => n.id)),
+      graph,
+      graphDirty: true,
+      selectedSpotIndex: null,
+    }));
+    // same as undo: the snapshot may hold shader sources whose artifacts are stale
+    shaderEpoch++;
+    revalidateShaders(graph);
+    ensureProfileLattice();
+    return { ok: true };
+  },
+
+  renameSnapshot(index, name) {
+    const refusal = snapshotRefusal(get());
+    if (refusal !== null) return { ok: false, reason: refusal };
+    return commitSnapshotFields(renameSnapshot(get().sidecarUnknownFields, index, name));
+  },
+
+  deleteSnapshot(index) {
+    const refusal = snapshotRefusal(get());
+    if (refusal !== null) return { ok: false, reason: refusal };
+    return commitSnapshotFields(removeSnapshot(get().sidecarUnknownFields, index));
+  },
+
   async resetAllEdits() {
+    if (batchExportBlocks()) return;
     const s = get();
     if (s.imageStatus !== 'ready' || !s.image) return;
     const kind = isRawFileName(s.fileName ?? '') ? 'raw' : 'jpg';
@@ -6853,7 +7851,7 @@ export const useAppStore = create<AppState>((set, get) => {
     // the preset read awaited: drop the reset if another photo opened meanwhile
     if (get().imagePath !== imagePath || get().imageStatus !== 'ready') return;
     set((s2) => ({
-      ...pushHistory(s2, null, { kind: 'reset-all', label: 'Reset all edits' }),
+      ...pushHistory(s2, null, { kind: 'reset-all', label: uiText('notices').undo.resetAll }),
       graph,
       graphDirty: true,
       // Selection + modal tools, same fields deactivateOtherTools groups as
@@ -6894,7 +7892,7 @@ export const useAppStore = create<AppState>((set, get) => {
     const seededDevelop = seededGraph.nodes.find((n) => n.kind === DEVELOP_KIND)?.develop;
     if (!seededDevelop) return;
     set((s2) => ({
-      ...pushHistory(s2, null, { kind: 'develop-reset', label: 'Reset develop' }),
+      ...pushHistory(s2, null, { kind: 'develop-reset', label: uiText('notices').undo.resetDevelop }),
       graph: {
         ...s2.graph,
         nodes: s2.graph.nodes.map((n) => {
@@ -6949,7 +7947,7 @@ export const useAppStore = create<AppState>((set, get) => {
     if (!project) return;
     const text = await window.silverbox.presetRead(slug);
     if (text === null) {
-      raiseNotice('projectNotice', { kind: 'error', message: `"${slug}" could not be read from the library` });
+      raiseNotice('projectNotice', { kind: 'error', message: uiText('notices').libraryReadFailed(slug) });
       return;
     }
     const sourceName = get().presets.find((p) => p.slug === slug)?.name ?? slug;
@@ -6969,8 +7967,8 @@ export const useAppStore = create<AppState>((set, get) => {
       kind: 'success',
       message:
         destSlug === slug
-          ? `vendored "${sourceName}" into this project`
-          : `vendored "${sourceName}" into this project as "${destSlug}" (name already used here)`,
+          ? uiText('notices').vendored(sourceName)
+          : uiText('notices').vendoredAs(sourceName, destSlug),
     });
   },
 
@@ -6979,13 +7977,13 @@ export const useAppStore = create<AppState>((set, get) => {
     if (!project) return;
     const text = await window.silverbox.sharedLookRead(project.dir, slug);
     if (text === null) {
-      raiseNotice('projectNotice', { kind: 'error', message: `"${slug}" could not be read from this project's shared looks` });
+      raiseNotice('projectNotice', { kind: 'error', message: uiText('notices').projectLookReadFailed(slug) });
       return;
     }
     const name = get().sharedLooks.find((p) => p.slug === slug)?.name ?? slug;
     await window.silverbox.presetWrite(slug, text);
     await get().refreshPresets();
-    raiseNotice('projectNotice', { kind: 'success', message: `published "${name}" to the library` });
+    raiseNotice('projectNotice', { kind: 'success', message: uiText('notices').publishedToLibrary(name) });
   },
 
   async importPresetFile() {
@@ -6998,7 +7996,7 @@ export const useAppStore = create<AppState>((set, get) => {
       name = parsePresetFile(text).name;
     } catch (err) {
       console.warn(`importPresetFile: "${result.fileName}" could not be parsed as a preset/look file:`, err);
-      raiseNotice('projectNotice', { kind: 'error', message: `"${result.fileName}" is not a valid preset/look file — nothing imported` });
+      raiseNotice('projectNotice', { kind: 'error', message: uiText('notices').notAPreset(result.fileName) });
       return;
     }
     const baseSlug = slugifyPresetName(result.fileName.replace(/\.json$/i, ''));
@@ -7008,7 +8006,7 @@ export const useAppStore = create<AppState>((set, get) => {
     for (let n = 2; taken.has(slug); n++) slug = `${baseSlug}-${n}`;
     await window.silverbox.presetWrite(slug, text);
     await get().refreshPresets();
-    raiseNotice('projectNotice', { kind: 'success', message: `imported "${name}" into the library` });
+    raiseNotice('projectNotice', { kind: 'success', message: uiText('notices').importedToLibrary(name) });
   },
 
   sharedLooks: [],
@@ -7034,6 +8032,7 @@ export const useAppStore = create<AppState>((set, get) => {
   },
 
   async saveRepairSheet(name) {
+    if (batchExportBlocks()) return; // would save the batch's photo, not the user's
     const trimmed = name.trim();
     if (!trimmed) return;
     const s = get();
@@ -7049,7 +8048,7 @@ export const useAppStore = create<AppState>((set, get) => {
     if (!image || !image.readoutOrigin) {
       raiseNotice('projectNotice', {
         kind: 'error',
-        message: 'ゴミ取りセットは読み出し枠を持つ RAW 写真からのみ保存できます',
+        message: uiText('notices').dustSetNeedsRaw,
       });
       return;
     }
@@ -7058,7 +8057,7 @@ export const useAppStore = create<AppState>((set, get) => {
     const spotsNodeId = findActiveSpotsNodeId(s.graph, s.activeOutputId);
     const anchorSpots = spotsNodeId ? (s.graph.nodes.find((n) => n.id === spotsNodeId)?.spots?.spots ?? []) : [];
     if (anchorSpots.length === 0) {
-      raiseNotice('projectNotice', { kind: 'error', message: 'この写真にはスポットがありません（先にゴミを取ってください）' });
+      raiseNotice('projectNotice', { kind: 'error', message: uiText('notices').dustSetNoSpots });
       return;
     }
 
@@ -7089,12 +8088,14 @@ export const useAppStore = create<AppState>((set, get) => {
     await get().refreshRepairSheets();
     raiseNotice('projectNotice', {
       kind: 'success',
-      message: `ゴミ取りセット「${trimmed}」を保存しました（${sensorSpots.length} 点）`,
+      message: uiText('notices').dustSetSaved(trimmed, sensorSpots.length),
     });
   },
 
   async applyRepairSheet(slug) {
+    if (batchExportBlocks()) return;
     const s = get();
+    const openDoc = documentToken(s);
     const primaryPath = s.imagePath;
     if (!primaryPath || s.imageStatus !== 'ready') return;
     const project = s.project;
@@ -7107,7 +8108,7 @@ export const useAppStore = create<AppState>((set, get) => {
       sheet = parseRepairSheet(text);
     } catch (err) {
       console.warn(`repair sheet "${slug}" could not be parsed:`, err);
-      raiseNotice('projectNotice', { kind: 'error', message: `ゴミ取りセット「${slug}」を読み込めませんでした` });
+      raiseNotice('projectNotice', { kind: 'error', message: uiText('notices').dustSetReadFailed(slug) });
       return;
     }
 
@@ -7164,7 +8165,7 @@ export const useAppStore = create<AppState>((set, get) => {
       }
       if (!win) {
         // Semantic 5: non-RAW / no readout window — skipped loudly, never written.
-        skips.push(`${shortName}（RAW/読み出し枠なしのためスキップ）`);
+        skips.push(uiText('notices').dustSkipNoFrame(shortName));
         continue;
       }
 
@@ -7175,7 +8176,7 @@ export const useAppStore = create<AppState>((set, get) => {
         if (anchorSpot) mapped.push(anchorSpot);
       }
       if (mapped.length === 0) {
-        skips.push(`${shortName}（枠内に入るスポットなし）`);
+        skips.push(uiText('notices').dustSkipOutside(shortName));
         continue;
       }
 
@@ -7185,12 +8186,16 @@ export const useAppStore = create<AppState>((set, get) => {
         const existingCount = existingId ? (s.graph.nodes.find((n) => n.id === existingId)?.spots?.spots.length ?? 0) : 0;
         if (existingCount + mapped.length > SPOTS_CAP) {
           // Semantic 6: REFUSE, never truncate.
-          skips.push(`${shortName}（既存 ${existingCount} + ${mapped.length} が上限 ${SPOTS_CAP} 超過のため拒否）`);
+          skips.push(uiText('notices').dustSkipLimit(shortName, existingCount, mapped.length, SPOTS_CAP));
           continue;
         }
         const inserted = insertSpotsIntoChain(s.graph, s.activeOutputId, mapped);
         if (inserted === 'no-target' || inserted === 'capped') {
-          skips.push(`${shortName}（スポットノードに追加できませんでした）`);
+          skips.push(uiText('notices').dustSkipNoNode(shortName));
+          continue;
+        }
+        if (unwritableLook(inserted.graph, 'applyRepairSheet', photoPath)) {
+          errorCount++;
           continue;
         }
         before[photoPath] = structuredClone(s.graph);
@@ -7206,6 +8211,7 @@ export const useAppStore = create<AppState>((set, get) => {
         continue;
       }
       const lookPath = `${project.dir}/looks/${row.look}`;
+      using _turn = await lookTurn(lookPath);
       let existingText: string | null = null;
       try {
         existingText = await window.silverbox.readSidecar(lookPath);
@@ -7287,12 +8293,16 @@ export const useAppStore = create<AppState>((set, get) => {
       const existingId = findActiveSpotsNodeId(baseGraph, null);
       const existingCount = existingId ? (baseGraph.nodes.find((n) => n.id === existingId)?.spots?.spots.length ?? 0) : 0;
       if (existingCount + mapped.length > SPOTS_CAP) {
-        skips.push(`${shortName}（既存 ${existingCount} + ${mapped.length} が上限 ${SPOTS_CAP} 超過のため拒否）`);
+        skips.push(uiText('notices').dustSkipLimit(shortName, existingCount, mapped.length, SPOTS_CAP));
         continue;
       }
       const inserted = insertSpotsIntoChain(baseGraph, null, mapped);
       if (inserted === 'no-target' || inserted === 'capped') {
-        skips.push(`${shortName}（スポットノードに追加できませんでした）`);
+        skips.push(uiText('notices').dustSkipNoNode(shortName));
+        continue;
+      }
+      if (unwritableLook(inserted.graph, 'applyRepairSheet', photoPath)) {
+        errorCount++;
         continue;
       }
       const content = serializeGraphDoc(
@@ -7318,7 +8328,12 @@ export const useAppStore = create<AppState>((set, get) => {
 
     // Persist the open photo's live graph now (flush discipline — same as
     // applyPresetToSelection: the sheet applies TO the primary too).
-    if (primaryAfter) {
+    if (primaryAfter && !isOpenDocument(openDoc)) {
+      // another photo opened meanwhile: this result is not for its graph
+      delete before[primaryPath];
+      delete after[primaryPath];
+      errorCount++;
+    } else if (primaryAfter) {
       set({ graph: primaryAfter, graphDirty: true });
       revalidateShaders(primaryAfter);
       await get().saveGraph();
@@ -7330,7 +8345,7 @@ export const useAppStore = create<AppState>((set, get) => {
         seq: nextUndoSeq(),
         at: Date.now(),
         kind: 'sync',
-        label: `Apply repair sheet "${sheet.name}" to ${writtenTargets.length} photo${writtenTargets.length === 1 ? '' : 's'}`,
+        label: uiText('notices').undo.applyDustSet(sheet.name, writtenTargets.length),
         targets: writtenTargets,
         before,
         after,
@@ -7343,11 +8358,12 @@ export const useAppStore = create<AppState>((set, get) => {
       await get().refreshPlaylistStatus();
     }
 
-    const skipSuffix = skips.length > 0 ? `; スキップ: ${skips.join(', ')}` : '';
-    const errorSuffix = errorCount > 0 ? `（${errorCount} 件エラー）` : '';
+    const t = uiText('notices');
+    const skipSuffix = skips.length > 0 ? t.skipped(skips.join(t.separator)) : '';
+    const errorSuffix = errorCount > 0 ? t.errors(errorCount) : '';
     raiseNotice('projectNotice', {
       kind: errorCount > 0 || skips.length > 0 ? 'error' : 'success',
-      message: `ゴミ取りセット「${sheet.name}」を ${writtenTargets.length} 枚に適用しました${skipSuffix}${errorSuffix}`,
+      message: `${t.dustSetApplied(sheet.name, writtenTargets.length)}${skipSuffix}${errorSuffix}`,
     });
   },
 
@@ -7356,10 +8372,11 @@ export const useAppStore = create<AppState>((set, get) => {
     if (!project) return;
     await window.silverbox.repairSheetDelete(project.dir, slug);
     await get().refreshRepairSheets();
-    raiseNotice('projectNotice', { kind: 'success', message: `ゴミ取りセットを削除しました` });
+    raiseNotice('projectNotice', { kind: 'success', message: uiText('notices').dustSetDeleted });
   },
 
   async savePreset(name, families) {
+    if (batchExportBlocks()) return; // would save the batch's photo, not the user's
     const trimmed = name.trim();
     if (!trimmed) return;
     const { graph, activeOutputId } = get();
@@ -7430,9 +8447,11 @@ export const useAppStore = create<AppState>((set, get) => {
   },
 
   async applyPreset(slug) {
+    if (batchExportBlocks()) return;
     if (get().imageStatus !== 'ready') return;
+    const openDoc = documentToken(get());
     const text = await window.silverbox.presetRead(slug);
-    if (!text) return;
+    if (!text || !isOpenDocument(openDoc)) return;
     let parsed: ParsedPreset;
     try {
       parsed = parsePresetFile(text);
@@ -7441,11 +8460,17 @@ export const useAppStore = create<AppState>((set, get) => {
       return;
     }
     let nextGraph: GraphDoc | null = null;
+    let rejected = false;
     set((s) => {
       const patch = applyParsedPreset(s, parsed);
+      if (unwritableLook(patch.graph, 'applyPreset', documentPhoto(s)?.imagePath ?? '')) {
+        rejected = true;
+        return {};
+      }
       nextGraph = patch.graph;
       return patch;
     });
+    if (rejected) raiseNotice('projectNotice', { kind: 'error', message: uiText('notices').presetRejected(parsed.name) });
     if (nextGraph) revalidateShaders(nextGraph);
   },
 
@@ -7455,9 +8480,11 @@ export const useAppStore = create<AppState>((set, get) => {
   },
 
   async createSharedLook(name, families) {
+    if (batchExportBlocks()) return;
     const trimmed = name.trim();
     if (!trimmed) return;
     const s = get();
+    const openDoc = documentToken(s);
     const primaryPath = s.imagePath;
     if (!primaryPath || s.imageStatus !== 'ready') return;
     const project = s.project;
@@ -7466,7 +8493,7 @@ export const useAppStore = create<AppState>((set, get) => {
     // develop families only — refuse/ignore structural at create time (semantic 1).
     const developFamilies = families.filter(isDevelopFamily);
     if (developFamilies.length === 0) {
-      raiseNotice('projectNotice', { kind: 'error', message: 'a shared look needs at least one develop family checked' });
+      raiseNotice('projectNotice', { kind: 'error', message: uiText('notices').sharedLookNeedsFamily });
       return;
     }
 
@@ -7512,13 +8539,28 @@ export const useAppStore = create<AppState>((set, get) => {
     // one linked Develop) still applies.
     const primaryScope = chainScope(s.graph, s.activeOutputId);
     const devNode = s.graph.nodes.find((n) => n.kind === DEVELOP_KIND && primaryScope.has(n.id));
-    if (!devNode) return;
+    if (!devNode) {
+      raiseNotice('projectNotice', {
+        kind: 'error',
+        message: uiText('notices').sharedLookCreatedNoDevelop(trimmed),
+      });
+      return;
+    }
     if (devNode.link) {
-      raiseNotice('projectNotice', { kind: 'error', message: 'this photo is already linked to a shared look — unlink it first' });
+      raiseNotice('projectNotice', { kind: 'error', message: uiText('notices').alreadyLinked });
       return;
     }
     const materializedFrom = await sha256Hex(new TextEncoder().encode(content).buffer);
     const newLink: DevelopLink = { look: slug, follows: [...developFamilies], materializedFrom };
+    // another photo opened meanwhile: the look exists, its creator stays unlinked
+    if (!isOpenDocument(openDoc)) {
+      const name = primaryPath.split('/').pop() ?? primaryPath;
+      raiseNotice('projectNotice', {
+        kind: 'error',
+        message: uiText('notices').sharedLookCreatedPhotoLeft(trimmed, name),
+      });
+      return;
+    }
     const before = structuredClone(s.graph);
     const after: GraphDoc = {
       ...s.graph,
@@ -7531,24 +8573,26 @@ export const useAppStore = create<AppState>((set, get) => {
       seq: nextUndoSeq(),
       at: Date.now(),
       kind: 'sync',
-      label: `Create shared look "${trimmed}"`,
+      label: uiText('notices').undo.createSharedLook(trimmed),
       targets: [primaryPath],
       before: { [primaryPath]: before },
       after: { [primaryPath]: after },
     };
     set((st) => ({ undoStack: pushUndoEntry(st.undoStack, entry) }));
     await get().refreshPlaylistStatus();
-    raiseNotice('projectNotice', { kind: 'success', message: `created shared look "${trimmed}" and linked this photo to it` });
+    raiseNotice('projectNotice', { kind: 'success', message: uiText('notices').sharedLookCreated(trimmed) });
   },
 
   async linkPhotosToLook(targets, slug) {
+    if (batchExportBlocks()) return;
     const s = get();
+    const openDoc = documentToken(s);
     const project = s.project;
     if (!project || targets.length === 0) return;
 
     const lookText = await window.silverbox.sharedLookRead(project.dir, slug);
     if (!lookText) {
-      raiseNotice('projectNotice', { kind: 'error', message: `shared look "${slug}" could not be read` });
+      raiseNotice('projectNotice', { kind: 'error', message: uiText('notices').sharedLookReadFailed(slug) });
       return;
     }
     let parsed: ParsedPreset;
@@ -7556,12 +8600,12 @@ export const useAppStore = create<AppState>((set, get) => {
       parsed = parsePresetFile(lookText);
     } catch (err) {
       console.warn(`shared look "${slug}" could not be parsed:`, err);
-      raiseNotice('projectNotice', { kind: 'error', message: `shared look "${slug}" is corrupt and could not be linked` });
+      raiseNotice('projectNotice', { kind: 'error', message: uiText('notices').sharedLookCorruptNotLinked(slug) });
       return;
     }
     const offeredFamilies = (parsed.includes ?? []).filter(isKnownFamilyId).filter(isDevelopFamily);
     if (offeredFamilies.length === 0) {
-      raiseNotice('projectNotice', { kind: 'error', message: `shared look "${slug}" offers no develop families to follow` });
+      raiseNotice('projectNotice', { kind: 'error', message: uiText('notices').sharedLookNoFamiliesToFollow(slug) });
       return;
     }
     const lookDevelop = parsed.look.nodes.find((n) => n.kind === DEVELOP_KIND)?.develop ?? defaultDevelopParams();
@@ -7582,6 +8626,7 @@ export const useAppStore = create<AppState>((set, get) => {
       }
       const lookPath = `${project.dir}/looks/${row.look}`;
       const isPrimary = photoPath === s.imagePath && s.imageStatus === 'ready' && !!s.image;
+      using _turn = isPrimary ? null : await lookTurn(lookPath); // the primary goes through saveGraph below
 
       let baseGraph: GraphDoc;
       let freshDevelop: DevelopParams;
@@ -7705,6 +8750,10 @@ export const useAppStore = create<AppState>((set, get) => {
         ...baseGraph,
         nodes: baseGraph.nodes.map((n) => (n.id === devNode.id ? { ...n, develop: newDevelop, link: newLink } : n)),
       };
+      if (unwritableLook(newGraph, 'linkPhotosToLook', photoPath)) {
+        errorCount++;
+        continue;
+      }
 
       if (!isPrimary) {
         const m = meta!;
@@ -7727,7 +8776,12 @@ export const useAppStore = create<AppState>((set, get) => {
     // the live graph + persist right away, rather than the ordinary 1000ms
     // autosave debounce.
     const primaryAfter = s.imagePath ? after[s.imagePath] : undefined;
-    if (primaryAfter) {
+    if (primaryAfter && !isOpenDocument(openDoc)) {
+      // another photo opened meanwhile: this result is not for its graph
+      delete before[s.imagePath!];
+      delete after[s.imagePath!];
+      errorCount++;
+    } else if (primaryAfter) {
       set({ graph: primaryAfter, graphDirty: true });
       revalidateShaders(primaryAfter);
       await get().saveGraph();
@@ -7739,7 +8793,7 @@ export const useAppStore = create<AppState>((set, get) => {
         seq: nextUndoSeq(),
         at: Date.now(),
         kind: 'sync',
-        label: `Link ${writtenTargets.length} photo${writtenTargets.length === 1 ? '' : 's'} to "${parsed.name}"`,
+        label: uiText('notices').undo.linkPhotos(writtenTargets.length, parsed.name),
         targets: writtenTargets,
         before,
         after,
@@ -7750,16 +8804,19 @@ export const useAppStore = create<AppState>((set, get) => {
       await get().refreshPlaylistStatus();
     }
 
-    const skipSuffix = alreadyLinkedCount > 0 ? `; ${alreadyLinkedCount} already linked, skipped` : '';
-    const errorSuffix = errorCount > 0 ? ` (${errorCount} error${errorCount === 1 ? '' : 's'})` : '';
+    const t = uiText('notices');
+    const skipSuffix = alreadyLinkedCount > 0 ? t.skippedAlreadyLinked(alreadyLinkedCount) : '';
+    const errorSuffix = errorCount > 0 ? t.errors(errorCount) : '';
     raiseNotice('projectNotice', {
       kind: errorCount > 0 ? 'error' : 'success',
-      message: `linked ${writtenTargets.length} photo${writtenTargets.length === 1 ? '' : 's'} to "${parsed.name}" — ${totalFollowed} group${totalFollowed === 1 ? '' : 's'} followed, ${totalIndividual} individual${skipSuffix}${errorSuffix}`,
+      message: `${t.linked(writtenTargets.length, parsed.name, totalFollowed, totalIndividual)}${skipSuffix}${errorSuffix}`,
     });
   },
 
   async revertFamilyToLook(nodeId, family) {
+    if (batchExportBlocks()) return;
     const s = get();
+    const openDoc = documentToken(s);
     const primaryPath = s.imagePath;
     if (!primaryPath || s.imageStatus !== 'ready') return;
     const project = s.project;
@@ -7769,7 +8826,7 @@ export const useAppStore = create<AppState>((set, get) => {
     const slug = node.link.look;
     const lookText = await window.silverbox.sharedLookRead(project.dir, slug);
     if (!lookText) {
-      raiseNotice('projectNotice', { kind: 'error', message: `shared look "${slug}" could not be read` });
+      raiseNotice('projectNotice', { kind: 'error', message: uiText('notices').sharedLookReadFailed(slug) });
       return;
     }
     let parsed: ParsedPreset;
@@ -7777,14 +8834,14 @@ export const useAppStore = create<AppState>((set, get) => {
       parsed = parsePresetFile(lookText);
     } catch (err) {
       console.warn(`shared look "${slug}" could not be parsed:`, err);
-      raiseNotice('projectNotice', { kind: 'error', message: `shared look "${slug}" is corrupt` });
+      raiseNotice('projectNotice', { kind: 'error', message: uiText('notices').sharedLookCorrupt(slug) });
       return;
     }
     const offeredFamilies = (parsed.includes ?? []).filter(isKnownFamilyId).filter(isDevelopFamily);
     if (!offeredFamilies.includes(family)) {
       // Orphaned override (parent spec §4.2): the look body dropped this
       // family — the fork survives as local, nothing to revert to.
-      raiseNotice('projectNotice', { kind: 'error', message: `shared look "${slug}" no longer offers ${family}` });
+      raiseNotice('projectNotice', { kind: 'error', message: uiText('notices').sharedLookNoFamily(slug, family) });
       return;
     }
     const lookDevelop = parsed.look.nodes.find((n) => n.kind === DEVELOP_KIND)?.develop ?? defaultDevelopParams();
@@ -7798,6 +8855,11 @@ export const useAppStore = create<AppState>((set, get) => {
       ...s.graph,
       nodes: s.graph.nodes.map((n) => (n.id === nodeId ? { ...n, develop: newDevelop, link: newLink } : n)),
     };
+    if (unwritableLook(after, 'shared look revert', primaryPath)) {
+      raiseNotice('projectNotice', { kind: 'error', message: uiText('notices').revertRejected });
+      return;
+    }
+    if (!isOpenDocument(openDoc)) return; // another photo opened meanwhile
     set({ graph: after, graphDirty: true });
     revalidateShaders(after);
     await get().saveGraph();
@@ -7805,7 +8867,7 @@ export const useAppStore = create<AppState>((set, get) => {
       seq: nextUndoSeq(),
       at: Date.now(),
       kind: 'sync',
-      label: `Revert ${family} to shared look`,
+      label: uiText('notices').undo.revertFamily(family),
       targets: [primaryPath],
       before: { [primaryPath]: before },
       after: { [primaryPath]: after },
@@ -7815,7 +8877,9 @@ export const useAppStore = create<AppState>((set, get) => {
   },
 
   async resetAllFamiliesToLook(nodeId) {
+    if (batchExportBlocks()) return;
     const s = get();
+    const openDoc = documentToken(s);
     const primaryPath = s.imagePath;
     if (!primaryPath || s.imageStatus !== 'ready') return;
     const project = s.project;
@@ -7825,7 +8889,7 @@ export const useAppStore = create<AppState>((set, get) => {
     const slug = node.link.look;
     const lookText = await window.silverbox.sharedLookRead(project.dir, slug);
     if (!lookText) {
-      raiseNotice('projectNotice', { kind: 'error', message: `shared look "${slug}" could not be read` });
+      raiseNotice('projectNotice', { kind: 'error', message: uiText('notices').sharedLookReadFailed(slug) });
       return;
     }
     let parsed: ParsedPreset;
@@ -7833,12 +8897,12 @@ export const useAppStore = create<AppState>((set, get) => {
       parsed = parsePresetFile(lookText);
     } catch (err) {
       console.warn(`shared look "${slug}" could not be parsed:`, err);
-      raiseNotice('projectNotice', { kind: 'error', message: `shared look "${slug}" is corrupt` });
+      raiseNotice('projectNotice', { kind: 'error', message: uiText('notices').sharedLookCorrupt(slug) });
       return;
     }
     const offeredFamilies = (parsed.includes ?? []).filter(isKnownFamilyId).filter(isDevelopFamily);
     if (offeredFamilies.length === 0) {
-      raiseNotice('projectNotice', { kind: 'error', message: `shared look "${slug}" offers no develop families` });
+      raiseNotice('projectNotice', { kind: 'error', message: uiText('notices').sharedLookNoFamilies(slug) });
       return;
     }
     const lookDevelop = parsed.look.nodes.find((n) => n.kind === DEVELOP_KIND)?.develop ?? defaultDevelopParams();
@@ -7851,6 +8915,11 @@ export const useAppStore = create<AppState>((set, get) => {
       ...s.graph,
       nodes: s.graph.nodes.map((n) => (n.id === nodeId ? { ...n, develop: newDevelop, link: newLink } : n)),
     };
+    if (unwritableLook(after, 'shared look revert', primaryPath)) {
+      raiseNotice('projectNotice', { kind: 'error', message: uiText('notices').revertRejected });
+      return;
+    }
+    if (!isOpenDocument(openDoc)) return; // another photo opened meanwhile
     set({ graph: after, graphDirty: true });
     revalidateShaders(after);
     await get().saveGraph();
@@ -7858,7 +8927,7 @@ export const useAppStore = create<AppState>((set, get) => {
       seq: nextUndoSeq(),
       at: Date.now(),
       kind: 'sync',
-      label: 'Reset all families to shared look',
+      label: uiText('notices').undo.resetToSharedLook,
       targets: [primaryPath],
       before: { [primaryPath]: before },
       after: { [primaryPath]: after },
@@ -7868,6 +8937,7 @@ export const useAppStore = create<AppState>((set, get) => {
   },
 
   async unlinkLook(nodeId) {
+    if (batchExportBlocks()) return;
     const s = get();
     const primaryPath = s.imagePath;
     if (!primaryPath || s.imageStatus !== 'ready') return;
@@ -7882,7 +8952,7 @@ export const useAppStore = create<AppState>((set, get) => {
       seq: nextUndoSeq(),
       at: Date.now(),
       kind: 'sync',
-      label: 'Unlink from shared look',
+      label: uiText('notices').undo.unlink,
       targets: [primaryPath],
       before: { [primaryPath]: before },
       after: { [primaryPath]: after },
@@ -7892,7 +8962,9 @@ export const useAppStore = create<AppState>((set, get) => {
   },
 
   async deleteSharedLook(slug) {
+    if (batchExportBlocks()) return;
     const s = get();
+    const openDoc = documentToken(s);
     const project = s.project;
     if (!project) return;
 
@@ -7904,7 +8976,7 @@ export const useAppStore = create<AppState>((set, get) => {
     // DeleteSharedLookUndoEntry's own doc comment.
     const lookText = await window.silverbox.sharedLookRead(project.dir, slug);
     if (lookText === null) {
-      raiseNotice('projectNotice', { kind: 'error', message: `shared look "${slug}" could not be read — nothing deleted` });
+      raiseNotice('projectNotice', { kind: 'error', message: uiText('notices').sharedLookNotDeleted(slug) });
       return;
     }
 
@@ -7915,7 +8987,7 @@ export const useAppStore = create<AppState>((set, get) => {
 
     for (const row of project.photos) {
       const photoPath = resolveProjectPath(project.dir, row.path);
-      const isOpen = photoPath === openPath && s.imageStatus === 'ready';
+      const isOpen = photoPath === openPath && s.imageStatus === 'ready' && isOpenDocument(openDoc);
 
       if (isOpen) {
         const node = s.graph.nodes.find((n) => n.kind === DEVELOP_KIND && n.link?.look === slug);
@@ -7930,6 +9002,7 @@ export const useAppStore = create<AppState>((set, get) => {
       }
 
       const lookPath = `${project.dir}/looks/${row.look}`;
+      using _turn = await lookTurn(lookPath);
       let existingText: string | null;
       try {
         existingText = await window.silverbox.readSidecar(lookPath);
@@ -7989,7 +9062,7 @@ export const useAppStore = create<AppState>((set, get) => {
       seq: nextUndoSeq(),
       at: Date.now(),
       kind: 'delete-shared-look',
-      label: `Delete shared look (${writtenTargets.length} follower${writtenTargets.length === 1 ? '' : 's'} unlinked)`,
+      label: uiText('notices').undo.deleteSharedLook(writtenTargets.length),
       projectDir: project.dir,
       slug,
       lookText,
@@ -8005,10 +9078,11 @@ export const useAppStore = create<AppState>((set, get) => {
       await get().refreshPlaylistStatus();
     }
 
-    const errorSuffix = errorCount > 0 ? ` (${errorCount} error${errorCount === 1 ? '' : 's'})` : '';
+    const t = uiText('notices');
+    const errorSuffix = errorCount > 0 ? t.errors(errorCount) : '';
     raiseNotice('projectNotice', {
       kind: errorCount > 0 ? 'error' : 'success',
-      message: `deleted shared look — ${writtenTargets.length} follower${writtenTargets.length === 1 ? '' : 's'} unlinked${errorSuffix}`,
+      message: `${t.sharedLookDeleted(writtenTargets.length)}${errorSuffix}`,
     });
   },
 
@@ -8021,12 +9095,14 @@ export const useAppStore = create<AppState>((set, get) => {
   },
 
   async publishToSharedLook(families) {
+    if (batchExportBlocks()) return;
     const s = get();
+    const openDoc = documentToken(s);
     const primaryPath = s.imagePath;
     if (!primaryPath || s.imageStatus !== 'ready') return; // UI gates the button on this — silent, same posture as every sibling shared-look action
     const project = s.project;
     if (!project) {
-      raiseNotice('projectNotice', { kind: 'error', message: 'no active project — nothing to publish' });
+      raiseNotice('projectNotice', { kind: 'error', message: uiText('notices').publishNoProject });
       return;
     }
 
@@ -8035,7 +9111,7 @@ export const useAppStore = create<AppState>((set, get) => {
     const scope = chainScope(s.graph, s.activeOutputId);
     const devNode = s.graph.nodes.find((n) => n.kind === DEVELOP_KIND && scope.has(n.id) && !!n.link);
     if (!devNode || !devNode.link) {
-      raiseNotice('projectNotice', { kind: 'error', message: 'no linked look on this photo — nothing to publish' });
+      raiseNotice('projectNotice', { kind: 'error', message: uiText('notices').publishNoLink });
       return;
     }
     const slug = devNode.link.look;
@@ -8043,13 +9119,13 @@ export const useAppStore = create<AppState>((set, get) => {
     // develop families only — same create-time guard createSharedLook uses.
     const developFamilies = families.filter(isDevelopFamily);
     if (developFamilies.length === 0) {
-      raiseNotice('projectNotice', { kind: 'error', message: 'publish needs at least one develop family checked' });
+      raiseNotice('projectNotice', { kind: 'error', message: uiText('notices').publishNeedsFamily });
       return;
     }
 
     const lookTextBefore = await window.silverbox.sharedLookRead(project.dir, slug);
     if (lookTextBefore === null) {
-      raiseNotice('projectNotice', { kind: 'error', message: `shared look "${slug}" could not be read — nothing published` });
+      raiseNotice('projectNotice', { kind: 'error', message: uiText('notices').publishReadFailed(slug) });
       return;
     }
     let parsedBefore: ParsedPreset;
@@ -8057,14 +9133,14 @@ export const useAppStore = create<AppState>((set, get) => {
       parsedBefore = parsePresetFile(lookTextBefore);
     } catch (err) {
       console.warn(`publishToSharedLook: shared look "${slug}" could not be parsed:`, err);
-      raiseNotice('projectNotice', { kind: 'error', message: `shared look "${slug}" is corrupt — nothing published` });
+      raiseNotice('projectNotice', { kind: 'error', message: uiText('notices').publishCorrupt(slug) });
       return;
     }
 
     // Semantic 3: flush the open photo's own pending autosave state FIRST —
     // writeGraphSaveSnapshot/flushPendingAutosave's own discipline, run
     // inline here since publish never navigates the primary away.
-    if (s.graphDirty) await get().saveGraph();
+    if (s.graphDirty && isOpenDocument(openDoc)) await get().saveGraph();
 
     // Build the new look body: `developFamilies` picked FROM the photo's
     // current develop values, onto the EXISTING look body as base — mirrors
@@ -8105,7 +9181,8 @@ export const useAppStore = create<AppState>((set, get) => {
 
     for (const row of project.photos) {
       const photoPath = resolveProjectPath(project.dir, row.path);
-      const isOpen = photoPath === primaryPath;
+      // (another photo opened meanwhile: the publisher is a file like any other)
+      const isOpen = photoPath === primaryPath && isOpenDocument(openDoc);
 
       if (isOpen) {
         // Semantic 5: the publisher re-follows every published family — its
@@ -8122,6 +9199,10 @@ export const useAppStore = create<AppState>((set, get) => {
           ...s.graph,
           nodes: s.graph.nodes.map((n) => (n.id === devNode.id ? { ...n, develop: newDevelop, link: newLink } : n)),
         };
+        if (unwritableLook(nextGraph, 'publishToSharedLook', photoPath)) {
+          errorCount++;
+          continue;
+        }
         before[photoPath] = structuredClone(s.graph);
         after[photoPath] = nextGraph;
         set({ graph: nextGraph, graphDirty: true });
@@ -8131,6 +9212,7 @@ export const useAppStore = create<AppState>((set, get) => {
       }
 
       const lookPath = `${project.dir}/looks/${row.look}`;
+      using _turn = await lookTurn(lookPath);
       let existingText: string | null;
       try {
         existingText = await window.silverbox.readSidecar(lookPath);
@@ -8165,6 +9247,10 @@ export const useAppStore = create<AppState>((set, get) => {
         ...parsedLook.graph,
         nodes: parsedLook.graph.nodes.map((n) => (n.id === node.id ? { ...n, develop: newDevelop, link: newLink } : n)),
       };
+      if (unwritableLook(nextGraph, 'publishToSharedLook', photoPath)) {
+        errorCount++;
+        continue;
+      }
       const content = serializeGraphDoc(
         nextGraph,
         parsedLook.source ?? null,
@@ -8191,7 +9277,7 @@ export const useAppStore = create<AppState>((set, get) => {
       seq: nextUndoSeq(),
       at: Date.now(),
       kind: 'publish',
-      label: `Publish "${parsedBefore.name}" → ${targets.length} photo${targets.length === 1 ? '' : 's'}`,
+      label: uiText('notices').undo.publish(parsedBefore.name, targets.length),
       projectDir: project.dir,
       slug,
       lookTextBefore,
@@ -8208,10 +9294,11 @@ export const useAppStore = create<AppState>((set, get) => {
     await get().refreshSharedLooks();
     await get().refreshPlaylistStatus();
 
-    const errorSuffix = errorCount > 0 ? ` (${errorCount} error${errorCount === 1 ? '' : 's'})` : '';
+    const t = uiText('notices');
+    const errorSuffix = errorCount > 0 ? t.errors(errorCount) : '';
     raiseNotice('projectNotice', {
       kind: errorCount > 0 ? 'error' : 'success',
-      message: `published "${parsedBefore.name}" — applied to ${targets.length} photo${targets.length === 1 ? '' : 's'}${errorSuffix}`,
+      message: `${t.published(parsedBefore.name, targets.length)}${errorSuffix}`,
     });
   },
 
@@ -8219,6 +9306,11 @@ export const useAppStore = create<AppState>((set, get) => {
   sharedLookHotReloadNotice: null,
 
   async handleSharedLooksChanged() {
+    if (batchExportBlocks()) {
+      // Review finding 1: run once after the batch (runDeferredSharedLookWork).
+      deferredSharedLookWork.sharedLooksChanged = true;
+      return;
+    }
     const project = get().project;
     if (!project) return;
     await get().refreshSharedLooks();
@@ -8242,11 +9334,12 @@ export const useAppStore = create<AppState>((set, get) => {
         continue;
       }
       if (text === cached) continue; // our own write's echo, or truly unchanged
-      await maybeDeferOrReMaterialize(slug, name, cached, text, `共通ルック「${name}」の外部編集`);
+      await maybeDeferOrReMaterialize(slug, name, cached, text, uiText('notices').undo.sharedLookEditedOutside(name));
     }
   },
 
   async reflectPendingSharedLook() {
+    if (batchExportBlocks()) return; // writes follower files (review finding 1)
     const pending = get().sharedLookHotReloadNotice;
     if (!pending || pending.kind !== 'pending') return;
     set({ sharedLookHotReloadNotice: null });
@@ -8285,7 +9378,8 @@ export const useAppStore = create<AppState>((set, get) => {
       }
       const scope = chainScope(s.graph, s.activeOutputId);
       const merged = mergeScopedLook(s.graph, parsed.look, new Set(parsed.includes.filter(isKnownFamilyId)), scope);
-      return { previewLook: mergeLookWithCurrentGeometry(s.graph, merged) };
+      // a result that would not render previews as nothing (applying it is refused too)
+      return { previewLook: lookFileError(merged) === null ? mergeLookWithCurrentGeometry(s.graph, merged) : null };
     });
   },
 
@@ -8295,7 +9389,7 @@ export const useAppStore = create<AppState>((set, get) => {
       if (!inputNode) return {};
       const geometry = clampGeometry(geo);
       return {
-        ...pushHistory(s, coalesceKey, { label: 'Edit crop / straighten' }),
+        ...pushHistory(s, coalesceKey, { label: uiText('notices').undo.editCrop }),
         graph: {
           ...s.graph,
           nodes: s.graph.nodes.map((n) => (n.id === inputNode.id ? { ...n, geometry } : n)),
@@ -8311,7 +9405,7 @@ export const useAppStore = create<AppState>((set, get) => {
       if (!inputNode) return {};
       const lens = clampLens(lensParams);
       return {
-        ...pushHistory(s, coalesceKey, { label: 'Edit lens correction' }),
+        ...pushHistory(s, coalesceKey, { label: uiText('notices').undo.editLens }),
         graph: {
           ...s.graph,
           nodes: s.graph.nodes.map((n) => (n.id === inputNode.id ? { ...n, lens } : n)),
@@ -8334,15 +9428,18 @@ export const useAppStore = create<AppState>((set, get) => {
   },
 
   async exportImage(path, opts) {
+    if (batchExportBlocks()) return;
     const { imagePath, fileName, renderer, imageStatus, exportStatus, activeOutputId } = get();
     if (!imagePath || !fileName || !renderer || imageStatus !== 'ready' || exportStatus === 'working') return;
     let target = path ?? null;
     if (!target) {
       const result = await window.silverbox.exportImageDialog(imagePath.replace(/\.[^.]+$/, '') + '.jpg');
       if (result.canceled) return;
+      // A batch may have started while the dialog was open; the open photo is then the batch's.
+      if (batchExportBlocks() || get().imagePath !== imagePath) return;
       target = result.path;
     }
-    set({ exportStatus: 'working', exportError: null, exportInfo: null });
+    set({ exportStatus: 'working', exportError: null, exportInfo: null, exportWarnings: [] });
     try {
       // Export honors the currently SELECTED output (named outputs, spec §6)
       // unless the caller overrides it — undefined = the doc's first, same
@@ -8351,9 +9448,10 @@ export const useAppStore = create<AppState>((set, get) => {
       set({
         exportStatus: 'idle',
         exportInfo: { width: result.width, height: result.height, bytes: result.bytes },
+        exportWarnings: result.warnings ?? [],
       });
     } catch (err) {
-      set({ exportStatus: 'error', exportError: err instanceof Error ? err.message : String(err) });
+      set({ exportStatus: 'error', exportError: errorText(err) });
     }
   },
 
@@ -8364,7 +9462,16 @@ export const useAppStore = create<AppState>((set, get) => {
     set({ exportDialogOpen: open });
   },
 
-  async exportSelectedOutputs(target, path, opts) {
+  rememberExportDefaults(values) {
+    const stored = get().settings.export;
+    if ((Object.keys(values) as (keyof ExportSettingsShape)[]).every((key) => stored[key] === values[key])) return;
+    get()
+      .updateSettings({ export: values })
+      .catch((err) => console.warn('the export defaults were not saved:', err));
+  },
+
+  async exportSelectedOutputs(target, path, opts, onStart) {
+    if (batchExportBlocks()) return;
     const { imagePath, fileName, graph, renderer, imageStatus, exportStatus, activeOutputId } = get();
     if (!imagePath || !fileName || !renderer || imageStatus !== 'ready' || exportStatus === 'working') return;
     const outputs = graph.nodes.filter((n) => n.kind === 'output');
@@ -8383,10 +9490,14 @@ export const useAppStore = create<AppState>((set, get) => {
     if (!basePath) {
       const result = await window.silverbox.exportImageDialog(imagePath.replace(/\.[^.]+$/, '') + '.jpg');
       if (result.canceled) return;
+      // A batch may have started while the dialog was open; the open photo is then the batch's.
+      if (batchExportBlocks() || get().imagePath !== imagePath) return;
       basePath = result.path;
     }
 
-    set({ exportStatus: 'working', exportError: null, exportInfo: null, exportBatchInfo: null });
+    set({ exportStatus: 'working', exportError: null, exportInfo: null, exportBatchInfo: null, exportWarnings: [] });
+    onStart?.();
+    const exportWarnings: string[] = [];
     try {
       const paths: string[] = [];
       const used = new Set<string>();
@@ -8402,20 +9513,212 @@ export const useAppStore = create<AppState>((set, get) => {
         let outPath = targets.length > 1 ? suffixExportPath(basePath, outputName(node)) : basePath;
         for (let n = 2; used.has(outPath); n++) outPath = suffixExportPath(basePath, `${outputName(node)}-${n}`);
         used.add(outPath);
-        last = await exportOnePath(outPath, node.id, opts);
+        // Every file comes from the photo and the document this export
+        // started with: an undo, or an open from the Finder, can change both
+        // between two files.
+        if (get().imagePath !== imagePath) throw new Error(uiText('notices').outputsInterrupted);
+        const { warnings = [], ...written } = await exportOnePath(outPath, node.id, opts, true, undefined, undefined, graph);
+        last = written;
         paths.push(outPath);
+        exportWarnings.push(...(targets.length > 1 ? warnings.map((w) => `${outputName(node)}: ${w}`) : warnings));
       }
       set({
         exportStatus: 'idle',
         exportInfo: last,
         exportBatchInfo: { count: paths.length, paths },
+        exportWarnings,
       });
     } catch (err) {
-      set({ exportStatus: 'error', exportError: err instanceof Error ? err.message : String(err) });
+      set({ exportStatus: 'error', exportError: errorText(err), exportWarnings });
+    }
+  },
+
+  batchExportPrecondition() {
+    const s = get();
+    return resolveBatchPrecondition({
+      photoCount: batchExportPhotoPaths(s.imagePath, s.filmstripSelection).length,
+      running: batchExportToken !== null,
+      imageLoading: s.imageStatus === 'loading',
+      exportBusy: s.exportStatus === 'working',
+      hasRenderer: s.renderer !== null,
+      graphDirty: s.graphDirty,
+      autosave: s.settings.autosaveSidecar,
+      saveBlockedReason: batchSaveBlockedReason(s),
+    });
+  },
+
+  async startBatchExport(opts) {
+    // Every await below (the destination check, the save) lets the store
+    // move on: an edit, a second start, a selection change. So the loop
+    // evaluates everything again after each one, and the lock is taken
+    // synchronously right after the last evaluation finds nothing left to
+    // await (review of FX1, defect A).
+    let checkedDirs: string[] | null = null;
+    let checks = 0;
+    let saved = false;
+    for (;;) {
+      const pre = get().batchExportPrecondition();
+      if (pre.kind === 'blocked' || pre.kind === 'cannot-save') return { started: false, precondition: pre };
+      if (saved && pre.kind !== 'ready') {
+        return { started: false, precondition: { kind: 'cannot-save', reason: uiText('notices').stillUnsaved } };
+      }
+      if (pre.kind === 'needs-save-confirmation' && !opts.saveFirst) return { started: false, precondition: pre };
+      // A5: a destination that takes no file fails every photo after its
+      // render — check each folder (main creates and removes a temp file)
+      // and do not start, before the save and before any render. Checked
+      // again only when the folders differ from the ones last checked.
+      const s = get();
+      const dirs = batchDestinationDirs(batchExportPhotoPaths(s.imagePath, s.filmstripSelection), opts.outDir);
+      if (checkedDirs === null || dirs.length !== checkedDirs.length || dirs.some((d, i) => d !== checkedDirs![i])) {
+        if (checks >= BATCH_DESTINATION_CHECKS) {
+          return {
+            started: false,
+            precondition: { kind: 'cannot-save', reason: uiText('notices').selectionKeptChanging },
+          };
+        }
+        checks++;
+        const unwritable = resolveDestinationCheck(await window.silverbox.exportCheckWritable(dirs), opts.outDir);
+        if (unwritable) return { started: false, precondition: unwritable };
+        checkedDirs = dirs;
+        continue;
+      }
+      if (pre.kind === 'ready') break;
+      // A3: autosave ON waits for the save, autosave OFF saves on the
+      // user's "保存して書き出す" — the same awaited saveGraph either way,
+      // then the doc must actually be clean before anything starts.
+      // saveGraph writes the graph as it is right now; an edit that lands
+      // while it writes is not in the file (saveGraph keeps the doc dirty
+      // for it), and the batch must not start over it.
+      const savedGraph = get().graph;
+      try {
+        await get().saveGraph();
+      } catch (err) {
+        const reason = uiText('notices').saveFailed(errorText(err));
+        return { started: false, precondition: { kind: 'cannot-save', reason } };
+      }
+      if (get().graph !== savedGraph) {
+        return {
+          started: false,
+          precondition: { kind: 'cannot-save', reason: uiText('notices').editedWhileSaving },
+        };
+      }
+      saved = true;
+    }
+
+    const token = Symbol('batch-export');
+    const start = get();
+    const photos = batchExportPhotoPaths(start.imagePath, start.filmstripSelection);
+    // Spec G9: the caller's format, else the stored export default ('jpeg'
+    // when never set — the `.jpg` output batches always had). Fixed for the
+    // whole run, like `opts`.
+    const format: ExportFormat = opts.format ?? start.settings.export.format ?? 'jpeg';
+    // A10: what comes back afterwards. Modes (crop, compare, …) do not.
+    const restore = {
+      imagePath: start.imagePath,
+      folderDir: start.folderDir,
+      folderEntries: start.folderEntries,
+      filmstripSelection: start.filmstripSelection,
+      filmstripSelectionAnchor: start.filmstripSelectionAnchor,
+      selectedNodeId: start.selectedNodeId,
+      activeOutputId: start.activeOutputId,
+      undoStack: start.undoStack,
+    };
+    const results: BatchExportPhotoResult[] = [];
+    let restoreError: string | null = null;
+    try {
+      // Take the lock synchronously, right after the last check (A11) —
+      // inside the try, so the finally below always releases it and the
+      // external-run suspension, whatever throws from here on.
+      batchExportToken = token;
+      setExternalRunsSuspended(true);
+      set({ batchExport: { running: true, total: photos.length, completed: 0, currentPath: null, cancelRequested: false, summary: null } });
+      opts.onStart?.();
+      for (const path of photos) {
+        // A7: cancel takes effect between photos only.
+        if (get().batchExport?.cancelRequested) {
+          results.push({ input: path, status: 'skipped', outputs: [], warnings: [], error: null });
+          continue;
+        }
+        set((s) => ({ batchExport: { ...s.batchExport!, currentPath: path } }));
+        results.push(await exportBatchPhoto(path, opts, format, token));
+        set((s) => ({ batchExport: { ...s.batchExport!, completed: s.batchExport!.completed + 1, currentPath: null } }));
+      }
+    } finally {
+      try {
+        if (restore.imagePath) {
+          await get().openImageByPath(restore.imagePath, { keepFolderContext: true, batchToken: token });
+          const s = get();
+          if (s.imagePath === restore.imagePath && s.imageStatus === 'ready') {
+            const ids = new Set(s.graph.nodes.map((n) => n.id));
+            set({
+              selectedNodeId: restore.selectedNodeId !== null && ids.has(restore.selectedNodeId) ? restore.selectedNodeId : null,
+              activeOutputId: restore.activeOutputId !== null && ids.has(restore.activeOutputId) ? restore.activeOutputId : null,
+            });
+          } else {
+            restoreError = uiText('notices').reopenFailed(restore.imagePath, s.imageError ?? uiText('notices').unknownError);
+          }
+        } else {
+          cancelAutosaveTimer();
+          set(emptyPhotoFields());
+        }
+      } catch (err) {
+        restoreError = uiText('notices').reopenFailed(`${restore.imagePath}`, errorText(err));
+      } finally {
+        // Always: the list and selection come back, and the undo stack loses
+        // whatever the batch's profile-curve swaps pushed (A10, "undo は増えない").
+        withBatchSetBypass(() =>
+          set({
+            folderDir: restore.folderDir,
+            // The batch never changes the list; a refresh that was under way when it started (a
+            // photo just added) may have replaced it meanwhile, and that one is right.
+            folderEntries: get().folderDir === restore.folderDir ? get().folderEntries : restore.folderEntries,
+            filmstripSelection: restore.filmstripSelection,
+            filmstripSelectionAnchor: restore.filmstripSelectionAnchor,
+            undoStack: restore.undoStack,
+          })
+        );
+        batchExportToken = null;
+        setExternalRunsSuspended(false);
+        for (let i = results.length; i < photos.length; i++) {
+          // only reachable if the loop itself threw — report the rest honestly
+          results.push({ input: photos[i]!, status: 'failed', outputs: [], warnings: [], error: uiText('notices').batchStopped });
+        }
+        const summary = summarizeBatchResults(results, results.some((r) => r.status === 'skipped'), restoreError);
+        set((s) => ({ batchExport: { ...(s.batchExport ?? { total: photos.length, completed: photos.length, cancelRequested: false }), running: false, currentPath: null, summary } }));
+        if (restoreError) raiseNotice('projectNotice', { kind: 'error', message: restoreError });
+        // Review finding 1: the shared-look updates the batch put off.
+        try {
+          await runDeferredSharedLookWork();
+        } catch (err) {
+          console.warn('shared-look update after the batch export failed:', err);
+        }
+      }
+    }
+    return { started: true, summary: get().batchExport!.summary! };
+  },
+
+  cancelBatchExport() {
+    set((s) => (s.batchExport?.running ? { batchExport: { ...s.batchExport, cancelRequested: true } } : {}));
+  },
+
+  clearBatchExport() {
+    set((s) => (s.batchExport && !s.batchExport.running ? { batchExport: null } : {}));
+  },
+
+  async runCliLookHash(job, onResult) {
+    for (const input of job.looks) {
+      try {
+        const text = new TextDecoder().decode(await window.silverbox.readFile(input));
+        const r = await lookHashOfFile(text);
+        onResult('error' in r ? { input, error: r.error } : { input, lookHash: r.hash });
+      } catch (err) {
+        onResult({ input, error: err instanceof Error ? err.message : String(err) });
+      }
     }
   },
 
   async runCliRender(job, onResult) {
+    if (job.mode === 'look-hash') return get().runCliLookHash(job, onResult);
     for (const input of job.images) {
       const startedAt = Date.now();
       try {
@@ -8486,6 +9789,13 @@ export const useAppStore = create<AppState>((set, get) => {
         if (get().imageStatus !== 'ready') {
           throw new Error(get().imageError ?? `failed to open ${openTarget}`);
         }
+        // Same detection as the batch export (review finding 2), reported as
+        // warnings: the CLI keeps rendering such a photo, exit code unchanged.
+        const cliWarnings: string[] = [];
+        const unreadable = lookGraphText === null && job.preset === null ? unreadableLookReason(get()) : null;
+        if (unreadable !== null) cliWarnings.push(`look file could not be read — rendered with the default look (${unreadable})`);
+        const cliNotice = get().sharedLookHotReloadNotice;
+        const missingSharedLook = cliNotice?.kind === 'missing' ? cliNotice.slug : null;
 
         if (lookGraphText !== null) {
           // Full graph replace (geometry included) — the same "this text IS
@@ -8518,6 +9828,10 @@ export const useAppStore = create<AppState>((set, get) => {
         // Awaited HERE (after openImageByPath, the lookGraphText full-graph
         // replace, and any --preset apply above — whichever of those actually
         // set the FINAL develop.profile.dcpPath this render should use).
+        // Spec H2: the look hash is of the document as it stands here, before
+        // the refresh's profile-curve swap (which a CLI run never saves), so
+        // a look-file render carries what `--look-hash` prints for that file.
+        const lookDoc = get().graph;
         await get().refreshDcpProfile();
         // Same one-shot reasoning for stage base-2's fix ②: 'acrlook' mode
         // (if the final doc's profile.source names it — e.g. an explicit
@@ -8526,6 +9840,15 @@ export const useAppStore = create<AppState>((set, get) => {
         // deliberately NOT called — see its own doc comment (5-scene
         // validation showed a regression; left implemented but dormant).
         await get().refreshAcrLook();
+        cliWarnings.push(...profileAndLinkWarnings(missingSharedLook));
+        // LUT / image-node / custom-shader files in the render worker before
+        // the render (review finding 3) — the same wait as the batch export.
+        const cliImage = get().image;
+        cliWarnings.push(
+          ...(await prepareReferencedFiles(() => {
+            if (get().image !== cliImage) throw new Error('the photo changed while its files were loading');
+          }))
+        );
 
         const outputs = get().graph.nodes.filter((n) => n.kind === 'output');
         const targets =
@@ -8543,7 +9866,7 @@ export const useAppStore = create<AppState>((set, get) => {
         // The PHOTO's own basename (openTarget), not the look-file argument's
         // — a look-file render must produce the exact same output filename
         // an equivalent --project image render of the same photo would.
-        const basePath = cliOutputPath(openTarget, job.outDir);
+        const basePath = cliOutputPath(openTarget, job.outDir, job.format);
         const used = new Set<string>();
         for (const node of targets) {
           // same disambiguation as exportSelectedOutputs: single target keeps
@@ -8560,9 +9883,13 @@ export const useAppStore = create<AppState>((set, get) => {
               maxDim: job.maxDim,
               metadata: job.metadata,
               colorSpace: job.colorSpace,
+              sharpen: job.sharpen,
             },
-            job.allowExternal
+            job.allowExternal,
+            undefined,
+            lookDoc
           );
+          const warnings = [...cliWarnings, ...(result.warnings ?? [])];
           onResult({
             input,
             output: outPath,
@@ -8570,7 +9897,8 @@ export const useAppStore = create<AppState>((set, get) => {
             height: result.height,
             bytes: result.bytes,
             ms: Date.now() - startedAt,
-            ...(result.warnings ? { warnings: result.warnings } : {}),
+            ...(warnings.length > 0 ? { warnings } : {}),
+            ...(result.reproduction ? { reproduction: result.reproduction } : {}),
           });
         }
       } catch (err) {
@@ -8832,6 +10160,7 @@ export const useAppStore = create<AppState>((set, get) => {
   },
 
   async exportLut(path) {
+    if (batchExportBlocks()) return;
     const { imagePath, fileName, graph, wbModel, imageStatus, exportStatus, activeOutputId } = get();
     if (!imagePath || !fileName || imageStatus !== 'ready' || exportStatus === 'working') return;
     let basePath = path ?? null;
@@ -8859,17 +10188,19 @@ export const useAppStore = create<AppState>((set, get) => {
       });
       set({ exportStatus: 'idle', exportLutInfo: { count: result.paths.length, paths: result.paths, skipped } });
     } catch (err) {
-      set({ exportStatus: 'error', exportError: err instanceof Error ? err.message : String(err) });
+      set({ exportStatus: 'error', exportError: errorText(err) });
     }
   },
 
   async setRating(rating, lookPath) {
+    if (batchExportBlocks()) return;
     const s = get();
     const next = sanitizeRating(rating);
     if (lookPath === undefined || lookPath === s.currentLookPath) {
       // The CANVAS photo: update the live in-memory state and let the
       // ordinary autosave/⌘S pipeline persist it.
-      if (!s.imagePath) return; // no image open: nothing to rate, and no sidecar to eventually write it to
+      const photo = documentPhoto(s);
+      if (!photo) return; // no image open: nothing to rate, and no sidecar to eventually write it to
       if (next === s.sidecarRating) return; // e.g. pressing the same star twice — nothing changed, nothing to save
       // Global-undo (docs/brief-bank/global-undo.md, decision 2): rating IS
       // in the undoable scope now — pushes a 'rating' entry onto the SAME
@@ -8883,8 +10214,8 @@ export const useAppStore = create<AppState>((set, get) => {
         seq: nextUndoSeq(),
         at: Date.now(),
         kind: 'rating',
-        label: `Set rating to ${next}`,
-        target: s.imagePath,
+        label: uiText('notices').undo.setRating(next),
+        target: photo.imagePath,
         before: s.sidecarRating,
       };
       set((st) => ({ sidecarRating: next, graphDirty: true, undoStack: pushUndoEntry(st.undoStack, entry) }));
@@ -8897,6 +10228,7 @@ export const useAppStore = create<AppState>((set, get) => {
     const ownerRow = project?.photos.find((p) => `${project.dir}/looks/${p.look}` === lookPath);
     const ownerPhotoPath = project && ownerRow ? resolveProjectPath(project.dir, ownerRow.path) : null;
 
+    using _turn = await lookTurn(lookPath);
     let existingText: string | null = null;
     try {
       existingText = await window.silverbox.readSidecar(lookPath);
@@ -8937,7 +10269,7 @@ export const useAppStore = create<AppState>((set, get) => {
         seq: nextUndoSeq(),
         at: Date.now(),
         kind: 'rating',
-        label: `Set rating to ${next}`,
+        label: uiText('notices').undo.setRating(next),
         target: ownerPhotoPath,
         before,
         after: next,
@@ -8947,6 +10279,7 @@ export const useAppStore = create<AppState>((set, get) => {
   },
 
   async setFlag(lookPath, flag) {
+    if (batchExportBlocks()) return;
     const next = sanitizeFlag(flag ?? undefined) ?? null;
     // The CANVAS photo (today's only caller — App.tsx's p/x/u keys): update
     // the live in-memory state and let the ordinary autosave/⌘S pipeline
@@ -8958,7 +10291,8 @@ export const useAppStore = create<AppState>((set, get) => {
     if (lookPath === get().currentLookPath) {
       const s = get();
       if (next === s.sidecarFlag) return; // no-op, nothing to save
-      if (!s.imagePath) {
+      const photo = documentPhoto(s);
+      if (!photo) {
         // Defensive only: currentLookPath implies an open photo in every real
         // caller, but without one there's no `target` to tag the entry with.
         set({ sidecarFlag: next, graphDirty: true });
@@ -8968,8 +10302,8 @@ export const useAppStore = create<AppState>((set, get) => {
         seq: nextUndoSeq(),
         at: Date.now(),
         kind: 'flag',
-        label: next === 'pick' ? 'Pick' : next === 'reject' ? 'Reject' : 'Unflag',
-        target: s.imagePath,
+        label: flagUndoLabel(next),
+        target: photo.imagePath,
         before: s.sidecarFlag,
       };
       set((st) => ({ sidecarFlag: next, graphDirty: true, undoStack: pushUndoEntry(st.undoStack, entry) }));
@@ -8990,6 +10324,7 @@ export const useAppStore = create<AppState>((set, get) => {
     const ownerRow = project?.photos.find((p) => `${project.dir}/looks/${p.look}` === lookPath);
     const ownerPhotoPath = project && ownerRow ? resolveProjectPath(project.dir, ownerRow.path) : null;
 
+    using _turn = await lookTurn(lookPath);
     let existingText: string | null = null;
     try {
       existingText = await window.silverbox.readSidecar(lookPath);
@@ -9033,7 +10368,7 @@ export const useAppStore = create<AppState>((set, get) => {
         seq: nextUndoSeq(),
         at: Date.now(),
         kind: 'flag',
-        label: next === 'pick' ? 'Pick' : next === 'reject' ? 'Reject' : 'Unflag',
+        label: flagUndoLabel(next),
         target: ownerPhotoPath,
         before,
         after: next,
@@ -9043,10 +10378,12 @@ export const useAppStore = create<AppState>((set, get) => {
   },
 
   setFilmstripSelection(paths) {
+    if (batchExportBlocks()) return;
     set((s) => ({ filmstripSelection: Array.from(new Set(paths.filter((p) => p !== s.imagePath))) }));
   },
 
   toggleFilmstripSelection(path) {
+    if (batchExportBlocks()) return;
     set((s) => {
       if (path === s.imagePath) return {}; // the primary can't be toggled out — see this field's own doc comment
       const has = s.filmstripSelection.includes(path);
@@ -9055,10 +10392,12 @@ export const useAppStore = create<AppState>((set, get) => {
   },
 
   setFilmstripSelectionAnchor(path) {
+    if (batchExportBlocks()) return;
     set({ filmstripSelectionAnchor: path });
   },
 
   rangeSelectFilmstrip(path, order) {
+    if (batchExportBlocks()) return;
     set((s) => {
       const anchor = s.filmstripSelectionAnchor ?? s.imagePath;
       const anchorIndex = anchor ? order.indexOf(anchor) : -1;
@@ -9079,7 +10418,9 @@ export const useAppStore = create<AppState>((set, get) => {
   },
 
   async applyPresetToSelection(slug) {
+    if (batchExportBlocks()) return;
     const s = get();
+    const openDoc = documentToken(s);
     const primaryPath = s.imagePath;
     if (!primaryPath || s.imageStatus !== 'ready') return;
     const project = s.project;
@@ -9132,9 +10473,14 @@ export const useAppStore = create<AppState>((set, get) => {
       families,
       primaryScope
     );
-    for (const fam of primarySkipped) skippedByFamily[fam] = (skippedByFamily[fam] ?? 0) + 1;
-    before[primaryPath] = structuredClone(s.graph);
-    after[primaryPath] = primaryAfter;
+    const primaryRejected = unwritableLook(primaryAfter, 'applyPresetToSelection', primaryPath);
+    if (primaryRejected) {
+      errorCount++;
+    } else {
+      for (const fam of primarySkipped) skippedByFamily[fam] = (skippedByFamily[fam] ?? 0) + 1;
+      before[primaryPath] = structuredClone(s.graph);
+      after[primaryPath] = primaryAfter;
+    }
 
     // --- Secondaries: the shared read-existing/seed-if-absent/merge/write
     // loop this file's batch writers all follow, with the preset's OWN
@@ -9146,6 +10492,7 @@ export const useAppStore = create<AppState>((set, get) => {
         continue;
       }
       const lookPath = `${project.dir}/looks/${row.look}`;
+      using _turn = await lookTurn(lookPath);
       let existingText: string | null = null;
       try {
         existingText = await window.silverbox.readSidecar(lookPath);
@@ -9228,6 +10575,10 @@ export const useAppStore = create<AppState>((set, get) => {
       // isn't open, so there's no live activeOutputId for it).
       const targetScope = chainScope(baseGraph, null);
       const { merged: mergedGraph, skipped } = mergeFamiliesWithSkipDetection(baseGraph, parsed.look, families, targetScope);
+      if (unwritableLook(mergedGraph, 'applyPresetToSelection', photoPath)) {
+        errorCount++;
+        continue;
+      }
       for (const fam of skipped) skippedByFamily[fam] = (skippedByFamily[fam] ?? 0) + 1;
       const content = serializeGraphDoc(
         mergedGraph,
@@ -9254,36 +10605,45 @@ export const useAppStore = create<AppState>((set, get) => {
     // (flush discipline — see this action's own doc comment): the preset
     // applies TO the primary too, so its look file must land on disk now,
     // not 1000ms later on the ordinary autosave debounce.
-    set({ graph: primaryAfter, graphDirty: true });
-    revalidateShaders(primaryAfter);
-    await get().saveGraph();
+    if (!primaryRejected && !isOpenDocument(openDoc)) {
+      // another photo opened meanwhile: this result is not for its graph
+      delete before[primaryPath];
+      delete after[primaryPath];
+      errorCount++;
+    } else if (!primaryRejected) {
+      set({ graph: primaryAfter, graphDirty: true });
+      revalidateShaders(primaryAfter);
+      await get().saveGraph();
+    }
 
     const writtenTargets = Object.keys(after);
     const entry: SyncUndoEntry = {
       seq: nextUndoSeq(),
       at: Date.now(),
       kind: 'sync',
-      label: `Apply "${parsed.name}" to ${writtenTargets.length} look${writtenTargets.length === 1 ? '' : 's'}`,
+      label: uiText('notices').undo.applyPresetTo(parsed.name, writtenTargets.length),
       targets: writtenTargets,
       before,
       after,
     };
-    set((st) => ({ undoStack: pushUndoEntry(st.undoStack, entry) }));
+    if (writtenTargets.length > 0) set((st) => ({ undoStack: pushUndoEntry(st.undoStack, entry) }));
     // Develop-aware filmstrip thumbnails (semantic 3's apply-preset-to-
     // selection trigger).
     get().bumpLookVersion(writtenTargets);
     await get().refreshPlaylistStatus();
 
-    const skipParts = Object.entries(skippedByFamily).map(([fam, n]) => `${fam} on ${n} (incompatible chain)`);
-    const skipSuffix = skipParts.length > 0 ? `; skipped ${skipParts.join(', ')}` : '';
-    const errorSuffix = errorCount > 0 ? ` (${errorCount} error${errorCount === 1 ? '' : 's'})` : '';
+    const t = uiText('notices');
+    const skipParts = Object.entries(skippedByFamily).map(([fam, n]) => t.incompatibleFamily(fam, n));
+    const skipSuffix = skipParts.length > 0 ? t.skipped(skipParts.join(t.separator)) : '';
+    const errorSuffix = errorCount > 0 ? t.errors(errorCount) : '';
     raiseNotice('projectNotice', {
       kind: errorCount > 0 ? 'error' : 'success',
-      message: `applied "${parsed.name}" to ${writtenTargets.length} photo${writtenTargets.length === 1 ? '' : 's'}${skipSuffix}${errorSuffix}`,
+      message: `${t.presetApplied(parsed.name, writtenTargets.length)}${skipSuffix}${errorSuffix}`,
     });
   },
 
   async removeFromProject(paths) {
+    if (batchExportBlocks()) return;
     const s = get();
     const project = s.project;
     if (!project || paths.length === 0) return;
@@ -9300,7 +10660,7 @@ export const useAppStore = create<AppState>((set, get) => {
       seq: nextUndoSeq(),
       at: Date.now(),
       kind: 'remove-photos',
-      label: `Remove ${removed.length} photo${removed.length === 1 ? '' : 's'} from project`,
+      label: uiText('notices').undo.removePhotos(removed.length),
       projectDir: project.dir,
       removed,
     };
@@ -9337,16 +10697,16 @@ export const useAppStore = create<AppState>((set, get) => {
         // Nothing left on the playlist — fall to the empty state (the
         // project stays active, just with nothing open; openImageByPath's
         // own flush-on-switch precedent doesn't apply here since we're not
-        // opening anything, so flush explicitly first).
-        await flushPendingAutosave(get());
-        cancelAutosaveTimer();
-        set(emptyPhotoFields());
+        // opening anything; closeOpenPhoto flushes first).
+        await closeOpenPhoto();
       }
     }
     await get().refreshPlaylistStatus();
   },
 
   async saveGraph() {
+    if (batchExportBlocks()) return; // ⌘S and the autosave timer alike — the batch saves BEFORE it takes the lock
+    if (lookMove) await lookMove;
     // an explicit save (⌘S, or autosave's own timer firing) always cancels
     // any still-pending autosave — nothing left to race it afterward
     cancelAutosaveTimer();
@@ -9355,26 +10715,21 @@ export const useAppStore = create<AppState>((set, get) => {
     // as long as it needs without reading `get()` again.
     const snapshot = captureGraphSaveSnapshot(get());
     if (!snapshot) return;
-    // Epoch token, same reasoning as flushPendingAutosave's own: `imagePath`
-    // equality alone can't tell "still this save" apart from "a LATER
-    // reopen of the same path" (e.g. ⌘S, then immediately reopening the
-    // SAME photo before this write resolves — imagePath reads the same
-    // either way).
-    const epochAtCapture = OpenSession.currentEpoch();
     const result = await writeGraphSaveSnapshot(snapshot);
     // A photo switch racing this exact await (⌘S, then immediately clicking
     // another filmstrip photo before the write resolves) must not stomp the
     // NEW photo's state with THIS photo's bookkeeping — same guard
     // flushPendingAutosave uses. The disk write already happened either way.
-    if (OpenSession.currentEpoch() !== epochAtCapture) return;
-    if (get().imagePath !== snapshot.imagePath) return;
+    if (!isOpenDocument(snapshot.document)) return;
     // Record exactly what we just wrote (hot-reload's self-write-suppression
     // baseline) and clear any hot-reload notice: our edits just overwrote
     // disk, resolving whatever pending/malformed conflict was showing (see
     // AppState.sidecarHotReloadNotice's doc comment). The fs-watch echo of
     // THIS write will read back identical text and be ignored silently.
+    // An edit made while the write was in flight is not in the file, so the
+    // doc stays dirty for it — its own autosave (or the next ⌘S) writes it.
     set({
-      graphDirty: false,
+      graphDirty: savedDocIsCurrent(get(), snapshot) ? false : get().graphDirty,
       sidecarCreatedAt: result.createdAt,
       sidecarFingerprint: result.fingerprint,
       sidecarPhotoAtOpen: result.photo,
@@ -9384,16 +10739,19 @@ export const useAppStore = create<AppState>((set, get) => {
   },
 
   async importLegacySidecar() {
+    if (batchExportBlocks()) return;
     const { legacySidecarImportNotice, imagePath, image, project } = get();
     if (!legacySidecarImportNotice || !imagePath || !image || !project) return;
     if (legacySidecarImportNotice.imagePath !== imagePath) return; // stale offer — a different image is open now
+    const openDoc = documentToken(get());
     let text: string | null;
     try {
       text = await window.silverbox.readSidecar(legacySidecarImportNotice.sidecarPath);
     } catch (err) {
-      set({ sidecarNotice: `could not import legacy sidecar: ${err instanceof Error ? err.message : String(err)}` });
+      set({ sidecarNotice: uiText('notices').legacyImportFailed(errorText(err)) });
       return;
     }
+    if (!isOpenDocument(openDoc)) return; // another photo opened meanwhile
     if (text === null) {
       // vanished since the offer was made — nothing to import anymore
       set({ legacySidecarImportNotice: null });
@@ -9401,18 +10759,21 @@ export const useAppStore = create<AppState>((set, get) => {
     }
     try {
       const content = await buildImportedLookContent(project, imagePath, text, { width: image.width, height: image.height });
-      await window.silverbox.writeSidecar(legacySidecarImportNotice.lookPath, content);
+      const { lookPath } = legacySidecarImportNotice;
+      await queueLookSave(lookPath, () => window.silverbox.writeSidecar(lookPath, content));
+      if (!isOpenDocument(openDoc)) return; // the look is in place for that photo's next open
       set({ legacySidecarImportNotice: null });
       // Re-open exactly like any other open: the just-written look is now
       // there to be found, so this reuses the normal read path (and its
       // usedSidecar/seedDefaultLook semantics) instead of duplicating it.
       await get().openImageByPath(imagePath, { keepFolderContext: true });
     } catch (err) {
-      set({ sidecarNotice: `legacy sidecar is unreadable, nothing imported: ${err instanceof Error ? err.message : String(err)}` });
+      set({ sidecarNotice: uiText('notices').legacyUnreadable(errorText(err)) });
     }
   },
 
   async importSidecarsFromFolder(dir) {
+    if (batchExportBlocks()) return { imported: 0, skippedExisting: 0, skippedUnreadable: 0 };
     const project = await ensureActiveProject();
     let sidecarPaths: string[];
     try {
@@ -9420,7 +10781,7 @@ export const useAppStore = create<AppState>((set, get) => {
     } catch (err) {
       raiseNotice('projectNotice', {
         kind: 'error',
-        message: `could not read ${dir}: ${err instanceof Error ? err.message : String(err)}`,
+        message: uiText('notices').folderReadFailed(dir, errorText(err)),
       });
       return { imported: 0, skippedExisting: 0, skippedUnreadable: 0 };
     }
@@ -9460,7 +10821,8 @@ export const useAppStore = create<AppState>((set, get) => {
         continue;
       }
       const look = deriveLookName(imagePath, byAbsPath);
-      await window.silverbox.writeSidecar(`${project.dir}/looks/${look}`, content);
+      const lookPath = `${project.dir}/looks/${look}`;
+      await queueLookSave(lookPath, () => window.silverbox.writeSidecar(lookPath, content));
       byAbsPath.set(imagePath, look);
       photos = [...photos, { path: relativizeProjectPath(project.dir, imagePath), look }];
       imported++;
@@ -9472,7 +10834,7 @@ export const useAppStore = create<AppState>((set, get) => {
     // stay on screen forever.
     raiseNotice('projectNotice', {
       kind: skippedUnreadable > 0 ? 'error' : 'success',
-      message: `imported ${imported} look${imported === 1 ? '' : 's'} (${skippedExisting} skipped: already in project, ${skippedUnreadable} unreadable)`,
+      message: uiText('notices').looksImported(imported, skippedExisting, skippedUnreadable),
     });
     // NG3 fix pack: one shared refresh (folderEntries repaint + the
     // CURRENT photo's own missing check), not another one-off
@@ -9482,12 +10844,14 @@ export const useAppStore = create<AppState>((set, get) => {
   },
 
   async relinkPhoto(playlistIndex, newPath, force = false) {
+    if (batchExportBlocks()) return 'error';
     const project = get().project;
     const row = project?.photos[playlistIndex];
     if (!project || !row) return 'error';
     const newFingerprint = await computeFingerprintCached(newPath);
     if (newFingerprint === null) return 'error'; // the candidate file itself is unreadable
     const lookPath = `${project.dir}/looks/${row.look}`;
+    using _turn = await lookTurn(lookPath);
     let existingText: string | null = null;
     try {
       existingText = await window.silverbox.readSidecar(lookPath);
@@ -9506,7 +10870,7 @@ export const useAppStore = create<AppState>((set, get) => {
       raiseNotice('relinkMismatchNotice', {
         playlistIndex,
         newPath,
-        message: `${newPath.split('/').pop() ?? newPath}: fingerprint differs — relink anyway?`,
+        message: uiText('notices').relinkMismatch(newPath.split('/').pop() ?? newPath),
       });
       return 'mismatch';
     }
@@ -9539,12 +10903,14 @@ export const useAppStore = create<AppState>((set, get) => {
   },
 
   async scanFolderForRelink(playlistIndex, dir) {
+    if (batchExportBlocks()) return 'error';
     const project = get().project;
     const row = project?.photos[playlistIndex];
     if (!project || !row) return 'error';
     const lookPath = `${project.dir}/looks/${row.look}`;
     let expectedFingerprint: string | null = null;
     try {
+      await lookSavesSettled(lookPath);
       const text = await window.silverbox.readSidecar(lookPath);
       if (text !== null) expectedFingerprint = parseGraphDoc(text).fingerprint ?? null;
     } catch (err) {
@@ -9556,7 +10922,7 @@ export const useAppStore = create<AppState>((set, get) => {
     const basenameHint = row.path.split('/').pop() ?? row.path;
     const candidate = await window.silverbox.scanFolderForRelink(dir, basenameHint, expectedFingerprint);
     if (candidate === null) {
-      raiseNotice('projectNotice', { kind: 'error', message: `no matching photo found in ${dir}` });
+      raiseNotice('projectNotice', { kind: 'error', message: uiText('notices').relinkNotFound(dir) });
       return 'no-match';
     }
     // main already did whatever verification is possible this round trip —
@@ -9566,6 +10932,7 @@ export const useAppStore = create<AppState>((set, get) => {
   },
 
   async saveQuickProjectAs(destDir) {
+    if (batchExportBlocks()) return { ok: false, message: uiText('notices').batchRunning };
     const project = get().project;
     // Per-launch quick project (item A): `settings.quickProjectDir` is now a
     // ROOT, never equal to any real project's own `dir` (including the
@@ -9575,13 +10942,37 @@ export const useAppStore = create<AppState>((set, get) => {
     // exact-pin case.
     const quickDir = window.silverbox.testFlags.projectDirOverride ?? get().quickSessionDir;
     if (!project || !quickDir || project.dir !== quickDir) {
-      return { ok: false, message: 'only the Quick project can be saved as a new project' };
+      return { ok: false, message: uiText('notices').onlyQuickProject };
     }
     const normalize = (p: string) => p.replace(/\/+$/, '');
     if (normalize(destDir) === normalize(quickDir) || normalize(destDir).startsWith(`${normalize(quickDir)}/`)) {
-      return { ok: false, message: 'destination cannot be inside the Quick project' };
+      return { ok: false, message: uiText('notices').destinationInsideQuick };
     }
     const lookNames = project.photos.map((p) => p.look);
+    const lookPrefix = `${project.dir}/looks/`;
+    // A photo still loading would read its look from the place the files are
+    // leaving: stop it, and open it again below.
+    if (get().imageStatus === 'loading') new OpenSession('');
+    const reopenStopped = (): void => {
+      const { imageStatus, imagePath } = get();
+      if (imageStatus === 'loading' && imagePath) void get().openImageByPath(imagePath, { keepFolderContext: true });
+    };
+    // Everything asked to be saved so far must be in the files before they
+    // move; what is asked for from here on waits, and goes to the new place.
+    let moveDone!: () => void;
+    lookMove = new Promise((resolve) => (moveDone = resolve));
+    const endMove = (): void => {
+      lookMove = null;
+      moveDone();
+    };
+    try {
+      await flushPendingAutosave(get());
+    } catch (err) {
+      endMove();
+      reopenStopped();
+      return { ok: false, message: uiText('notices').saveBeforeMoveFailed(errorText(err)) };
+    }
+    await Promise.all(lookNames.map((name) => lookSavesSettled(lookPrefix + name)));
     let moveResult: MoveProjectFilesResult;
     try {
       moveResult = await window.silverbox.moveProjectFiles(project.dir, destDir, lookNames);
@@ -9591,7 +10982,9 @@ export const useAppStore = create<AppState>((set, get) => {
       // own doc comment) — this catch is left for something batch-level
       // (destDir itself unwritable, an IPC-layer failure, …), which really
       // does mean nothing moved and nothing should be touched here.
-      return { ok: false, message: `could not move project files: ${err instanceof Error ? err.message : String(err)}` };
+      endMove();
+      reopenStopped();
+      return { ok: false, message: uiText('notices').moveFailed(errorText(err)) };
     }
     // NG fix pack (CRITICAL — "Save as project… fails and fails SILENTLY"):
     // a row whose look had NO file to move (`missingLook`, an opened-but-
@@ -9607,17 +11000,21 @@ export const useAppStore = create<AppState>((set, get) => {
       look: p.look,
     }));
     const name = destDir.split('/').filter((s) => s.length > 0).pop() || 'Project';
-    // NOT a flush site: the currently open PHOTO never changes here (only
-    // which project/directory owns it, already moved on disk by
-    // moveProjectFiles above) — a dirty in-memory edit stays graphDirty:true
-    // and gets picked up by the next real save (⌘S, or the next edit
-    // re-arming the debounce) against the repointed currentLookPath below.
-    // Canceling here only prevents the OLD timer from firing against the
-    // now-moved (soon target of a stale write) path in the gap before
-    // currentLookPath is repointed a few lines down.
-    cancelAutosaveTimer();
+    // The currently open PHOTO never changes here, only the directory its
+    // look lives in: repoint currentLookPath/the hot-reload watch at its NEW
+    // home (same filename, new project dir) in the same step as `project`, so
+    // that no save sees one without the other. Skipped when THIS row is one
+    // that failed to move — its look is still at the OLD path, which is where
+    // currentLookPath already points. An edit autosave does not save (it is
+    // off) stays dirty and is saved to the new place.
     const newProject: ActiveProject = { dir: destDir, name, photos: newPhotos, unknown: null };
-    set({ project: newProject, folderDir: destDir });
+    const curLookPath = get().currentLookPath;
+    const curLookName = curLookPath?.startsWith(lookPrefix) ? curLookPath.slice(lookPrefix.length) : null;
+    const newLookPath = curLookName !== null && !failedNames.has(curLookName) ? `${destDir}/looks/${curLookName}` : null;
+    set({ project: newProject, folderDir: destDir, ...(newLookPath ? { currentLookPath: newLookPath } : {}) });
+    endMove();
+    if (newLookPath) void window.silverbox.watchSidecar(newLookPath);
+    reopenStopped();
     // Quick's OWN manifest is no longer covered by the debounced playlist-
     // save subscriber (bottom of this file) once `project` points elsewhere
     // — written here, immediately, rather than left stale on disk. Rows that
@@ -9632,34 +11029,19 @@ export const useAppStore = create<AppState>((set, get) => {
     await window.silverbox.writeProjectManifest(quickDir, serializeProjectManifest(remainingQuick));
     // NG3 fix pack: shared refresh, see refreshPlaylistStatus's doc comment.
     await get().refreshPlaylistStatus();
-    // The currently open photo's look lived at `<quickDir>/looks/<name>` —
-    // repoint currentLookPath/the hot-reload watch at its NEW home (same
-    // filename, new project dir) so the open session isn't left watching a
-    // path that no longer exists. Skipped when THIS row is one that failed
-    // to move — its look is still sitting at the OLD path, which is exactly
-    // where currentLookPath already points, so leaving it alone is correct.
-    const lookPrefix = `${project.dir}/looks/`;
-    const curLookPath = get().currentLookPath;
-    if (curLookPath && curLookPath.startsWith(lookPrefix)) {
-      const curLookName = curLookPath.slice(lookPrefix.length);
-      if (!failedNames.has(curLookName)) {
-        const newLookPath = `${destDir}/looks/${curLookName}`;
-        set({ currentLookPath: newLookPath });
-        void window.silverbox.watchSidecar(newLookPath);
-      }
-    }
     // Completion notice (NG2 fix pack lifecycle — see raiseNotice): a clean
     // move (nothing missing, nothing failed) is 'success' and auto-clears;
     // anything the user should look at (a failed row) is 'error' and stays
     // until dismissed. Reuses `projectNotice`, same banner every other
     // project-op completion already surfaces through (no new modal
     // framework) — this is also the fix for "surfaces nothing on failure".
-    const parts = [`moved ${moveResult.moved}`];
-    if (moveResult.missingLook > 0) parts.push(`${moveResult.missingLook} no look yet`);
-    if (moveResult.failed.length > 0) parts.push(`${moveResult.failed.length} failed`);
+    const t = uiText('notices');
+    const parts = [t.movedCount(moveResult.moved)];
+    if (moveResult.missingLook > 0) parts.push(t.noLookCount(moveResult.missingLook));
+    if (moveResult.failed.length > 0) parts.push(t.failedCount(moveResult.failed.length));
     raiseNotice('projectNotice', {
       kind: moveResult.failed.length > 0 ? 'error' : 'success',
-      message: `saved as project "${name}": ${parts.join(', ')}`,
+      message: t.savedAsProject(name, parts.join(t.separator)),
     });
     return { ok: true };
   },
@@ -9671,11 +11053,14 @@ export const useAppStore = create<AppState>((set, get) => {
   // applyExternalGraph above.
 
   async handleExternalSidecarChange() {
-    const { imagePath, image, currentLookPath } = get();
-    if (!imagePath || !image || !currentLookPath) return;
-    const result = await readAndParseSidecar(currentLookPath, image);
-    // a slow read can resolve after a DIFFERENT image was opened meanwhile
-    if (get().imagePath !== imagePath) return;
+    if (batchExportBlocks()) return;
+    if (get().imageStatus === 'loading' && isReopen(get(), get().imagePath ?? '')) {
+      // This look is being read again; the open checks it once more when done.
+      lookChangedDuringReopen = get().currentLookPath;
+      return;
+    }
+    const result = await readOpenLook();
+    if (!result) return;
     if (!result.ok) {
       set({ sidecarHotReloadNotice: { kind: 'malformed', message: result.notice } });
       return;
@@ -9687,7 +11072,7 @@ export const useAppStore = create<AppState>((set, get) => {
       set({
         sidecarHotReloadNotice: {
           kind: 'pending',
-          message: 'sidecar changed on disk — Reload (discards your unsaved edits)',
+          message: uiText('notices').sidecarChanged,
         },
       });
       return;
@@ -9700,7 +11085,7 @@ export const useAppStore = create<AppState>((set, get) => {
       return patch;
     });
     if (nextGraph) revalidateShaders(nextGraph);
-    const notice = { kind: 'reloaded' as const, message: 'sidecar reloaded from disk' };
+    const notice = { kind: 'reloaded' as const, message: uiText('notices').sidecarReloaded };
     set({ sidecarHotReloadNotice: notice });
     setTimeout(() => {
       if (get().sidecarHotReloadNotice === notice) set({ sidecarHotReloadNotice: null });
@@ -9708,10 +11093,9 @@ export const useAppStore = create<AppState>((set, get) => {
   },
 
   async reloadSidecarNow() {
-    const { imagePath, image, currentLookPath } = get();
-    if (!imagePath || !image || !currentLookPath) return;
-    const result = await readAndParseSidecar(currentLookPath, image);
-    if (get().imagePath !== imagePath) return;
+    if (batchExportBlocks()) return;
+    const result = await readOpenLook();
+    if (!result) return;
     if (!result.ok) {
       set({ sidecarHotReloadNotice: { kind: 'malformed', message: result.notice } });
       return;
@@ -9726,13 +11110,9 @@ export const useAppStore = create<AppState>((set, get) => {
   },
 
   async showSidecarDiff() {
-    const { imagePath, image, graph, sidecarRating, sidecarFlag, currentLookPath } = get();
-    if (!imagePath || !image || !currentLookPath) return;
-    const result = await readAndParseSidecar(currentLookPath, image);
-    // a slow read can resolve after a DIFFERENT image was opened meanwhile,
-    // or after the user already moved on (undo, another edit) — either way
-    // `imagePath` no longer names what this read was about.
-    if (get().imagePath !== imagePath) return;
+    const { graph, sidecarRating, sidecarFlag } = get();
+    const result = await readOpenLook();
+    if (!result) return;
     if (!result.ok) return; // readAndParseSidecar's own callers already keep sidecarHotReloadNotice honest about this
     // The CURRENT side of the comparison is built fresh from live state, not
     // from `lastSidecarText` — a dirty session's unsaved edits are exactly
@@ -9748,6 +11128,14 @@ export const useAppStore = create<AppState>((set, get) => {
   },
 
   async updateSettings(partial) {
+    // Every photo of a running batch is decoded with the baselineExposureEV
+    // it started with; a change to it is dropped (the dialog shows the value
+    // that is in effect). The other settings apply as usual.
+    if (batchExportBlocks() && partial.baselineExposureEV !== undefined) {
+      const { baselineExposureEV: _frozen, ...rest } = partial;
+      if (Object.keys(rest).length === 0) return;
+      partial = rest;
+    }
     const before = get().settings;
     const settings = await window.silverbox.settingsUpdate(partial);
     set({ settings });
@@ -9773,6 +11161,7 @@ export const useAppStore = create<AppState>((set, get) => {
   },
 
   async reloadImageForSettings() {
+    if (batchExportBlocks()) return;
     const { imagePath, imageStatus, fileName } = get();
     if (!imagePath || !fileName || imageStatus !== 'ready') return;
     // Same epoch guard openImageByPath uses: a real open (or another reload)
@@ -9809,6 +11198,9 @@ export const useAppStore = create<AppState>((set, get) => {
 // preload bridge) exists — always true in the real app; guarded for safety
 // under any non-Electron test harness that imports this module directly.
 if (typeof window !== 'undefined' && window.silverbox) {
+  // The texts follow `settings.language` whoever changes it. The language is not part of the
+  // document: nothing here touches the graph, the undo stack or the dirty flag.
+  useAppStore.subscribe((s) => setLanguageSetting(s.settings.language));
   void window.silverbox.settingsGet().then((settings) => {
     useAppStore.setState({ settings });
   });
@@ -9917,19 +11309,24 @@ useAppStore.subscribe((state) => {
 // `sidecarFlag` (reject-flag pack) rides the exact same by-value watch, same
 // reasoning: setFlag's in-memory branch (canvas photo) never replaces
 // `graph` either — a flag is metadata, not a graph edit.
+// `sidecarUnknownFields` holds the snapshot list, which its actions replace
+// by reference without touching `graph`.
 let lastAutosaveGraph: GraphDoc | null = null;
 let lastAutosaveRating: number | null = null;
 let lastAutosaveFlag: PhotoFlag | null = null;
+let lastAutosaveUnknownFields: Record<string, unknown> | null = null;
 useAppStore.subscribe((state) => {
   const graphChanged = state.graph !== lastAutosaveGraph;
   const ratingChanged = state.sidecarRating !== lastAutosaveRating;
   const flagChanged = state.sidecarFlag !== lastAutosaveFlag;
-  if (!graphChanged && !ratingChanged && !flagChanged) return;
+  const unknownFieldsChanged = state.sidecarUnknownFields !== lastAutosaveUnknownFields;
+  if (!graphChanged && !ratingChanged && !flagChanged && !unknownFieldsChanged) return;
   lastAutosaveGraph = state.graph;
   lastAutosaveRating = state.sidecarRating;
   lastAutosaveFlag = state.sidecarFlag;
+  lastAutosaveUnknownFields = state.sidecarUnknownFields;
   if (!state.graphDirty || !state.settings.autosaveSidecar) return;
-  if (!state.imagePath || !state.fileName || state.sidecarUnreadable) return;
+  if (!documentPhoto(state) || state.sidecarUnreadable) return;
   cancelAutosaveTimer();
   autosaveTimer = setTimeout(() => {
     autosaveTimer = null;
@@ -9985,3 +11382,16 @@ useAppStore.subscribe((state) => {
   }
   if (Object.keys(patch).length > 0) useAppStore.setState(patch);
 });
+
+// Verify-harness hook for the batch export (scripts/verify-batchexport.mjs):
+// the store itself, so the script can drive startBatchExport and probe every
+// entry point A11 freezes without going through the (later) dialog. Test
+// mode only, same gate as the other test-only levers (testFlags.isTest).
+declare global {
+  interface Window {
+    __storeForVerify?: typeof useAppStore;
+  }
+}
+if (typeof window !== 'undefined' && window.silverbox?.testFlags?.isTest) {
+  window.__storeForVerify = useAppStore;
+}

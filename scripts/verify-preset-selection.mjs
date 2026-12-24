@@ -35,6 +35,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { _electron as electron } from 'playwright';
 import { ensureTestProjectEnv, lookPathFor, readLook } from './lib/testProject.mjs';
+import { setChecked } from './lib/ui.mjs';
 
 process.env.SILVERBOX_TEST = '1';
 
@@ -103,7 +104,7 @@ try {
         const s = window.__debug?.imageState();
         return s?.status === 'ready' || s?.status === 'error';
       },
-      { timeout: 120_000 }
+      null, { timeout: 120_000 }
     );
   const openImageFireAndForget = (path, opts) =>
     page.evaluate(({ p, o }) => void window.__openImageByPath(p, o), { p: path, o: opts });
@@ -126,9 +127,8 @@ try {
   const setFamilyCheckboxes = async (idsToCheck) => {
     const want = new Set(idsToCheck);
     for (const id of ALL_FAMILY_IDS) {
-      const checkbox = page.locator(`[data-testid="family-scope-checkbox-${id}"] input[type="checkbox"]`);
-      if (want.has(id)) await checkbox.check();
-      else await checkbox.uncheck();
+      const checkbox = page.locator(`[data-testid="family-scope-checkbox-${id}"]`);
+      await setChecked(checkbox, want.has(id));
     }
   };
   const saveWithFamilies = async (name, families) => {
@@ -147,7 +147,7 @@ try {
     PRIMARY,
     { timeout: 120_000 }
   );
-  await page.waitForFunction(() => document.querySelectorAll('[data-testid="filmstrip-cell"]').length === 3, { timeout: 15_000 });
+  await page.waitForFunction(() => document.querySelectorAll('[data-testid="filmstrip-cell"]').length === 3, null, { timeout: 30_000 });
 
   // === Fixture: b_target1 gets a REAL pre-existing look with its own hsl edit (the family the preset will NOT touch) ===
   console.log('verify-preset-selection (fixture setup — b_target1 gets a real look with a hsl edit, unchecked family):');
@@ -174,7 +174,7 @@ try {
   // canvas, for ~a few hundred ms after reopening); wait for the histogram
   // (proof a real render completed) plus a short settle before driving the
   // spot-drag gesture below.
-  await page.waitForFunction(() => window.__debug.histogramState() !== null, { timeout: 15_000 });
+  await page.waitForFunction(() => window.__debug.histogramState() !== null, null, { timeout: 30_000 });
   await page.waitForTimeout(500);
   await page.evaluate(() => window.__debug.updateNodeParam('dev', 'basic.ev', 0.6));
 
@@ -213,7 +213,7 @@ try {
   await selectPresetRow('Selection Test');
   const applySelectionButton = page.locator('[data-testid="preset-apply-selection"]');
   await applySelectionButton.scrollIntoViewIfNeeded();
-  check('the button is visible with the target-count label (visible-path principle)', (await applySelectionButton.textContent()) === '選択中の3枚に適用', await applySelectionButton.textContent());
+  check('the button is visible with the target-count label (visible-path principle)', (await applySelectionButton.textContent()) === 'Apply to 3 selected photos', await applySelectionButton.textContent());
   check('the button is enabled (a preset row is selected, 2+ are selected)', !(await applySelectionButton.isDisabled()), null);
 
   const stackBeforeApply = await undoStackState();

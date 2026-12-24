@@ -150,7 +150,7 @@ try {
         const s = window.__debug?.imageState();
         return s?.status === 'ready' || s?.status === 'error';
       },
-      { timeout: 60_000 }
+      null, { timeout: 60_000 }
     );
   const openImageAndWait = async (path) => {
     // fire-and-forget: never await __openImageByPath itself (its execution
@@ -181,7 +181,7 @@ try {
   };
 
   // --- neutralize baselineExposureEV before ANY decode --------------------
-  await page.waitForFunction(() => window.__debug?.settingsState() != null, { timeout: 15_000 });
+  await page.waitForFunction(() => window.__debug?.settingsState() != null, null, { timeout: 30_000 });
   const defaultEV = await page.evaluate(() => window.__debug.settingsState().baselineExposureEV);
   await page.evaluate(() => window.__debug.updateSettings({ baselineExposureEV: 0 }));
   const evAfterReset = await page.evaluate(() => window.__debug.settingsState().baselineExposureEV);

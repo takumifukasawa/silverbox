@@ -24,6 +24,7 @@ import { fileURLToPath } from 'node:url';
 import { existsSync, unlinkSync } from 'node:fs';
 import { _electron as electron } from 'playwright';
 import { ensureTestProjectEnv, lookPathFor } from './lib/testProject.mjs';
+import { dragNumber } from './lib/ui.mjs';
 
 // never steal focus while the suite runs (see testMode in src/main/index.ts)
 process.env.SILVERBOX_TEST = '1';
@@ -66,8 +67,8 @@ try {
     await page.evaluate((p) => {
       void window.__openImageByPath(p);
     }, path);
-    await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', { timeout: 120_000 });
-    await page.waitForFunction(() => window.__debug.histogramState() !== null, { timeout: 15_000 });
+    await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', null, { timeout: 120_000 });
+    await page.waitForFunction(() => window.__debug.histogramState() !== null, null, { timeout: 30_000 });
   };
   const gpuMean = () => page.evaluate(() => window.__debug.readbackMean());
   const cpuMean = () => page.evaluate(() => window.__debug.cpuReferenceMean());
@@ -123,6 +124,19 @@ try {
   });
   const afterTypeSwitch = await maskState('mask-1');
   check("mask-1's shape type is now 'colorKey'", afterTypeSwitch?.shapes?.[0]?.type === 'colorKey', afterTypeSwitch);
+
+  // ---------------------------------------------------------------------
+  console.log('verify-colorkey (Inspector rows: one drag = one undo entry, two drags = two):');
+  const softnessRow = page.locator('.inspector .param-row').filter({ hasText: 'Softness' });
+  const softness = async () => (await maskState('mask-1'))?.shapes?.[0]?.softness;
+  await dragNumber(page, softnessRow, 20);
+  await dragNumber(page, softnessRow, 20);
+  check('two drags move softness and are two undo entries', (await softness()) > 0.5 && (await historyPast()) === pastBeforeType + 3, {
+    softness: await softness(),
+    past: await historyPast(),
+  });
+  await softnessRow.locator('.param-label').dblclick();
+  check('double-clicking the label resets softness to the fresh shape', (await softness()) === 0.5, await softness());
 
   // ---------------------------------------------------------------------
   console.log('verify-colorkey (locate a leaf-like (high-sat) region and a neutral (low-sat) region in-page):');
@@ -296,7 +310,7 @@ try {
   // ---------------------------------------------------------------------
   console.log('verify-colorkey (sidecar round-trip: colorKey shape survives save/reload):');
   await page.keyboard.press('Meta+s');
-  await page.waitForFunction(() => !window.__debug.graphDirty(), { timeout: 10_000 });
+  await page.waitForFunction(() => !window.__debug.graphDirty(), null, { timeout: 30_000 });
   await openAndWait(ARW_PATH);
   const reloadedMask = (await graphState()).nodes.find((n) => n.id === 'mask-1');
   const reloadedShape = reloadedMask?.mask?.shapes?.[0];
@@ -344,7 +358,7 @@ try {
 
   console.log('verify-colorkey (4. undo restores the deleted mask node + its blend mask edge):');
   await page.keyboard.press(process.platform === 'darwin' ? 'Meta+z' : 'Control+z');
-  await page.waitForFunction(() => window.__debug.graphState().nodes.some((n) => n.id === 'mask-1'), { timeout: 5_000 });
+  await page.waitForFunction(() => window.__debug.graphState().nodes.some((n) => n.id === 'mask-1'), null, { timeout: 30_000 });
   const gAfterUndo = await graphState();
   check('undo restores mask-1', gAfterUndo.nodes.some((n) => n.id === 'mask-1'), gAfterUndo.nodes.map((n) => n.id));
   check("undo restores blend-1's mask edge", edgeList(gAfterUndo).includes('mask-1->blend-1:mask'), edgeList(gAfterUndo));

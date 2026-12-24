@@ -60,7 +60,7 @@ try {
   await page.evaluate((p) => {
     void window.__openImageByPath(p);
   }, ARW_PATH);
-  await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', { timeout: 120_000 });
+  await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', null, { timeout: 120_000 });
 
   const nodeThumbs = () => page.evaluate(() => window.__debug.nodeThumbsState());
   const thumbRevocations = () => page.evaluate(() => window.__debug.nodeThumbRevocations());
@@ -77,7 +77,7 @@ try {
       const t = window.__debug.nodeThumbsState();
       return !!(t.in && t.dev && t.out);
     },
-    { timeout: 5_000 }
+    null, { timeout: 30_000 }
   );
   const initialThumbs = await nodeThumbs();
   check("the input node ('in') has a thumbnail", !!initialThumbs.in, initialThumbs);
@@ -168,7 +168,7 @@ try {
 
   // Enter inspect mode on 'dev' via its eye button.
   await page.locator('.react-flow__node[data-id="dev"] [data-testid="node-inspect-dev"]').click();
-  await page.waitForFunction(() => window.__debug.inspectState() === 'dev', { timeout: 5_000 });
+  await page.waitForFunction(() => window.__debug.inspectState() === 'dev', null, { timeout: 30_000 });
   check("inspectState() reports 'dev'", (await inspectState()) === 'dev', await inspectState());
   const badgeText = await page.locator('[data-testid="inspect-badge"]').textContent();
   check('the inspect badge is visible and names the node', badgeText?.includes('Develop'), badgeText);
@@ -182,7 +182,7 @@ try {
 
   // Escape exits and restores the active-output render.
   await page.keyboard.press('Escape');
-  await page.waitForFunction(() => window.__debug.inspectState() === null, { timeout: 5_000 });
+  await page.waitForFunction(() => window.__debug.inspectState() === null, null, { timeout: 30_000 });
   check('Escape clears inspectState()', (await inspectState()) === null, await inspectState());
   check('the inspect badge is gone', (await page.locator('[data-testid="inspect-badge"]').count()) === 0, null);
   await page.waitForTimeout(400);
@@ -193,23 +193,23 @@ try {
 
   // The ✕ button exits too.
   await page.locator('.react-flow__node[data-id="dev"] [data-testid="node-inspect-dev"]').click();
-  await page.waitForFunction(() => window.__debug.inspectState() === 'dev', { timeout: 5_000 });
+  await page.waitForFunction(() => window.__debug.inspectState() === 'dev', null, { timeout: 30_000 });
   await page.locator('[data-testid="inspect-exit"]').click();
-  await page.waitForFunction(() => window.__debug.inspectState() === null, { timeout: 5_000 });
+  await page.waitForFunction(() => window.__debug.inspectState() === null, null, { timeout: 30_000 });
   check('the badge\'s ✕ button exits inspect mode', (await inspectState()) === null, await inspectState());
 
   // Mutual exclusivity with compare mode (both directions).
   await page.locator('.react-flow__node[data-id="dev"] [data-testid="node-inspect-dev"]').click();
-  await page.waitForFunction(() => window.__debug.inspectState() === 'dev', { timeout: 5_000 });
+  await page.waitForFunction(() => window.__debug.inspectState() === 'dev', null, { timeout: 30_000 });
   await page.evaluate(() => window.__debug.setCompareMode(true));
-  await page.waitForFunction(() => window.__debug.compareState().mode === true, { timeout: 5_000 });
+  await page.waitForFunction(() => window.__debug.compareState().mode === true, null, { timeout: 30_000 });
   check('entering compare mode exits inspect mode', (await inspectState()) === null, await inspectState());
   await page.locator('.react-flow__node[data-id="dev"] [data-testid="node-inspect-dev"]').click();
-  await page.waitForFunction(() => window.__debug.inspectState() === 'dev', { timeout: 5_000 });
+  await page.waitForFunction(() => window.__debug.inspectState() === 'dev', null, { timeout: 30_000 });
   check('entering inspect mode exits compare mode', (await page.evaluate(() => window.__debug.compareState())).mode === false, await page.evaluate(() => window.__debug.compareState()));
   await page.keyboard.press('Escape');
-  await page.waitForFunction(() => window.__debug.inspectState() === null && window.__debug.compareState().mode === false, {
-    timeout: 5_000,
+  await page.waitForFunction(() => window.__debug.inspectState() === null && window.__debug.compareState().mode === false, null, {
+    timeout: 30_000,
   });
 
   await setEv(0);
@@ -218,7 +218,7 @@ try {
   // -------------------------------------------------------------------
   console.log('verify-nodepreview (4. switching images clears inspection + thumbnails):');
   await page.locator('.react-flow__node[data-id="dev"] [data-testid="node-inspect-dev"]').click();
-  await page.waitForFunction(() => window.__debug.inspectState() === 'dev', { timeout: 5_000 });
+  await page.waitForFunction(() => window.__debug.inspectState() === 'dev', null, { timeout: 30_000 });
   const thumbsBeforeSwitch = await nodeThumbs();
   check('thumbnails exist right before the image switch (setup sanity)', Object.keys(thumbsBeforeSwitch).length > 0, thumbsBeforeSwitch);
   const revocationsBeforeSwitch = (await thumbRevocations()).length;
@@ -226,7 +226,7 @@ try {
   await page.evaluate((p) => {
     void window.__openImageByPath(p);
   }, JPG_PATH);
-  await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', { timeout: 120_000 });
+  await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', null, { timeout: 120_000 });
 
   check('inspectState() is cleared by the image switch', (await inspectState()) === null, await inspectState());
   const thumbsAfterSwitch = await nodeThumbs();

@@ -1,0 +1,12 @@
+/*
+ * Bundled UI face: Geist (SIL OFL 1.1, assets/fonts/Geist-OFL.txt; THIRD_PARTY_NOTICES.md). The
+ * file is served from the app itself, so it shows offline and under the `default-src 'self'` CSP.
+ * The stack that names it is kit/theme.ts FONT_STACK.
+ */
+@font-face {
+  font-family: 'Geist';
+  src: url('../assets/fonts/Geist-Variable.woff2') format('woff2');
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: block;
+}

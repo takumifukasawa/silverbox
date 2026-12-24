@@ -18,18 +18,24 @@ import {
   type CliExtractLookJob,
   type CliExtractReferencesJob,
   type CliJob,
+  type CliLookHashJob,
   type CliProgressResult,
   type CliRenderJob,
   type CliRenderPresetRef,
   type ExportColorSpace,
   type ExportMetadataPolicy,
+  type ExportSharpen,
+  isExportColorSpace,
+  isExportSharpen,
 } from '../../shared/ipc';
+import { isExportFormat, type ExportFormat } from '../../shared/exportFormat';
 
 export const CLI_USAGE = `Usage: silverbox-render [options] <image.arw|jpg|look.json> [more…]
        silverbox-render --check [--update] [--threshold <deltaE>] [--json] <image…>
        silverbox-render --diff <sidecarA> <sidecarB> [--image <arw>] [--json]
        silverbox-render --extract-look <look…> --out <preset.json> [--families <ids>] [--min-agreement <0-1>] [--json]
        silverbox-render --from-references <image…> --out <preset.json> [--json]
+       silverbox-render --look-hash <look.json…> [--json]
 
   --project <dir>       resolve every plain-image input's look from this
                         project's playlist (<dir>/looks/) instead of the
@@ -58,10 +64,18 @@ export const CLI_USAGE = `Usage: silverbox-render [options] <image.arw|jpg|look.
                         geometry, not the image's own sidecar geometry.
   --output <name>       which named output to render (default: the doc's
                         first; 'all' = every output, name-suffixed)
-  --quality <1-100>     JPEG quality (default 90)
+  --format <format>     jpeg|png|tiff (default jpeg): the output files'
+                        type and extension (.jpg/.png/.tif). tiff is a
+                        16-bit RGB TIFF (deflate), its camera information
+                        in XMP rather than EXIF
+  --quality <1-100>     JPEG quality (default 90; unused by png and tiff)
   --max-dim <px>        cap the long edge, preserving aspect (default: none)
   --metadata <policy>   all|minimal|none (default all)
-  --colorspace <space>  srgb|p3 (default srgb)
+  --colorspace <space>  srgb|p3|adobergb (default srgb). adobergb is Adobe
+                        RGB (1998) compatible
+  --sharpen <strength>  none|low|standard|high output sharpening, applied
+                        after --max-dim's resize (default none: the file is
+                        byte-identical to one written without the flag)
   --min-rating <0-5>    skip inputs whose sidecar rating is absent or below
                         n, reported as {input,status:"skipped-rating"} — a
                         skip never counts as a failure (exit code unaffected)
@@ -81,8 +95,10 @@ export const CLI_USAGE = `Usage: silverbox-render [options] <image.arw|jpg|look.
                         and the file's result carries a warning line instead
   --json                NDJSON progress on stdout: one object per rendered
                         file, {input,output,width,height,bytes,ms} on
-                        success, {input,status:"skipped-rating"} on a
-                        --min-rating skip, or {input,error} on failure
+                        success (plus "reproduction" when the file carries
+                        reproduction info, see below), {input,status:
+                        "skipped-rating"} on a --min-rating skip, or
+                        {input,error} on failure
   --help                show this help
 
 Without --preset, each image uses its own sidecar if one exists, else the
@@ -100,8 +116,20 @@ fix — open the IMAGE instead, unchanged.
 
 Per-output export overrides: an output node's own sidecar 'export' field
 (set via the app's Inspector, "Export overrides") always wins over
---quality/--max-dim/--metadata/--colorspace, field by field — the flags
-above only fill in whatever a given output does NOT override.
+--quality/--max-dim/--metadata/--colorspace/--sharpen, field by field — the flags
+above only fill in whatever a given output does NOT override. --format is
+never overridden per output.
+
+Reproduction info: under --metadata all (the default) every file — JPEG,
+PNG and TIFF — carries one JSON object in its XMP (namespace
+urn:silverbox:xmp:reproduction:1, property silverbox:Reproduction):
+{"appVersion","lookHash","baselineExposureEV","outputId"}. lookHash is the
+SHA-256 of the look the file was rendered from (docs/sidecar-spec.md "Look
+hash"); outputId is the id of the output node in it, left out unless it is
+1-64 letters, digits, - and _. The JSON never includes paths, photo names or
+output names. --json reports the same object. minimal and none carry none.
+If it cannot be embedded the file is still written, without it, and the
+result carries a warning.
 
 Exit codes: 0 every file succeeded, 1 one or more files failed (the rest
 still render and are reported), 2 bad usage.
@@ -230,10 +258,27 @@ report}.
 
 Exit codes (--from-references): 0 the preset was written, 1 a reference image
 could not be read/decoded, 2 bad usage.
+
+Look hash (--look-hash): print the lookHash an export from each look file
+carries in its reproduction info, without opening any photo — compare it
+with the value in an exported file's XMP to tell which look made it.
+Human output is "<hash>  <look file>" per line; --json emits
+{input,lookHash} or {input,error}. A look whose hash depends on the photo
+is an error rather than a hash no export would carry: a look older than
+schemaVersion 4 whose mask/spot positions are converted with the photo's
+dimensions, or one whose white balance is left at the as-shot placeholder
+(temp 0). The hash covers the look file's graph only: a DCP profile's
+contents, files the look refers to (image/LUT nodes), external commands'
+results and the denoise model are not part of it (docs/sidecar-spec.md).
+
+  --look-hash <look…>   one or more look/sidecar JSON files
+
+Exit codes (--look-hash): 0 every look was hashed, 1 one or more could not
+be (read, parsed, or the hash depends on the photo), 2 bad usage.
 `;
 
 export interface CliParsedArgs {
-  mode: 'render' | 'check' | 'diff' | 'extract-look' | 'extract-references';
+  mode: 'render' | 'check' | 'diff' | 'extract-look' | 'extract-references' | 'look-hash';
   images: string[];
   /** `--out <path>`: a DIRECTORY for mode 'render' (CliRenderJob.outDir), a preset FILE path for mode 'extract-look' (CliExtractLookJob.outPath) — same flag, mode-dependent meaning; not valid with 'check'/'diff'. */
   outDir: string | null;
@@ -243,6 +288,10 @@ export interface CliParsedArgs {
   maxDim: number | null;
   metadata: ExportMetadataPolicy;
   colorSpace: ExportColorSpace;
+  /** --sharpen: only meaningful with mode 'render'. */
+  sharpen: ExportSharpen;
+  /** --format: only meaningful with mode 'render'. */
+  format: ExportFormat;
   /** --min-rating: only meaningful with mode 'render'; null = no filtering. */
   minRating: number | null;
   /** --skip-rejected: meaningful with mode 'render' AND 'check' (unlike --min-rating) — see CliRenderJob.skipRejected's doc comment. */
@@ -284,7 +333,6 @@ export interface CliParsedArgs {
 }
 
 const METADATA_VALUES: ExportMetadataPolicy[] = ['all', 'minimal', 'none'];
-const COLORSPACE_VALUES: ExportColorSpace[] = ['srgb', 'p3'];
 
 /** `--threshold`'s default when `--check` is given without one — see CLI_USAGE. */
 const DEFAULT_DELTAE_THRESHOLD = 1.0;
@@ -301,6 +349,8 @@ export function parseCliArgs(argv: string[]): CliParsedArgs | { error: string } 
     maxDim: null,
     metadata: 'all',
     colorSpace: 'srgb',
+    sharpen: 'none',
+    format: 'jpeg',
     minRating: null,
     skipRejected: false,
     json: false,
@@ -356,6 +406,9 @@ export function parseCliArgs(argv: string[]): CliParsedArgs | { error: string } 
         break;
       case '--from-references':
         opts.mode = 'extract-references';
+        break;
+      case '--look-hash':
+        opts.mode = 'look-hash';
         break;
       case '--families': {
         const v = argv[++i];
@@ -417,8 +470,20 @@ export function parseCliArgs(argv: string[]): CliParsedArgs | { error: string } 
       }
       case '--colorspace': {
         const v = argv[++i];
-        if (!COLORSPACE_VALUES.includes(v as ExportColorSpace)) return { error: '--colorspace must be srgb|p3' };
-        opts.colorSpace = v as ExportColorSpace;
+        if (!isExportColorSpace(v)) return { error: '--colorspace must be srgb|p3|adobergb' };
+        opts.colorSpace = v;
+        break;
+      }
+      case '--sharpen': {
+        const v = argv[++i];
+        if (!isExportSharpen(v)) return { error: '--sharpen must be none|low|standard|high' };
+        opts.sharpen = v;
+        break;
+      }
+      case '--format': {
+        const v = argv[++i];
+        if (!isExportFormat(v)) return { error: '--format must be jpeg|png|tiff' };
+        opts.format = v;
         break;
       }
       case '--min-rating': {
@@ -440,6 +505,8 @@ export function parseCliArgs(argv: string[]): CliParsedArgs | { error: string } 
     if (opts.maxDim !== null) return { error: '--max-dim is not valid with --check (goldens are fixed at 512px long edge)' };
     if (opts.metadata !== 'all') return { error: '--metadata is not valid with --check' };
     if (opts.colorSpace !== 'srgb') return { error: '--colorspace is not valid with --check' };
+    if (opts.sharpen !== 'none') return { error: '--sharpen is not valid with --check' };
+    if (opts.format !== 'jpeg') return { error: '--format is not valid with --check' };
     if (opts.minRating !== null) return { error: '--min-rating is not valid with --check' };
     // --skip-rejected is deliberately NOT rejected here — unlike --min-rating
     // it's valid with --check too (CliCheckJob.skipRejected's doc comment).
@@ -461,6 +528,8 @@ export function parseCliArgs(argv: string[]): CliParsedArgs | { error: string } 
     if (opts.maxDim !== null) return { error: '--max-dim is not valid with --diff' };
     if (opts.metadata !== 'all') return { error: '--metadata is not valid with --diff' };
     if (opts.colorSpace !== 'srgb') return { error: '--colorspace is not valid with --diff' };
+    if (opts.sharpen !== 'none') return { error: '--sharpen is not valid with --diff' };
+    if (opts.format !== 'jpeg') return { error: '--format is not valid with --diff' };
     if (opts.minRating !== null) return { error: '--min-rating is not valid with --diff' };
     if (opts.skipRejected) return { error: '--skip-rejected is not valid with --diff' };
     if (opts.allowExternal) return { error: '--allow-external is not valid with --diff' };
@@ -480,6 +549,8 @@ export function parseCliArgs(argv: string[]): CliParsedArgs | { error: string } 
     if (opts.maxDim !== null) return { error: '--max-dim is not valid with --extract-look' };
     if (opts.metadata !== 'all') return { error: '--metadata is not valid with --extract-look' };
     if (opts.colorSpace !== 'srgb') return { error: '--colorspace is not valid with --extract-look' };
+    if (opts.sharpen !== 'none') return { error: '--sharpen is not valid with --extract-look' };
+    if (opts.format !== 'jpeg') return { error: '--format is not valid with --extract-look' };
     if (opts.minRating !== null) return { error: '--min-rating is not valid with --extract-look' };
     if (opts.skipRejected) return { error: '--skip-rejected is not valid with --extract-look' };
     if (opts.allowExternal) return { error: '--allow-external is not valid with --extract-look' };
@@ -497,12 +568,34 @@ export function parseCliArgs(argv: string[]): CliParsedArgs | { error: string } 
     if (opts.maxDim !== null) return { error: '--max-dim is not valid with --from-references' };
     if (opts.metadata !== 'all') return { error: '--metadata is not valid with --from-references' };
     if (opts.colorSpace !== 'srgb') return { error: '--colorspace is not valid with --from-references' };
+    if (opts.sharpen !== 'none') return { error: '--sharpen is not valid with --from-references' };
+    if (opts.format !== 'jpeg') return { error: '--format is not valid with --from-references' };
     if (opts.minRating !== null) return { error: '--min-rating is not valid with --from-references' };
     if (opts.skipRejected) return { error: '--skip-rejected is not valid with --from-references' };
     if (opts.allowExternal) return { error: '--allow-external is not valid with --from-references' };
     if (opts.diffImage !== null) return { error: '--image is not valid with --from-references' };
     if (opts.update) return { error: '--update is not valid with --from-references' };
     if (opts.threshold !== DEFAULT_DELTAE_THRESHOLD) return { error: '--threshold is not valid with --from-references' };
+    if (opts.families !== null) return { error: '--families requires --extract-look' };
+    if (opts.minAgreement !== null) return { error: '--min-agreement requires --extract-look' };
+  } else if (opts.mode === 'look-hash') {
+    // Pure JSON work over look files (CliLookHashJob): no photo, no output.
+    if (opts.images.length < 1) return { error: '--look-hash needs at least one look file' };
+    if (opts.outDir !== null) return { error: '--out is not valid with --look-hash' };
+    if (opts.preset !== null) return { error: '--preset is not valid with --look-hash' };
+    if (opts.output !== null) return { error: '--output is not valid with --look-hash' };
+    if (opts.quality !== 90) return { error: '--quality is not valid with --look-hash' };
+    if (opts.maxDim !== null) return { error: '--max-dim is not valid with --look-hash' };
+    if (opts.metadata !== 'all') return { error: '--metadata is not valid with --look-hash' };
+    if (opts.colorSpace !== 'srgb') return { error: '--colorspace is not valid with --look-hash' };
+    if (opts.sharpen !== 'none') return { error: '--sharpen is not valid with --look-hash' };
+    if (opts.format !== 'jpeg') return { error: '--format is not valid with --look-hash' };
+    if (opts.minRating !== null) return { error: '--min-rating is not valid with --look-hash' };
+    if (opts.skipRejected) return { error: '--skip-rejected is not valid with --look-hash' };
+    if (opts.allowExternal) return { error: '--allow-external is not valid with --look-hash' };
+    if (opts.diffImage !== null) return { error: '--image is not valid with --look-hash' };
+    if (opts.update) return { error: '--update is not valid with --look-hash' };
+    if (opts.threshold !== DEFAULT_DELTAE_THRESHOLD) return { error: '--threshold is not valid with --look-hash' };
     if (opts.families !== null) return { error: '--families requires --extract-look' };
     if (opts.minAgreement !== null) return { error: '--min-agreement requires --extract-look' };
   } else {
@@ -584,6 +677,10 @@ export function buildCliJob(parsed: CliParsedArgs, cwd: string): CliJob {
     };
     return job;
   }
+  if (parsed.mode === 'look-hash') {
+    const job: CliLookHashJob = { mode: 'look-hash', looks: images };
+    return job;
+  }
   if (parsed.mode === 'extract-references') {
     // parseCliArgs' own validation guarantees outDir is set (--out required)
     // and images has at least one entry.
@@ -611,6 +708,8 @@ export function buildCliJob(parsed: CliParsedArgs, cwd: string): CliJob {
     maxDim: parsed.maxDim,
     metadata: parsed.metadata,
     colorSpace: parsed.colorSpace,
+    sharpen: parsed.sharpen,
+    format: parsed.format,
     minRating: parsed.minRating,
     skipRejected: parsed.skipRejected,
     allowExternal: parsed.allowExternal,
@@ -627,6 +726,8 @@ export function buildCliJob(parsed: CliParsedArgs, cwd: string): CliJob {
 export function formatCliProgress(result: CliProgressResult, json: boolean): { stderr: boolean; line: string } {
   if (json) return { stderr: false, line: JSON.stringify(result) };
   if ('error' in result) return { stderr: true, line: `${result.input}: ERROR ${result.error}` };
+  // --look-hash (CliLookHashResult): the sha256sum layout, hash first.
+  if ('lookHash' in result) return { stderr: false, line: `${result.lookHash}  ${result.input}` };
   if ('outputPath' in result && 'solved' in result) {
     // --from-references (CliExtractReferencesOutcome) — checked BEFORE the
     // 'outputPath'-only extract-look branch below: 'solved' is the key that

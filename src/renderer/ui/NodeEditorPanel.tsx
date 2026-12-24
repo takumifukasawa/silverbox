@@ -1,23 +1,27 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ReactFlow,
   Background,
   Handle,
   Position,
   applyNodeChanges,
+  useStoreApi,
   type Connection,
   type Node,
   type NodeChange,
   type NodeProps,
   type Edge,
+  type EdgeChange,
+  type EdgeMouseHandler,
   type NodeMouseHandler,
+  type OnConnectEnd,
   type OnNodeDrag,
   type ReactFlowInstance,
 } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
 import { useAppStore } from '../store/appStore';
 import { BLEND_KIND, CUSTOM_KIND, isOpKind } from '../engine/graph/ops';
-import { DEVELOP_KIND, nodeLabel, type GraphDoc } from '../engine/graph/graphDoc';
+import { DEVELOP_KIND, type AddableKind, type GraphDoc } from '../engine/graph/graphDoc';
 import { MASK_KIND } from '../engine/graph/maskNode';
 import { SPOTS_KIND } from '../engine/graph/spotsNode';
 import { IMAGE_KIND } from '../engine/graph/imageNode';
@@ -25,9 +29,31 @@ import { EXTERNAL_KIND } from '../engine/graph/externalNode';
 import { DENOISE_KIND } from '../engine/graph/denoiseNode';
 import { LUT_KIND } from '../engine/graph/lutNode';
 import { LOCALTONE_KIND } from '../engine/graph/localToneNode';
+import { REROUTE_KIND } from '../engine/graph/rerouteNode';
+import { addableKindsForPort, type InputHandle, type PortRef } from '../store/nodeEdits';
+import { Button, IconButton, controlOwnsKey } from './kit';
 import { computeAutoLayout, type LayoutEdgeInput, type LayoutNodeInput } from './nodeAutoLayout';
+import { applySelectChanges, EMPTY_SELECTION, type NodeSelection } from './nodeSelection';
+import { setNodeSelection, setNodeSelectionLive, useNodeSelection } from './nodeSelectionStore';
+import { insertRerouteAt, NodeWire } from './NodeWire';
+import { PortAddMenu, portAddMenuKey } from './PortAddMenu';
+import { isTextEntry } from './textEntry';
+import { nodeName } from './nodeText';
+import { useText, type Texts } from '../i18n';
+import { BypassIcon, InspectIcon } from './toolbarIcons';
 
-/** A node's own data, as `buildNodes` below packs it — thumbUrl/inspecting are per-node-preview pack additions, `missing` is the image node feature's own, `badge`/`badgeTitle` is the external-tool hook node's (needs-confirm/pending/error), `disabled` is the node bypass feature's, `linkLabel` is a linked Develop node's own (docs/brief-bank/linked-looks-stage-b.md semantic 8). */
+/** The left button is not here: a left drag on empty space draws a selection box. */
+const PAN_BUTTONS = [2];
+/**
+ * How far the view zooms out. React Flow's 0.5 cannot hold a graph of ten or
+ * so nodes in the panel, and "Fit all" has to show all of it. The automatic
+ * fit when a photo opens stays at 0.5, so its thumbnails stay readable.
+ */
+const MIN_ZOOM = 0.2;
+const AUTO_FIT = { padding: 0.2, maxZoom: 1, minZoom: 0.5 };
+const MANUAL_FIT = { padding: 0.2, maxZoom: 1, minZoom: MIN_ZOOM };
+
+/** A node's own data, as `buildNodes` below packs it — thumbUrl/inspecting are per-node-preview pack additions, `missing` is the image node feature's own, `badge`/`badgeTitle` is the external-tool hook node's (needs-confirm/pending/error), `disabled` is the node bypass feature's, `linkedLook` is a linked Develop node's own (docs/brief-bank/linked-looks-stage-b.md semantic 8). */
 interface OpNodeData {
   label: string;
   thumbUrl?: string;
@@ -36,8 +62,8 @@ interface OpNodeData {
   badge?: string;
   badgeTitle?: string;
   disabled?: boolean;
-  /** "共通ルック: <name>" — set only for a Develop node carrying `link` (linked-looks-stage-b.md semantic 8: subtle but visible, no new node class — still a plain Develop node, DESIGN.md principle 4). */
-  linkLabel?: string;
+  /** The shared look's name — set only for a Develop node carrying `link` (linked-looks-stage-b.md semantic 8: subtle but visible, no new node class — still a plain Develop node, DESIGN.md principle 4). */
+  linkedLook?: string;
   [key: string]: unknown;
 }
 
@@ -67,6 +93,7 @@ function NodeThumb({
   /** False for the image node (not a bypassable kind — see isBypassableNodeKind): no button rendered at all, "the UI simply doesn't offer it there" per the bypass feature's decided semantics. */
   bypassable?: boolean;
 }) {
+  const t = useText('nodes');
   const setInspectNode = useAppStore((s) => s.setInspectNode);
   const toggleNodeDisabled = useAppStore((s) => s.toggleNodeDisabled);
   return (
@@ -79,38 +106,39 @@ function NodeThumb({
         {!thumbUrl && <span aria-hidden>=</span>}
       </div>
       {bypassable && (
-        <button
-          type="button"
+        <IconButton
           className={`op-node-bypass${disabled ? ' op-node-bypass--active' : ''}`}
-          title={disabled ? 'Re-enable this node (M)' : 'Bypass this node (M)'}
+          label={disabled ? t.bypassOff : t.bypass}
+          aria-pressed={disabled === true}
           data-testid={`node-bypass-${id}`}
           onClick={(ev) => {
             ev.stopPropagation();
             toggleNodeDisabled(id);
           }}
         >
-          {disabled ? '⊘' : '⊙'}
-        </button>
+          <BypassIcon bypassed={disabled === true} />
+        </IconButton>
       )}
-      <button
-        type="button"
+      <IconButton
         className={`op-node-eye${inspecting ? ' op-node-eye--active' : ''}`}
-        title={inspecting ? 'Stop inspecting this node’s output' : 'Inspect this node’s output (⌥-click also works)'}
+        label={inspecting ? t.inspectOff : t.inspect}
+        aria-pressed={inspecting}
         data-testid={`node-inspect-${id}`}
         onClick={(ev) => {
           ev.stopPropagation();
           setInspectNode(inspecting ? null : id);
         }}
       >
-        {inspecting ? '◉' : '○'}
-      </button>
+        <InspectIcon inspecting={inspecting} />
+      </IconButton>
     </div>
   );
 }
 
 /** Generic op-kind node: single in/out, live thumbnail + inspect eye (per-node-preview pack); an optional `badge` (external-tool hook node's needs-confirm/pending/error state, task #41) renders the same small corner glyph the image node's missing-file badge uses. `disabled` (node bypass feature) mutes the whole body and strikes the label. */
 function OpNode({ id, data, selected }: NodeProps) {
-  const { label, thumbUrl, inspecting, badge, badgeTitle, disabled, linkLabel } = data as unknown as OpNodeData;
+  const { label, thumbUrl, inspecting, badge, badgeTitle, disabled, linkedLook } = data as unknown as OpNodeData;
+  const t = useText('nodes');
   return (
     <div
       className={`op-node${selected ? ' selected' : ''}${inspecting ? ' op-node--inspecting' : ''}${disabled ? ' op-node--disabled' : ''}`}
@@ -118,9 +146,9 @@ function OpNode({ id, data, selected }: NodeProps) {
       <Handle type="target" position={Position.Left} />
       <NodeThumb id={id} thumbUrl={thumbUrl} inspecting={inspecting} disabled={disabled} bypassable />
       <span className="op-node-label">{label}</span>
-      {linkLabel && (
-        <span className="op-node-link-label" data-testid={`node-link-label-${id}`} title={`${linkLabel} — linked-looks-stage-b.md`}>
-          🔗 {linkLabel}
+      {linkedLook && (
+        <span className="op-node-link-label" data-testid={`node-link-label-${id}`} title={t.sharedLookTip(linkedLook)}>
+          🔗 {t.sharedLook(linkedLook)}
         </span>
       )}
       {badge && (
@@ -163,12 +191,13 @@ function BlendNode({ id, data, selected }: NodeProps) {
  */
 function ImageSourceNode({ id, data, selected }: NodeProps) {
   const { label, thumbUrl, inspecting, missing } = data as unknown as OpNodeData;
+  const t = useText('nodes');
   return (
     <div className={`op-node${selected ? ' selected' : ''}${inspecting ? ' op-node--inspecting' : ''}`}>
       <NodeThumb id={id} thumbUrl={thumbUrl} inspecting={inspecting} />
       <span>{label}</span>
       {missing && (
-        <span className="op-node-badge" data-testid={`image-node-missing-${id}`} title="referenced file not found">
+        <span className="op-node-badge" data-testid={`image-node-missing-${id}`} title={t.imageMissing}>
           ⚠
         </span>
       )}
@@ -177,13 +206,49 @@ function ImageSourceNode({ id, data, selected }: NodeProps) {
   );
 }
 
-const nodeTypes = { blend: BlendNode, op: OpNode, image: ImageSourceNode };
+/** Reroute: a dot on the wire. No thumbnail, bypass or inspect, since it passes its input on. */
+function RerouteNode({ selected }: NodeProps) {
+  const t = useText('nodes');
+  return (
+    <div className={`reroute-node${selected ? ' selected' : ''}`} title={t.reroute}>
+      <Handle type="target" position={Position.Left} />
+      <Handle type="source" position={Position.Right} />
+    </div>
+  );
+}
+
+const nodeTypes = { blend: BlendNode, op: OpNode, image: ImageSourceNode, reroute: RerouteNode };
+const edgeTypes = { default: NodeWire };
+
+function asInputHandle(id: string | null | undefined): InputHandle | undefined {
+  return id === 'a' || id === 'b' || id === 'mask' ? id : undefined;
+}
+
+/** Drawn size of a freshly added node, near enough to put its port where the wire was dropped. */
+const DROPPED_NODE = { width: 92, height: 82 };
+const DROPPED_OUTPUT_HEIGHT = 38;
+
+/** Where a node added from `port` goes, so that the port it connects with is at `drop`. */
+function droppedNodePosition(kind: AddableKind, port: PortRef, drop: { x: number; y: number }): { x: number; y: number } {
+  const height = kind === 'output' ? DROPPED_OUTPUT_HEIGHT : DROPPED_NODE.height;
+  return { x: port.side === 'source' ? drop.x : drop.x - DROPPED_NODE.width, y: drop.y - height / 2 };
+}
+
+/** A wire dropped on empty space, waiting for the choice in the add menu. */
+interface DroppedWire {
+  port: PortRef;
+  kinds: readonly AddableKind[];
+  /** The drop in client coordinates (the menu) and in graph coordinates (the node). */
+  at: { x: number; y: number };
+  drop: { x: number; y: number };
+  /** The graph the menu was opened on; any change to it (undo, another photo) closes the menu. */
+  graph: GraphDoc;
+}
 
 /** Pure GraphDoc → React Flow Node[] projection, shared by the initial state and the resync effect below. */
 function buildNodes(
   graph: GraphDoc,
   fileName: string | null,
-  selectedNodeId: string | null,
   nodeThumbs: Record<string, string>,
   inspectNodeId: string | null,
   imageNodeMissing: Record<string, boolean>,
@@ -194,7 +259,9 @@ function buildNodes(
   denoiseNodeNeedsConsent: Record<string, boolean>,
   denoiseNodeErrors: Record<string, string>,
   denoiseNodeRunning: Record<string, boolean>,
-  lutNodeMissing: Record<string, boolean>
+  lutNodeMissing: Record<string, boolean>,
+  /** The badges' tips and the nodes' names are in this language. */
+  t: Texts<'nodes'>
 ): Node[] {
   // outputs are deletable only while another one remains (removeOpNode
   // enforces the same rule — the doc must always keep at least one output)
@@ -210,13 +277,13 @@ function buildNodes(
     if (n.kind === EXTERNAL_KIND) {
       if (externalNodeRunning[n.id]) {
         badge = '⟳';
-        badgeTitle = 'External tool running — expect seconds to minutes';
+        badgeTitle = t.externalRunning;
       } else if (externalNodeErrors[n.id]) {
         badge = '⚠';
         badgeTitle = externalNodeErrors[n.id];
       } else if (externalNodeNeedsConfirm[n.id]) {
         badge = '●';
-        badgeTitle = 'Confirm to run this external command (see the Inspector)';
+        badgeTitle = t.externalConfirm;
       }
     }
     // In-engine ML denoise (denoise v2, stage 1): same priority ordering as
@@ -224,13 +291,13 @@ function buildNodes(
     if (n.kind === DENOISE_KIND) {
       if (denoiseNodeRunning[n.id]) {
         badge = '⟳';
-        badgeTitle = 'Denoise running — expect seconds to minutes';
+        badgeTitle = t.denoiseRunning;
       } else if (denoiseNodeErrors[n.id]) {
         badge = '⚠';
         badgeTitle = denoiseNodeErrors[n.id];
       } else if (denoiseNodeNeedsConsent[n.id]) {
         badge = '●';
-        badgeTitle = 'Download the denoise model to run this node (see the Inspector)';
+        badgeTitle = t.denoiseConsent;
       }
     }
     // LUT import node (docs/brief-bank/lut-import-node.md): same badge
@@ -239,14 +306,14 @@ function buildNodes(
     // the zero-input ImageSourceNode).
     if (n.kind === LUT_KIND && lutNodeMissing[n.id]) {
       badge = '⚠';
-      badgeTitle = 'referenced .cube not found';
+      badgeTitle = t.lutMissing;
     }
     return {
       id: n.id,
       type:
-        n.kind === 'input' ? 'input' : n.kind === 'output' ? 'output' : n.kind === BLEND_KIND ? 'blend' : n.kind === IMAGE_KIND ? 'image' : 'op',
+        n.kind === 'input' ? 'input' : n.kind === 'output' ? 'output' : n.kind === BLEND_KIND ? 'blend' : n.kind === IMAGE_KIND ? 'image' : n.kind === REROUTE_KIND ? 'reroute' : 'op',
       data: {
-        label: nodeLabel(n, fileName),
+        label: nodeName(n, fileName),
         // Round-11 fix pack item 4: nodeThumbs is buildPlan-derived (nodeSteps
         // only covers nodes reachable from the resolved output) — a
         // disconnected image node never gets one. Fall back to its own
@@ -262,10 +329,9 @@ function buildNodes(
         // carrying `link` — the graph is the review surface for auditing
         // what an AI wrote, so a linked node's shared-look identity must be
         // visible without opening the Inspector.
-        linkLabel: n.kind === DEVELOP_KIND && n.link ? `共通ルック: ${n.link.look}` : undefined,
+        linkedLook: n.kind === DEVELOP_KIND ? n.link?.look : undefined,
       },
       position: n.position,
-      selected: n.id === selectedNodeId,
       sourcePosition: 'right',
       targetPosition: 'left',
       deletable:
@@ -280,32 +346,60 @@ function buildNodes(
         n.kind === DENOISE_KIND ||
         n.kind === LUT_KIND ||
         n.kind === LOCALTONE_KIND ||
+        n.kind === REROUTE_KIND ||
         (n.kind === 'output' && outputCount > 1),
     };
   }) as Node[];
 }
 
 /**
- * Node editor rendering the GraphDoc. Selection feeds the inspector; ops can
- * be inserted before the output (toolbar), removed (Delete/Backspace), and
- * rewired by dragging a connection onto an input — the store validates and
- * rejects wirings that break the DAG.
+ * A rebuilt node without `measured` counts as unmeasured until React Flow has
+ * observed it again: a selection box dragged over a thumbnail refresh would
+ * then select every node, and the frame around the selection would collapse.
+ * So the size is carried over, unless the text that sets it changed.
+ */
+function keepMeasured(next: Node[], prev: Node[]): Node[] {
+  const byId = new Map(prev.map((n) => [n.id, n]));
+  return next.map((n) => {
+    const old = byId.get(n.id);
+    const same = old?.measured && old.type === n.type && old.data.label === n.data.label && old.data.linkedLook === n.data.linkedLook;
+    return same ? { ...n, measured: old.measured } : n;
+  });
+}
+
+/**
+ * React Flow keeps the frame of a box selection until the next click. When
+ * the selection empties some other way (undo, another photo) the frame would
+ * stay behind as a dot at the graph's origin.
+ */
+function SelectionFrameReset({ empty }: { empty: boolean }) {
+  const rfStore = useStoreApi();
+  useEffect(() => {
+    if (empty) rfStore.setState({ nodesSelectionActive: false });
+  }, [empty, rfStore]);
+  return null;
+}
+
+/**
+ * Node editor rendering the GraphDoc. The selection (nodeSelectionStore.ts)
+ * feeds the inspector; ops can be inserted before the output (toolbar),
+ * removed (Delete/Backspace), and rewired by dragging a connection onto an
+ * input — the store validates and rejects wirings that break the DAG.
  */
 export function NodeEditorPanel() {
+  const t = useText('nodes');
   const fileName = useAppStore((s) => s.fileName);
   const imagePath = useAppStore((s) => s.imagePath);
   // Item 1's fitView trigger reads this too — see the doc comment below on
   // why it keys off 'ready' rather than the raw imagePath change.
   const imageStatus = useAppStore((s) => s.imageStatus);
   const graph = useAppStore((s) => s.graph);
-  const selectedNodeId = useAppStore((s) => s.selectedNodeId);
-  const selectNode = useAppStore((s) => s.selectNode);
-  const moveNode = useAppStore((s) => s.moveNode);
+  const moveNodes = useAppStore((s) => s.moveNodes);
   const arrangeNodes = useAppStore((s) => s.arrangeNodes);
   const addOpNode = useAppStore((s) => s.addOpNode);
-  const removeOpNode = useAppStore((s) => s.removeOpNode);
   const connectEdge = useAppStore((s) => s.connectEdge);
-  const removeEdge = useAppStore((s) => s.removeEdge);
+  const addNodeFromPort = useAppStore((s) => s.addNodeFromPort);
+  const removeNodesAndEdges = useAppStore((s) => s.removeNodesAndEdges);
   const connectNotice = useAppStore((s) => s.connectNotice);
   const graphBroken = useAppStore((s) => s.graphBroken);
   // Per-node-preview pack: RENDER OUTPUT, not doc input (kept out of
@@ -315,7 +409,6 @@ export function NodeEditorPanel() {
   // write path into React Flow.
   const nodeThumbs = useAppStore((s) => s.nodeThumbs);
   const inspectNodeId = useAppStore((s) => s.inspectNodeId);
-  const setInspectNode = useAppStore((s) => s.setInspectNode);
   // Image node feature: missing-file badge state, resynced the same
   // debounced way nodeThumbs/inspectNodeId are (see below).
   const imageNodeMissing = useAppStore((s) => s.imageNodeMissing);
@@ -336,8 +429,9 @@ export function NodeEditorPanel() {
   // LUT import node (docs/brief-bank/lut-import-node.md): missing-file badge
   // state, resynced the same debounced way as imageNodeMissing above.
   const lutNodeMissing = useAppStore((s) => s.lutNodeMissing);
-  // edge selection is transient UI state — the GraphDoc doesn't carry it
-  const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
+  const selection = useNodeSelection();
+  // True from the press that may start a selection box to its release.
+  const boxingRef = useRef(false);
 
   // React Flow's OWN, LOCAL node list — NOT derived fresh from `graph` on
   // every render. This is the fix for the node-drag lag (#pointer-drag-lag):
@@ -347,14 +441,13 @@ export function NodeEditorPanel() {
   // to the worker on every move. Instead, onNodesChange applies EVERY change
   // (including in-flight 'position' drag changes) to this local state only;
   // the GraphDoc is written exactly once, at drag end (onNodeDragStop below).
-  // nodeThumbs/inspectNodeId resync the SAME way as graph/fileName/selection
+  // nodeThumbs/inspectNodeId resync the SAME way as graph/fileName
   // below (they change at most every ~300ms, via CanvasView's debounce — far
   // below drag-lag territory, so no extra guard is needed for them).
   const [rfNodes, setRfNodes] = useState<Node[]>(() =>
     buildNodes(
       graph,
       fileName,
-      selectedNodeId,
       nodeThumbs,
       inspectNodeId,
       imageNodeMissing,
@@ -365,37 +458,43 @@ export function NodeEditorPanel() {
       denoiseNodeNeedsConsent,
       denoiseNodeErrors,
       denoiseNodeRunning,
-      lutNodeMissing
+      lutNodeMissing,
+      t
     )
   );
   // Suppressed while a drag is in flight: the store's node position is still
   // the PRE-drag value until drop, so resyncing from it mid-drag would fight
   // the local per-move state right back into the lag this exists to avoid.
   const draggingRef = useRef(false);
+  // Bumped when a drag ends without the graph changing: a resync suppressed
+  // during the drag would otherwise never run.
+  const [resyncTick, setResyncTick] = useState(0);
   useEffect(() => {
     if (draggingRef.current) return;
-    setRfNodes(
-      buildNodes(
-        graph,
-        fileName,
-        selectedNodeId,
-        nodeThumbs,
-        inspectNodeId,
-        imageNodeMissing,
-        externalNodeNeedsConfirm,
-        externalNodeErrors,
-        externalNodeRunning,
-        imageNodeSourceThumbs,
-        denoiseNodeNeedsConsent,
-        denoiseNodeErrors,
-        denoiseNodeRunning,
-        lutNodeMissing
+    setRfNodes((prev) =>
+      keepMeasured(
+        buildNodes(
+          graph,
+          fileName,
+          nodeThumbs,
+          inspectNodeId,
+          imageNodeMissing,
+          externalNodeNeedsConfirm,
+          externalNodeErrors,
+          externalNodeRunning,
+          imageNodeSourceThumbs,
+          denoiseNodeNeedsConsent,
+          denoiseNodeErrors,
+          denoiseNodeRunning,
+          lutNodeMissing,
+          t
+        ),
+        prev
       )
     );
   }, [
     graph,
     fileName,
-    selectedNodeId,
     nodeThumbs,
     inspectNodeId,
     imageNodeMissing,
@@ -407,6 +506,8 @@ export function NodeEditorPanel() {
     denoiseNodeErrors,
     denoiseNodeRunning,
     lutNodeMissing,
+    t,
+    resyncTick,
   ]);
 
   // Round-12 fix pack item 1 ("開くRAWによってはノードが何も表示されない？"): React
@@ -459,7 +560,7 @@ export function NodeEditorPanel() {
   useEffect(() => {
     if (!pendingFitRef.current) return;
     pendingFitRef.current = false;
-    rfInstanceRef.current?.fitView({ padding: 0.2, maxZoom: 1 });
+    rfInstanceRef.current?.fitView(AUTO_FIT);
   }, [rfNodes]);
 
   // Nodes React Flow actually renders: always the stored doc positions,
@@ -467,72 +568,215 @@ export function NodeEditorPanel() {
   // (node-editor-ux.md's auto-layout-toggle prototype decided 2026-07-18),
   // not a view-only projection, so there's no second position source to pick
   // between anymore.
-  const displayNodes = rfNodes;
+  const displayNodes = useMemo(() => {
+    const selected = new Set(selection.nodeIds);
+    return rfNodes.map((n) => (selected.has(n.id) ? { ...n, selected: true } : n));
+  }, [rfNodes, selection.nodeIds]);
 
   const edges: Edge[] = graph.edges.map((e) => ({
     id: e.id,
     source: e.source,
     target: e.target,
     targetHandle: e.targetHandle,
-    selected: e.id === selectedEdgeId,
+    selected: selection.edgeIds.includes(e.id),
+    ariaLabel: t.a11yWire(e.source, e.target),
   }));
 
-  // ⌥-click toggles inspect mode instead of selecting (per-node-preview pack,
-  // tier 2) — the same node also has its own always-visible "eye" button
-  // (NodeThumb above) for discoverability, per the brief.
-  const onNodeClick: NodeMouseHandler = useCallback(
-    (ev, node) => {
-      if (ev.altKey) {
-        setInspectNode(inspectNodeId === node.id ? null : node.id);
-        return;
-      }
-      selectNode(node.id);
-    },
-    [selectNode, setInspectNode, inspectNodeId]
+  const ariaLabelConfig = useMemo(
+    () => ({ 'node.a11yDescription.keyboardDisabled': t.a11yNode, 'edge.a11yDescription.default': t.a11yEdge }),
+    [t]
   );
-  // Every intermediate position lands in local state only (see rfNodes above)
-  // — applyNodeChanges is the same helper React Flow's own useNodesState uses.
-  const onNodesChange = useCallback((changes: NodeChange[]) => {
-    setRfNodes((nds) => applyNodeChanges(changes, nds));
+
+  // The one way a selection change reaches the store from React Flow.
+  const commitSelection = useCallback((sel: NodeSelection) => {
+    if (boxingRef.current) setNodeSelectionLive(sel);
+    else setNodeSelection(sel);
   }, []);
+  // React Flow has already applied its own rules (click selects one, ⌘-click
+  // toggles, a click inside a group keeps the group) through onNodesChange.
+  // What is left is which of the selected nodes the Inspector shows.
+  const onNodeClick: NodeMouseHandler = useCallback((_ev, node) => {
+    const sel = useNodeSelection.getState();
+    if (sel.nodeIds.includes(node.id)) setNodeSelection({ ...sel, primary: node.id });
+  }, []);
+  // Every intermediate drag position lands in local state only (see rfNodes
+  // above) — applyNodeChanges is the same helper React Flow's own
+  // useNodesState uses. Not applied:
+  //  - 'select': the selection lives in nodeSelectionStore.
+  //  - 'remove': the graph decides (onDelete below). The store can refuse a
+  //    deletion, and the node must then stay on screen.
+  //  - 'position' outside a drag: React Flow moves a focused node with the
+  //    arrow keys. Those keys step the filmstrip, and the move would never
+  //    reach the graph.
+  const onNodesChange = useCallback(
+    (changes: NodeChange[]) => {
+      const selects = changes.filter((c) => c.type === 'select');
+      if (selects.length > 0) {
+        const sel = useNodeSelection.getState();
+        const nodeIds = applySelectChanges(sel.nodeIds, selects);
+        if (nodeIds !== sel.nodeIds) commitSelection({ ...sel, nodeIds });
+      }
+      const rest = changes.filter(
+        (c) => c.type !== 'select' && c.type !== 'remove' && (c.type !== 'position' || draggingRef.current)
+      );
+      if (rest.length > 0) setRfNodes((nds) => applyNodeChanges(rest, nds));
+    },
+    [commitSelection]
+  );
+  const onEdgesChange = useCallback(
+    (changes: EdgeChange[]) => {
+      // A box also selects every edge touching a boxed node. Ignored: with
+      // only the input boxed, Delete would cut its wire.
+      const selects = changes.filter((c) => c.type === 'select').filter((c) => !(boxingRef.current && c.selected));
+      if (selects.length === 0) return;
+      const sel = useNodeSelection.getState();
+      const edgeIds = applySelectChanges(sel.edgeIds, selects);
+      if (edgeIds !== sel.edgeIds) commitSelection({ ...sel, edgeIds });
+    },
+    [commitSelection]
+  );
+  // Both also fire when the selection's frame is dragged instead of a node.
   const onNodeDragStart: OnNodeDrag = useCallback(() => {
     draggingRef.current = true;
   }, []);
-  // The ONE point the GraphDoc actually changes: one moveNode call, one
-  // history entry, regardless of how many mouse-moves the drag contained.
+  // The ONE point the GraphDoc actually changes: one moveNodes call, one
+  // history entry, however many nodes and mouse-moves the drag contained.
   const onNodeDragStop: OnNodeDrag = useCallback(
-    (_ev, node) => {
+    (_ev, _node, nodes) => {
       draggingRef.current = false;
-      moveNode(node.id, node.position);
+      const moved = moveNodes(Object.fromEntries(nodes.map((n) => [n.id, n.position])));
+      if (!moved) setResyncTick((n) => n + 1);
     },
-    [moveNode]
+    [moveNodes]
   );
   const onConnect = useCallback(
     (conn: Connection) => {
       if (!conn.source || !conn.target) return;
-      const handle =
-        conn.targetHandle === 'a' || conn.targetHandle === 'b' || conn.targetHandle === 'mask'
-          ? conn.targetHandle
-          : undefined;
-      connectEdge(conn.source, conn.target, handle);
+      connectEdge(conn.source, conn.target, asInputHandle(conn.targetHandle));
     },
     [connectEdge]
   );
-  // one unified delete handler: node deletion rewires its neighbors itself,
-  // so the adjacent edges React Flow reports alongside must NOT be removed
-  // separately (their freed ids may already be reused by the bypass edge)
+
+  const [droppedWire, setDroppedWire] = useState<DroppedWire | null>(null);
+  const openWire = droppedWire?.graph === graph ? droppedWire : null;
+  const menuListRef = useRef<HTMLDivElement>(null);
+  const menuOpenRef = useRef(false);
+  menuOpenRef.current = openWire !== null;
+  const closeMenu = useCallback(() => setDroppedWire(null), []);
+  const onConnectEnd: OnConnectEnd = useCallback((ev, { fromHandle, toHandle }) => {
+    const rf = rfInstanceRef.current;
+    const target = ev.target as HTMLElement;
+    // `toHandle` is set near a port too, also one that refuses the wire.
+    if (!rf || !fromHandle || toHandle || !target.closest('.react-flow__pane') || target.closest('.react-flow__node')) return;
+    const pointer = 'changedTouches' in ev ? ev.changedTouches[0] : ev;
+    if (!pointer) return;
+    const { nodeId } = fromHandle;
+    const port: PortRef =
+      fromHandle.type === 'source' ? { nodeId, side: 'source' } : { nodeId, side: 'target', handle: asInputHandle(fromHandle.id) };
+    const doc = useAppStore.getState().graph;
+    const kinds = addableKindsForPort(doc, port);
+    if (kinds.length === 0) return;
+    const at = { x: pointer.clientX, y: pointer.clientY };
+    setDroppedWire({ port, kinds, at, drop: rf.screenToFlowPosition(at), graph: doc });
+  }, []);
+  const onEdgeDoubleClick: EdgeMouseHandler = useCallback((ev, edge) => {
+    const rf = rfInstanceRef.current;
+    if (rf) insertRerouteAt(edge.id, rf.screenToFlowPosition({ x: ev.clientX, y: ev.clientY }));
+  }, []);
+  // One handler for nodes and edges, so a mixed selection is one undo entry.
+  // React Flow leaves out nodes that are not `deletable` and adds the edges
+  // touching the deleted ones; the store lets those go with their node.
   const onDelete = useCallback(
     ({ nodes: deletedNodes, edges: deletedEdges }: { nodes: Node[]; edges: Edge[] }) => {
-      if (deletedNodes.length > 0) {
-        for (const node of deletedNodes) removeOpNode(node.id);
-      } else {
-        for (const edge of deletedEdges) removeEdge(edge.id);
-      }
-      setSelectedEdgeId(null);
+      removeNodesAndEdges(
+        deletedNodes.map((n) => n.id),
+        deletedEdges.map((e) => e.id)
+      );
     },
-    [removeOpNode, removeEdge]
+    [removeNodesAndEdges]
   );
-  const onEdgeClick = useCallback((_ev: React.MouseEvent, edge: Edge) => setSelectedEdgeId(edge.id), []);
+  /** Frames the selected nodes, or the whole graph when none is selected. */
+  const fitToSelection = useCallback(() => {
+    const { nodeIds } = useNodeSelection.getState();
+    void rfInstanceRef.current?.fitView({ ...MANUAL_FIT, nodes: nodeIds.length > 0 ? nodeIds.map((id) => ({ id })) : undefined });
+  }, []);
+
+  const editorRef = useRef<HTMLDivElement>(null);
+  const lastPressInsideRef = useRef(false);
+  useEffect(() => {
+    const onPointerDown = (ev: PointerEvent) => {
+      lastPressInsideRef.current = editorRef.current?.contains(ev.target as globalThis.Node) === true;
+    };
+    // On window, so it runs after React Flow has handled the release.
+    const onPointerEnd = () => {
+      if (!boxingRef.current) return;
+      boxingRef.current = false;
+      setNodeSelection(useNodeSelection.getState());
+    };
+    // `F` belongs to the editor only while the user is working in it. DOM
+    // focus cannot tell: a press on empty space focuses nothing.
+    const onKeyDown = (ev: KeyboardEvent) => {
+      // Ahead of App.tsx's shortcuts on the same target and phase: a child's
+      // effects run before its parent's, so this listener was added first.
+      if (menuOpenRef.current) {
+        portAddMenuKey(ev, menuListRef.current, closeMenu);
+        return;
+      }
+      if (ev.key.toLowerCase() !== 'f' || ev.metaKey || ev.ctrlKey || ev.altKey || ev.shiftKey) return;
+      if (!lastPressInsideRef.current || controlOwnsKey(ev) || isTextEntry(ev.target)) return;
+      ev.preventDefault();
+      fitToSelection();
+    };
+    window.addEventListener('pointerdown', onPointerDown, { capture: true });
+    window.addEventListener('pointerup', onPointerEnd);
+    window.addEventListener('pointercancel', onPointerEnd);
+    window.addEventListener('keydown', onKeyDown, { capture: true });
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown, { capture: true });
+      window.removeEventListener('pointerup', onPointerEnd);
+      window.removeEventListener('pointercancel', onPointerEnd);
+      window.removeEventListener('keydown', onKeyDown, { capture: true });
+    };
+  }, [fitToSelection, closeMenu]);
+
+  const onPointerDownCapture = useCallback((ev: React.PointerEvent) => {
+    const target = ev.target as HTMLElement;
+    if (ev.button === 0) {
+      // Shift starts a box over a node too (React Flow's selectionKeyCode).
+      boxingRef.current = target.classList.contains('react-flow__pane') || ev.shiftKey;
+      return;
+    }
+    // React Flow pans only from empty space; with the right button there is
+    // nothing else a drag from a node, an edge or the frame could mean.
+    const rf = rfInstanceRef.current;
+    if (ev.button !== 2 || !rf || !target.closest('.nopan')) return;
+    const from = { x: ev.clientX, y: ev.clientY, view: rf.getViewport() };
+    const onMove = (move: PointerEvent) =>
+      void rf.setViewport({ ...from.view, x: from.view.x + move.clientX - from.x, y: from.view.y + move.clientY - from.y });
+    const stop = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', stop);
+      window.removeEventListener('pointercancel', stop);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', stop);
+    window.addEventListener('pointercancel', stop);
+  }, []);
+  const onClickCapture = useCallback((ev: React.MouseEvent) => {
+    const target = ev.target as HTMLElement;
+    // ⌥-click toggles inspect mode instead of selecting (per-node-preview
+    // pack, tier 2) — taken here, before React Flow selects the node. The
+    // node's always-visible "eye" button (NodeThumb above) does the same.
+    const id = ev.altKey && !target.closest('button') ? target.closest<HTMLElement>('.react-flow__node')?.dataset.id : undefined;
+    if (id !== undefined) {
+      ev.stopPropagation();
+      const app = useAppStore.getState();
+      app.setInspectNode(app.inspectNodeId === id ? null : id);
+      return;
+    }
+    // A click between the nodes of a box selection is a click on empty space.
+    if (target.classList.contains('react-flow__nodesselection-rect')) setNodeSelection(EMPTY_SELECTION);
+  }, []);
   // "Arrange" (node-editor-ux.md's auto-layout-toggle successor, decided
   // 2026-07-18): runs the SAME dagre layout the view-only prototype used
   // (nodeAutoLayout.ts, unchanged) but WRITES the result into the doc via
@@ -559,10 +803,10 @@ export function NodeEditorPanel() {
   }, [graph.nodes, graph.edges, rfNodes, arrangeNodes]);
 
   return (
-    <div className="node-editor">
+    <div className="node-editor" ref={editorRef} onPointerDownCapture={onPointerDownCapture} onClickCapture={onClickCapture}>
       {graphBroken && (
         <div className="node-editor-banner" data-testid="broken-banner">
-          input → output path is broken — preview shows the unedited image (pass-through)
+          {t.broken}
         </div>
       )}
       {connectNotice && (
@@ -574,40 +818,69 @@ export function NodeEditorPanel() {
         nodes={displayNodes}
         edges={edges}
         nodeTypes={nodeTypes}
+        edgeTypes={edgeTypes}
         colorMode="dark"
         fitView
-        fitViewOptions={{ maxZoom: 1, padding: 0.2 }}
+        fitViewOptions={AUTO_FIT}
+        minZoom={MIN_ZOOM}
+        selectionOnDrag
+        panOnDrag={PAN_BUTTONS}
+        panActivationKeyCode={null} // Space fits the preview (App.tsx)
         onInit={onInit}
         proOptions={{ hideAttribution: true }}
+        ariaLabelConfig={ariaLabelConfig}
         deleteKeyCode={['Backspace', 'Delete']}
         onNodeClick={onNodeClick}
         onNodesChange={onNodesChange}
+        onEdgesChange={onEdgesChange}
         onNodeDragStart={onNodeDragStart}
         onNodeDragStop={onNodeDragStop}
         onDelete={onDelete}
-        onEdgeClick={onEdgeClick}
         onConnect={onConnect}
-        onPaneClick={() => {
-          selectNode(null);
-          setSelectedEdgeId(null);
-        }}
+        onConnectEnd={onConnectEnd}
+        onEdgeDoubleClick={onEdgeDoubleClick}
+        onPaneClick={() => setNodeSelection(EMPTY_SELECTION)}
       >
         <Background gap={16} />
+        <SelectionFrameReset empty={selection.nodeIds.length === 0} />
       </ReactFlow>
       {/* Placed AFTER <ReactFlow> in the DOM (same trick CanvasView.tsx's
           .canvas-controls uses over the canvas element) so it isn't buried
           under React Flow's own panes despite both being position: absolute
           siblings inside .node-editor's stacking context. */}
-      <div className="node-editor-controls">
-        <button
-          type="button"
-          onClick={onArrange}
-          data-testid="node-editor-arrange"
-          title="Arrange nodes left-to-right (⌘Z to undo)"
-        >
-          Arrange
-        </button>
+      <div className="node-editor-footer">
+        <div className="node-editor-hint" data-testid="node-editor-hint">
+          {t.hint}
+        </div>
+        <div className="node-editor-controls">
+          <Button
+            onClick={fitToSelection}
+            data-testid="node-editor-fit"
+            tip={selection.nodeIds.length > 0 ? t.fitSelectionTip : t.fitAllTip}
+          >
+            {selection.nodeIds.length > 0 ? t.fitSelection : t.fitAll}
+          </Button>
+          <Button
+            onClick={onArrange}
+            data-testid="node-editor-arrange"
+            tip={t.arrangeTip}
+          >
+            {t.arrange}
+          </Button>
+        </div>
       </div>
+      {openWire && (
+        <PortAddMenu
+          at={openWire.at}
+          kinds={openWire.kinds}
+          listRef={menuListRef}
+          onClose={closeMenu}
+          onPick={(kind) => {
+            closeMenu();
+            addNodeFromPort(kind, openWire.port, droppedNodePosition(kind, openWire.port, openWire.drop));
+          }}
+        />
+      )}
     </div>
   );
 }

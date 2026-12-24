@@ -154,6 +154,13 @@ describe('diffLook', () => {
       expect(lines).toHaveLength(1);
       expect(lines[0]).toMatch(/^dev: toneCurve\.r /);
     });
+
+    it('parametric sliders and splits are reported by value', () => {
+      const base = defaultDevelopParams().toneCurve;
+      const toneCurve = { ...base, parametric: { ...base.parametric, highlights: -20, shadowSplit: 35 } };
+      const lines = diffLook(doc(chain(devNode('dev')), chainEdges), doc(chain(devNode('dev', { toneCurve })), chainEdges));
+      expect(lines).toEqual(['dev: toneCurve.parametric.highlights 0 → -20', 'dev: toneCurve.parametric.shadowSplit +25 → +35']);
+    });
   });
 
   it('hsl band change', () => {
@@ -192,10 +199,18 @@ describe('diffLook', () => {
     expect(diffLook(a, b)).toContain('dev: effects.vignette 0 → -30');
   });
 
+  it('grainRoughness change', () => {
+    const devB = defaultDevelopParams();
+    devB.effects.grainRoughness = 80;
+    const a = doc(chain(devNode('dev')), chainEdges);
+    const b = doc(chain(devNode('dev', { effects: devB.effects })), chainEdges);
+    expect(diffLook(a, b)).toContain('dev: effects.grainRoughness +50 → +80');
+  });
+
   it('input geometry (crop/angle) + lens change', () => {
     const a = doc(chain(devNode('dev')), chainEdges);
     const bNodes = chain(devNode('dev'));
-    bNodes[0] = inputNode({ geometry: { crop: { x: 0.1, y: 0, w: 0.8, h: 1 }, angle: 5, orientation: { quarterTurns: 0, flipH: false } } });
+    bNodes[0] = inputNode({ geometry: { crop: { x: 0.1, y: 0, w: 0.8, h: 1 }, angle: 5, orientation: { quarterTurns: 0, flipH: false }, perspective: { vertical: 0, horizontal: 0 } } });
     const b = doc(bNodes, chainEdges);
     const lines = diffLook(a, b);
     expect(lines).toContain('in: geometry.crop.x 0 → +0.1');
@@ -346,6 +361,12 @@ describe('diffLook', () => {
       const a = doc([outputNode('out')]);
       const b = doc([outputNode('out', { export: { maxDim: null } })]);
       expect(diffLook(a, b)).toContain('out: export.maxDim inherit → full-res');
+    });
+
+    it('export sharpen override is reported (spec F)', () => {
+      const a = doc([outputNode('out')]);
+      const b = doc([outputNode('out', { export: { sharpen: 'standard' } })]);
+      expect(diffLook(a, b)).toContain('out: export.sharpen inherit → standard');
     });
   });
 

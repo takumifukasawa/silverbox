@@ -42,6 +42,11 @@
  *     SHA-256 hex string pinned for a fixed 200-byte test buffer and
  *     independently cross-checked via `openssl dgst -sha256` at authoring
  *     time (see the comment on FINGERPRINT_GOLDEN below).
+ *  9. The §11 look hash: the value printed under
+ *     `<!-- spec-example: look-hash -->` equals both `lookHash.ts`'s
+ *     `lookHashOfFile` on the §10 look example and the four steps of §11.1
+ *     written out here with node:crypto (serializeGraphDoc, keep
+ *     schemaVersion + graph, JSON.stringify, SHA-256 hex).
  */
 import { createHash } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -123,19 +128,23 @@ async function bundleToTempModule(relSrcPath) {
 }
 
 const workDir = mkdtempSync(join(tmpdir(), 'silverbox-sidecar-spec-'));
-let graphDocMod, projectDocMod;
+let graphDocMod, projectDocMod, lookHashMod;
 try {
-  const [graphDocJs, projectDocJs] = await Promise.all([
+  const [graphDocJs, projectDocJs, lookHashJs] = await Promise.all([
     bundleToTempModule('src/renderer/engine/graph/graphDoc.ts'),
     bundleToTempModule('src/renderer/engine/graph/projectDoc.ts'),
+    bundleToTempModule('src/renderer/engine/graph/lookHash.ts'),
   ]);
   const graphDocPath = join(workDir, 'graphDoc.bundle.mjs');
   const projectDocPath = join(workDir, 'projectDoc.bundle.mjs');
+  const lookHashPath = join(workDir, 'lookHash.bundle.mjs');
   writeFileSync(graphDocPath, graphDocJs, 'utf8');
   writeFileSync(projectDocPath, projectDocJs, 'utf8');
-  [graphDocMod, projectDocMod] = await Promise.all([
+  writeFileSync(lookHashPath, lookHashJs, 'utf8');
+  [graphDocMod, projectDocMod, lookHashMod] = await Promise.all([
     import(pathToFileURL(graphDocPath).href),
     import(pathToFileURL(projectDocPath).href),
+    import(pathToFileURL(lookHashPath).href),
   ]);
   check('bundled graphDoc.ts via esbuild and imported it under plain Node', true, null);
   check('bundled projectDoc.ts via esbuild and imported it under plain Node', true, null);
@@ -339,6 +348,22 @@ check(
   docRecipeFingerprint(FIXED_BUFFER)
 );
 check('fingerprint is 64 lowercase hex characters', /^[0-9a-f]{64}$/.test(docRecipeFingerprint(FIXED_BUFFER)), docRecipeFingerprint(FIXED_BUFFER));
+
+// --- 9. the §11 look hash ----------------------------------------------
+console.log('verify-sidecar-spec (§11 look hash of the §10 example):');
+const docHash = /<!--\s*spec-example:\s*look-hash\s*-->\s*\n`([0-9a-f]{64})`/m.exec(specText)?.[1] ?? null;
+check('found the §11 look hash (spec-example: look-hash)', docHash !== null, docHash);
+// §11.1 written out by hand: the writer, read back and written once more,
+// then schemaVersion + graph only, no indentation, SHA-256 of the UTF-8
+// bytes as lowercase hex.
+const roundTripped = parseGraphDoc(serializeGraphDoc(parseGraphDoc(lookText).graph, null, null)).graph;
+const written = JSON.parse(serializeGraphDoc(roundTripped, null, null));
+const byProcedure = createHash('sha256')
+  .update(JSON.stringify({ schemaVersion: written.schemaVersion, graph: written.graph }), 'utf8')
+  .digest('hex');
+check('the documented procedure (node:crypto) gives the documented hash', byProcedure === docHash, byProcedure);
+const byModule = await lookHashMod.lookHashOfFile(lookText);
+check('lookHash.ts gives the documented hash', byModule.hash === docHash, byModule);
 
 rmSync(workDir, { recursive: true, force: true });
 

@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
+import { HistoryPanel } from './HistoryPanel';
 import { useAppStore } from '../store/appStore';
 import { isDevelopFamily, isKnownFamilyId, type PresetFamilyId } from '../engine/graph/presetFamilies';
 import { parsePresetFile } from '../engine/graph/presetDoc';
-import { BASE_TONE_IDS, BASE_TONE_LABELS, sanitizeBaseTone, type BaseToneId } from '../engine/color/baseTone';
+import { BASE_TONE_IDS, sanitizeBaseTone, type BaseToneId } from '../engine/color/baseTone';
 import {
   BLEND_KIND,
   BLEND_PARAM_DEFS,
@@ -23,8 +24,9 @@ import {
   orientedDims,
   type ExportOverrides,
   type GraphNode,
-  type LensParams,
+  nodeBlendMode,
 } from '../engine/graph/graphDoc';
+import { BLEND_MODES, isBlendMode } from '../engine/graph/blendModes';
 import {
   defaultColorKeyMaskShape,
   defaultLinearMaskShape,
@@ -33,88 +35,114 @@ import {
   MASK_KIND,
   type MaskShape,
 } from '../engine/graph/maskNode';
-import { SPOTS_CAP, SPOTS_KIND } from '../engine/graph/spotsNode';
+import { DEFAULT_SPOT_FEATHER, SPOTS_CAP, SPOTS_KIND } from '../engine/graph/spotsNode';
 import { IMAGE_KIND, imageBaseName } from '../engine/graph/imageNode';
 import { defaultExternalParams, EXTERNAL_KIND } from '../engine/graph/externalNode';
 import { defaultDenoiseParams, DENOISE_KIND } from '../engine/graph/denoiseNode';
 import { denoiseModelSizeLabel } from '../../../shared/denoiseModel';
+import { EXPORT_COLOR_SPACES, EXPORT_SHARPEN_VALUES } from '../../../shared/ipc';
 import { defaultLutParams, LUT_KIND } from '../engine/graph/lutNode';
 import { defaultLocalToneParams, LOCALTONE_KIND, LOCALTONE_SIGMA_R_DEFAULT } from '../engine/graph/localToneNode';
+import { REROUTE_KIND } from '../engine/graph/rerouteNode';
 import { anchorRadiusToOutput, outputRadiusToAnchor } from '../engine/graph/anchorSpace';
 import {
   defaultDevelopParams,
+  defaultParametricCurve,
   GRADING_REGIONS,
   HSL_BAND_CENTER_DEG,
   HSL_BANDS,
+  PARAMETRIC_SPLIT_RANGE,
+  PARAMETRIC_SPLITS,
+  parametricSplitRange,
   type DevelopParams,
   type HslBand,
+  type ParametricCurveParams,
   type ProfileParams,
 } from '../engine/graph/developNode';
 import { ColorWheel } from './ColorWheel';
 import { createDefaultCustomShaderParams } from '../engine/graph/customShaderNode';
 import { ShaderEditor } from './ShaderEditor';
 import { ToneCurveEditor } from './ToneCurveEditor';
+import { useText, type Texts } from '../i18n';
+import { optionLabel } from './labels';
 import { showAcrLookOption } from './profileSourceOptions';
+import { Button, Checkbox, IconButton, ParamField, ParamRow, Row, Section, Segmented, Select, TextField, type ParamDef } from './kit';
 
 /**
- * Common parameter row (UI spec §6): label / range / number in a grid;
- * double-clicking the row resets to the default. `defaultValue` overrides
- * the static def.default (WB resets to the image's as-shot values). A 'log'
- * scale rides a hidden 0..1000 position axis (Kelvin travel); the number
- * input always speaks real units.
+ * A node parameter as a kit ParamRow (label + number field; double-click resets). Commits through
+ * updateNodeParam(nodeId, def.key, v). `defaultValue` overrides the static def.default
+ * (WB resets to the image's as-shot values).
  */
-function ParamSlider({
+function NodeParamRow({
   nodeId,
   def,
   value,
   defaultValue,
-  setValue,
   testId,
 }: {
   nodeId: string;
   def: OpParamDef;
   value: number;
   defaultValue?: number;
-  /** Overrides the default updateNodeParam(nodeId, def.key, v) commit (e.g. the input node's lens, which isn't stored under node.params). */
-  setValue?: (v: number) => void;
-  /** Optional data-testid on the range input (spot-inspector-radius precedent) — most rows are found by label/position instead. */
+  /** Optional data-testid on the number field — most rows are found by label/position instead. */
   testId?: string;
 }) {
   const updateNodeParam = useAppStore((s) => s.updateNodeParam);
-  const set = (v: number) => {
-    const clamped = Math.min(def.max, Math.max(def.min, v));
-    if (setValue) setValue(clamped);
-    else updateNodeParam(nodeId, def.key, clamped);
-  };
-  const resetTo = defaultValue ?? def.default;
-  const changed = value !== resetTo;
-  const isLog = def.scale === 'log';
-  const toPos = (v: number) => (1000 * Math.log(v / def.min)) / Math.log(def.max / def.min);
-  const fromPos = (p: number) => Math.round(def.min * Math.exp((p / 1000) * Math.log(def.max / def.min)));
   return (
-    <div className="param-row" title="Double-click to reset" onDoubleClick={() => set(resetTo)}>
-      <span className={`param-label${changed ? ' changed' : ''}`}>{def.label}</span>
-      <input
-        type="range"
-        data-testid={testId}
-        className={def.gradient ? 'param-range--gradient' : undefined}
-        style={def.gradient ? { background: def.gradient } : undefined}
-        min={isLog ? 0 : def.min}
-        max={isLog ? 1000 : def.max}
-        step={isLog ? 1 : def.step}
-        value={isLog ? toPos(Math.max(def.min, value)) : value}
-        onChange={(ev) => set(isLog ? fromPos(Number(ev.target.value)) : Number(ev.target.value))}
-      />
-      <input
-        type="number"
-        className="param-number"
-        min={def.min}
-        max={def.max}
-        step={def.step}
+    <ParamRow
+      def={def}
+      value={value}
+      defaultValue={defaultValue}
+      data-testid={testId}
+      onChange={(v) => updateNodeParam(nodeId, def.key, v)}
+    />
+  );
+}
+
+/**
+ * A ParamRow whose store action takes a coalesceKey (lens, masks, spots, and the node kinds with
+ * their own setter): `commit(v, key)` gets one key per drag, so a drag is one undo entry. A run of
+ * key steps (↑ ↓) shares a key until the next press on the row; a typed value or a reset passes
+ * null, an entry of its own.
+ */
+function SessionParamRow({
+  def,
+  value,
+  sessionKey,
+  commit,
+  title,
+  testId,
+}: {
+  def: ParamDef;
+  value: number;
+  /** Prefix of the coalesceKey; unique per node and field. */
+  sessionKey: string;
+  commit: (v: number, coalesceKey: string | null) => void;
+  title?: string;
+  testId?: string;
+}) {
+  const session = useRef<number | null>(null);
+  return (
+    <div
+      onPointerDown={() => {
+        session.current = Date.now();
+      }}
+      onPointerUp={() => {
+        session.current = null;
+      }}
+    >
+      <ParamRow
+        def={def}
         value={value}
-        onChange={(ev) => {
-          const v = Number(ev.target.value);
-          if (Number.isFinite(v)) set(v);
+        title={title}
+        data-testid={testId}
+        onChange={(v, how) => {
+          if (how === 'type' || how === 'reset') {
+            commit(v, null);
+            return;
+          }
+          session.current ??= Date.now();
+          commit(v, `${sessionKey}:${session.current}`);
         }}
       />
     </div>
@@ -122,45 +150,115 @@ function ParamSlider({
 }
 
 /**
- * Collapsible inspector section (UI spec §5). `badge` (linked-looks-
- * stage-b.md semantic 4) renders to the right of the title — the
- * 「この写真だけ個別調整中」 fork indicator + its "合わせる" revert button,
- * when this section's develop family/families are forked off a linked
- * look; absent for every section on an unlinked (or fully-following) node.
+ * A Develop slider: `key` is the dotted path into DevelopParams, which is also what a commit writes
+ * and what the row's name is looked up by (`developRows` in i18n/inspector.ts).
  */
-function Section({ title, children, badge }: { title: string; children: React.ReactNode; badge?: React.ReactNode }) {
-  const [open, setOpen] = useState(true);
-  return (
-    <div className="inspector-section">
-      <div className="inspector-section-header" onClick={() => setOpen((o) => !o)}>
-        <span className="inspector-section-caret">{open ? '▾' : '▸'}</span> {title}
-        {badge && (
-          <span className="inspector-section-badge" onClick={(ev) => ev.stopPropagation()}>
-            {badge}
-          </span>
-        )}
-      </div>
-      {open && <div className="inspector-section-body">{children}</div>}
-    </div>
-  );
+type DevelopRowDef = Omit<OpParamDef, 'label'> & { key: keyof Texts<'inspector'>['developRows']; testId?: string };
+
+const develop = (key: DevelopRowDef['key'], min: number, max: number, step: number, def: number, testId?: string): DevelopRowDef => ({
+  key,
+  min,
+  max,
+  step,
+  default: def,
+  testId,
+});
+
+/** The number at `key`'s path in the Develop params. */
+function developValue(params: DevelopParams, key: string): number | undefined {
+  const v = key.split('.').reduce<unknown>((o, k) => (o as Record<string, unknown> | undefined)?.[k], params);
+  return typeof v === 'number' ? v : undefined;
 }
 
-const DEVELOP_BASIC_DEFS: OpParamDef[] = [
-  { key: 'basic.ev', label: 'Exposure', min: -5, max: 5, step: 0.01, default: 0 },
-  { key: 'basic.contrast', label: 'Contrast', min: -100, max: 100, step: 1, default: 0 },
-  { key: 'basic.highlights', label: 'Highlights', min: -100, max: 100, step: 1, default: 0 },
-  { key: 'basic.shadows', label: 'Shadows', min: -100, max: 100, step: 1, default: 0 },
-  { key: 'basic.whites', label: 'Whites', min: -100, max: 100, step: 1, default: 0 },
-  { key: 'basic.blacks', label: 'Blacks', min: -100, max: 100, step: 1, default: 0 },
-  { key: 'basic.saturation', label: 'Saturation', min: -100, max: 100, step: 1, default: 0 },
-  { key: 'basic.vibrance', label: 'Vibrance', min: -100, max: 100, step: 1, default: 0 },
+/** One row per def: adding a Develop slider is adding a line to its section's defs. */
+function DevelopRows({ nodeId, params, defs }: { nodeId: string; params: DevelopParams; defs: DevelopRowDef[] }) {
+  const names = useText('inspector').developRows;
+  return defs.map((def) => (
+    <NodeParamRow
+      key={def.key}
+      nodeId={nodeId}
+      def={{ ...def, label: names[def.key] }}
+      value={developValue(params, def.key) ?? def.default}
+      testId={def.testId}
+    />
+  ));
+}
+
+const BASIC_DEFS = [
+  develop('basic.ev', -5, 5, 0.01, 0),
+  develop('basic.contrast', -100, 100, 1, 0),
+  develop('basic.highlights', -100, 100, 1, 0),
+  develop('basic.shadows', -100, 100, 1, 0),
+  develop('basic.whites', -100, 100, 1, 0),
+  develop('basic.blacks', -100, 100, 1, 0),
+  develop('basic.saturation', -100, 100, 1, 0),
+  develop('basic.vibrance', -100, 100, 1, 0),
 ];
 
-const HSL_CHANNELS = [
-  { key: 'h', label: 'Hue' },
-  { key: 's', label: 'Saturation' },
-  { key: 'l', label: 'Luminance' },
-] as const;
+const REGION_DEFS = [
+  develop('toneCurve.parametric.highlights', -100, 100, 1, 0, 'curve-region-highlights'),
+  develop('toneCurve.parametric.lights', -100, 100, 1, 0, 'curve-region-lights'),
+  develop('toneCurve.parametric.darks', -100, 100, 1, 0, 'curve-region-darks'),
+  develop('toneCurve.parametric.shadows', -100, 100, 1, 0, 'curve-region-shadows'),
+];
+
+/**
+ * Where the regions meet. A row keeps its whole range, so its bar does not move when a neighbour
+ * does; a value past a neighbour is committed as the nearest one allowed.
+ */
+function SplitRows({ nodeId, parametric }: { nodeId: string; parametric: ParametricCurveParams }) {
+  const updateNodeParam = useAppStore((s) => s.updateNodeParam);
+  const names = useText('inspector').developRows;
+  const defaults = defaultParametricCurve();
+  return PARAMETRIC_SPLITS.map((split) => {
+    const [min, max] = PARAMETRIC_SPLIT_RANGE[split];
+    return (
+      <ParamRow
+        key={split}
+        def={{ label: names[`toneCurve.parametric.${split}`], min, max, step: 1, default: defaults[split] }}
+        value={parametric[split]}
+        data-testid={`curve-split-row-${split}`}
+        onChange={(v) => {
+          const [lo, hi] = parametricSplitRange(parametric, split);
+          updateNodeParam(nodeId, `toneCurve.parametric.${split}`, Math.min(hi, Math.max(lo, v)));
+        }}
+      />
+    );
+  });
+}
+
+const PROFILE_DEFS = [develop('profile.amount', 0, 100, 1, 0)];
+
+const GRADING_DEFS = [
+  develop('grading.blending', 0, 100, 1, 50),
+  develop('grading.balance', -100, 100, 1, 0),
+];
+
+const SHARPEN_DEFS = [
+  develop('detail.sharpen.amount', 0, 150, 1, 0),
+  develop('detail.sharpen.radius', 0.5, 3, 0.1, 1),
+  develop('detail.sharpen.masking', 0, 100, 1, 0),
+];
+
+const NOISE_DEFS = [
+  develop('detail.noiseLuminance.amount', 0, 100, 1, 0),
+  develop('detail.noiseLuminance.detail', 0, 100, 1, 50, 'detail-noise-luminance-detail'),
+  develop('detail.noiseLuminance.contrast', 0, 100, 1, 0, 'detail-noise-luminance-contrast'),
+  develop('detail.noiseColor.amount', 0, 100, 1, 0),
+  develop('detail.noiseColor.detail', 0, 100, 1, 50, 'detail-noise-color-detail'),
+  develop('detail.noiseColor.smoothness', 0, 100, 1, 50, 'detail-noise-color-smoothness'),
+];
+
+const EFFECTS_DEFS = [
+  develop('effects.dehaze', -100, 100, 1, 0),
+  develop('effects.clarity', -100, 100, 1, 0),
+  develop('effects.texture', -100, 100, 1, 0),
+  develop('effects.grain', 0, 100, 1, 0),
+  develop('effects.grainSize', 1, 3, 0.1, 1.5),
+  develop('effects.grainRoughness', 0, 100, 1, 50),
+  develop('effects.vignette', -100, 100, 1, 0),
+  develop('effects.vignetteMidpoint', 0, 1, 0.01, 0.5),
+];
 
 /** Per-band track ramp: hue = reachable rotation, sat = gray→vivid, lum = dark→bright. */
 function hslTrackGradient(band: HslBand, channel: 'h' | 's' | 'l'): string {
@@ -176,28 +274,30 @@ function hslTrackGradient(band: HslBand, channel: 'h' | 's' | 'l'): string {
 
 /** LR-style HSL section: 3 sub-tabs × 8 band sliders with band-color tracks. */
 function HslSection({ node, params }: { node: GraphNode; params: DevelopParams }) {
+  const t = useText('inspector');
   const [channel, setChannel] = useState<'h' | 's' | 'l'>('h');
+  const channels = [
+    { id: 'h', label: t.hue, 'data-testid': 'hsl-tab-h' },
+    { id: 's', label: t.saturation, 'data-testid': 'hsl-tab-s' },
+    { id: 'l', label: t.luminance, 'data-testid': 'hsl-tab-l' },
+  ];
   return (
     <>
-      <div className="hsl-tabs">
-        {HSL_CHANNELS.map((ch) => (
-          <button
-            key={ch.key}
-            className={`hsl-tab${ch.key === channel ? ' active' : ''}`}
-            data-testid={`hsl-tab-${ch.key}`}
-            onClick={() => setChannel(ch.key)}
-          >
-            {ch.label}
-          </button>
-        ))}
+      <div className="inspector-row">
+        <Segmented
+          aria-label={t.hslChannel}
+          items={channels}
+          value={channel}
+          onChange={(id) => setChannel(id as 'h' | 's' | 'l')}
+        />
       </div>
       {HSL_BANDS.map((band) => (
-        <ParamSlider
+        <NodeParamRow
           key={`${band}.${channel}`}
           nodeId={node.id}
           def={{
             key: `hsl.${band}.${channel}`,
-            label: band,
+            label: optionLabel(band),
             min: -100,
             max: 100,
             step: 1,
@@ -225,27 +325,24 @@ function bwTrackGradient(band: HslBand): string {
  * back on restores whatever was dialed in).
  */
 function BwSection({ node, params }: { node: GraphNode; params: DevelopParams }) {
+  const t = useText('inspector');
   const setDevelopBwEnabled = useAppStore((s) => s.setDevelopBwEnabled);
   const bw = params.bw;
   return (
     <>
-      <label className="bw-enable-row">
-        <input
-          type="checkbox"
-          data-testid="bw-enable"
-          checked={bw.enabled}
-          onChange={(ev) => setDevelopBwEnabled(node.id, ev.target.checked)}
-        />
-        Convert to Black &amp; White
-      </label>
+      <div className="inspector-row">
+        <Checkbox data-testid="bw-enable" checked={bw.enabled} onChange={(on) => setDevelopBwEnabled(node.id, on)}>
+          {t.bwEnable}
+        </Checkbox>
+      </div>
       {bw.enabled &&
         HSL_BANDS.map((band, i) => (
-          <ParamSlider
+          <NodeParamRow
             key={band}
             nodeId={node.id}
             def={{
               key: `bw.mix.${i}`,
-              label: band,
+              label: optionLabel(band),
               min: -100,
               max: 100,
               step: 1,
@@ -265,6 +362,7 @@ function BwSection({ node, params }: { node: GraphNode; params: DevelopParams })
  * default; presets carry the choice with the basic-tone family.
  */
 function BaseToneSelect({ nodeId, profile }: { nodeId: string; profile: ProfileParams }) {
+  const t = useText('inspector');
   const setDevelopBaseTone = useAppStore((s) => s.setDevelopBaseTone);
   const previewBaseTone = useAppStore((s) => s.previewBaseTone);
   const dcpToneActive = useAppStore((s) => s.dcpHasToneCurve && s.dcpProfileStatus === 'ready');
@@ -316,17 +414,15 @@ function BaseToneSelect({ nodeId, profile }: { nodeId: string; profile: ProfileP
   };
   return (
     <>
-      <div className="param-row">
-        <span className="param-label">Base tone</span>
+      <Row label={t.baseTone}>
         <span className="base-tone-menu">
-          <button
-            type="button"
+          <Button
             className="base-tone-button"
             data-testid="base-tone-select"
             data-value={value}
             aria-haspopup="listbox"
             aria-expanded={open}
-            title="Hover a choice to preview it; click to apply"
+            tip={t.baseToneTip}
             onClick={() => {
               if (open) close();
               else {
@@ -336,8 +432,8 @@ function BaseToneSelect({ nodeId, profile }: { nodeId: string; profile: ProfileP
             }}
             onKeyDown={onKeyDown}
           >
-            {BASE_TONE_LABELS[value]}
-          </button>
+            {t.baseTones[value]}
+          </Button>
           {open && (
             <>
               <div className="add-node-menu-backdrop" onClick={close} />
@@ -352,17 +448,17 @@ function BaseToneSelect({ nodeId, profile }: { nodeId: string; profile: ProfileP
                     onMouseEnter={() => hover(id)}
                     onClick={() => commit(id)}
                   >
-                    {BASE_TONE_LABELS[id]}
+                    {t.baseTones[id]}
                   </div>
                 ))}
               </div>
             </>
           )}
         </span>
-      </div>
+      </Row>
       {doubleTone && (
-        <div className="dcp-profile-error" data-testid="base-tone-dcp-hint">
-          この DCP はトーンカーブを内蔵しています。ベーストーンと二重にかかるので、DCP 使用時は None がおすすめです。
+        <div className="inspector-hint inspector-hint--warning" data-testid="base-tone-dcp-hint">
+          {t.baseToneWithDcp}
         </div>
       )}
     </>
@@ -379,6 +475,7 @@ function BaseToneSelect({ nodeId, profile }: { nodeId: string; profile: ProfileP
  * way, so it isn't duplicated here.
  */
 function DcpSourceControls({ nodeId, profile }: { nodeId: string; profile: ProfileParams }) {
+  const t = useText('inspector');
   const setDevelopProfileSource = useAppStore((s) => s.setDevelopProfileSource);
   const setDevelopProfileDcpPath = useAppStore((s) => s.setDevelopProfileDcpPath);
   const dcpProfileStatus = useAppStore((s) => s.dcpProfileStatus);
@@ -400,10 +497,10 @@ function DcpSourceControls({ nodeId, profile }: { nodeId: string; profile: Profi
     if (source !== 'dcp') setDevelopProfileSource(nodeId, 'dcp');
   };
   return (
-    <div className="dcp-profile-controls">
-      <div className="param-row">
-        <span className="param-label">Source</span>
-        <select
+    <>
+      <Row label={t.profileSource}>
+        <Select
+          aria-label={t.profileSourceName}
           data-testid="profile-source-select"
           value={source}
           onChange={(ev) => {
@@ -411,48 +508,49 @@ function DcpSourceControls({ nodeId, profile }: { nodeId: string; profile: Profi
             setDevelopProfileSource(nodeId, v === 'dcp' ? 'dcp' : v === 'acrlook' ? 'acrlook' : 'builtin');
           }}
         >
-          <option value="builtin">Built-in</option>
-          <option value="dcp">DCP file…</option>
+          <option value="builtin">{t.profileBuiltin}</option>
+          <option value="dcp">{t.profileDcp}</option>
           {/* Hidden for new choices (decision 0003, flag in
               profileSourceOptions.ts) and whenever the local files aren't
               present — never a dead option; if the CURRENT doc already
               names 'acrlook' (e.g. an older sidecar) it's kept selectable
               so the user isn't silently bounced to a different mode. */}
-          {showAcrLookOption(acrLookAvailable, source) && <option value="acrlook">Adobe Color (local)</option>}
-        </select>
-      </div>
+          {showAcrLookOption(acrLookAvailable, source) && <option value="acrlook">{t.profileAcrLook}</option>}
+        </Select>
+      </Row>
       {source === 'dcp' && (
-        <div className="dcp-profile-file-row">
-          <button type="button" data-testid="dcp-choose-file-button" onClick={() => void chooseFile()}>
-            Choose DCP file…
-          </button>
-          <span className="dcp-profile-path" data-testid="dcp-profile-path" title={profile.dcpPath || undefined}>
-            {profile.dcpPath ? profile.dcpPath.split('/').pop() : 'No file chosen'}
+        <div className="inspector-row">
+          <Button data-testid="dcp-choose-file-button" onClick={() => void chooseFile()}>
+            {t.chooseDcp}
+          </Button>
+          <span className="inspector-file" data-testid="dcp-profile-path" title={profile.dcpPath || undefined}>
+            {profile.dcpPath ? profile.dcpPath.split('/').pop() : t.noFile}
           </span>
-          {dcpProfileStatus === 'loading' && <span data-testid="dcp-profile-status">Loading…</span>}
+          {dcpProfileStatus === 'loading' && <span data-testid="dcp-profile-status">{t.loading}</span>}
           {dcpProfileStatus === 'error' && (
-            <span className="dcp-profile-error" data-testid="dcp-profile-status" title={dcpProfileError ?? undefined}>
-              {dcpProfileError ?? 'Failed to load'}
+            <span className="inspector-error-text" data-testid="dcp-profile-status" title={dcpProfileError ?? undefined}>
+              {t.loadFailed(dcpProfileError)}
             </span>
           )}
         </div>
       )}
       {source === 'acrlook' && (
-        <div className="dcp-profile-file-row">
-          {acrLookStatus === 'loading' && <span data-testid="acrlook-profile-status">Loading…</span>}
+        <div className="inspector-row">
+          {acrLookStatus === 'loading' && <span data-testid="acrlook-profile-status">{t.loading}</span>}
           {acrLookStatus === 'error' && (
-            <span className="dcp-profile-error" data-testid="acrlook-profile-status" title={acrLookError ?? undefined}>
-              {acrLookError ?? 'Failed to load'}
+            <span className="inspector-error-text" data-testid="acrlook-profile-status" title={acrLookError ?? undefined}>
+              {t.loadFailed(acrLookError)}
             </span>
           )}
         </div>
       )}
-    </div>
+    </>
   );
 }
 
 /** The aggregated Develop panel — Basic now; more sections per spec order. */
 function DevelopInspector({ node }: { node: GraphNode }) {
+  const t = useText('inspector');
   const wbModel = useAppStore((s) => s.wbModel);
   const wbPicking = useAppStore((s) => s.wbPicking);
   const setWbPicking = useAppStore((s) => s.setWbPicking);
@@ -465,8 +563,8 @@ function DevelopInspector({ node }: { node: GraphNode }) {
   const params: DevelopParams = node.develop ?? defaultDevelopParams();
   const basic = params.basic as unknown as Record<string, number>;
   const wbDefs: OpParamDef[] = [
-    { key: 'basic.temp', label: 'Temp', min: 2000, max: 50000, step: 1, default: 0, scale: 'log', gradient: TEMP_GRADIENT },
-    { key: 'basic.tint', label: 'Tint', min: -150, max: 150, step: 1, default: 0, gradient: TINT_GRADIENT },
+    { key: 'basic.temp', label: t.developRows['basic.temp'], min: 2000, max: 50000, step: 1, default: 0, scale: 'log', gradient: TEMP_GRADIENT },
+    { key: 'basic.tint', label: t.developRows['basic.tint'], min: -150, max: 150, step: 1, default: 0, gradient: TINT_GRADIENT },
   ];
   const wbDefault = (key: string) => (key === 'basic.temp' ? wbModel.asShot.temp : wbModel.asShot.tint);
   const wbValue = (key: string) => {
@@ -521,15 +619,14 @@ function DevelopInspector({ node }: { node: GraphNode }) {
     if (!forkedFamilies.has(family)) return null;
     return (
       <span className="family-fork-badge" data-testid={`family-fork-badge-${family}`}>
-        この写真だけ個別調整中
-        <button
-          type="button"
+        {t.forked}
+        <Button
           data-testid={`family-revert-${family}`}
           onClick={() => void revertFamilyToLook(node.id, family)}
-          title="共通ルックに合わせる — re-write this family's values from the shared look"
+          tip={t.forkedRevertTip}
         >
-          合わせる
-        </button>
+          {t.forkedRevert}
+        </Button>
       </span>
     );
   };
@@ -541,73 +638,64 @@ function DevelopInspector({ node }: { node: GraphNode }) {
   return (
     <>
       <div className="inspector-title-row">
-        <div className="inspector-title">Develop</div>
-        <button
-          type="button"
-          className="inspector-title-action"
+        <div className="inspector-title">{t.develop}</div>
+        <Button
           data-testid="develop-reset-button"
           disabled={imageStatus !== 'ready'}
-          title="Reset this Develop node to the fresh-open defaults for this photo (one undo entry)"
+          tip={t.resetDevelopTip}
           onClick={() => resetDevelopNode(node.id)}
         >
-          Reset Develop
-        </button>
+          {t.resetDevelop}
+        </Button>
       </div>
       {link && (
         <div className="inspector-title-row linked-look-row" data-testid="linked-look-row">
           <div className="inspector-title" data-testid="linked-look-name">
-            共通ルック: {link.look}
+            {t.linkedLook(link.look)}
           </div>
-          <button
-            type="button"
+          <Button
             data-testid="linked-look-reset-all"
             disabled={imageStatus !== 'ready' || offeredFamilies.length === 0}
-            title="共通ルックにリセット — re-follow every offered family"
+            tip={t.linkedLookResetTip}
             onClick={() => void resetAllFamiliesToLook(node.id)}
           >
-            共通ルックにリセット
-          </button>
-          <button
-            type="button"
+            {t.linkedLookReset}
+          </Button>
+          <Button
             data-testid="linked-look-unlink"
             disabled={imageStatus !== 'ready'}
-            title="共通ルックから外す — 見た目は変わらない (values untouched, only the link metadata is dropped)"
+            tip={t.linkedLookUnlinkTip}
             onClick={() => void unlinkLook(node.id)}
           >
-            共通ルックから外す
-          </button>
+            {t.linkedLookUnlink}
+          </Button>
         </div>
       )}
-      <Section title="Profile">
+      <Section title={t.profile}>
         <DcpSourceControls nodeId={node.id} profile={params.profile} />
-        <ParamSlider
-          nodeId={node.id}
-          def={{ key: 'profile.amount', label: 'Amount', min: 0, max: 100, step: 1, default: 0 }}
-          value={params.profile.amount}
-        />
+        <DevelopRows nodeId={node.id} params={params} defs={PROFILE_DEFS} />
       </Section>
       {/* Base tone sits with Profile, above Basic: it is the look you pick
           first and rarely revisit (LR puts its profile picker at the top of
           Basic, too), even though it runs after the Basic sliders
           (docs/decisions/0001). It rides the basic-tone preset family, whose
           fork badge stays on Basic only (one badge per family). */}
-      <Section title="Base Tone">
+      <Section title={t.baseTone}>
         <BaseToneSelect nodeId={node.id} profile={params.profile} />
       </Section>
-      <Section title="Basic" badge={basicBadge}>
-        <div className="wb-eyedropper-row">
-          <button
-            type="button"
+      <Section title={t.basic} badge={basicBadge}>
+        <div className="inspector-row">
+          <Button
             data-testid="wb-eyedropper"
-            className={`wb-eyedropper-button${wbPicking ? ' active' : ''}`}
-            title="Pick a neutral point in the image to set white balance (Esc to cancel)"
+            aria-pressed={wbPicking}
+            tip={t.wbEyedropperTip}
             onClick={() => setWbPicking(!wbPicking)}
           >
-            {wbPicking ? 'Click the image…' : 'Eyedropper'}
-          </button>
+            {wbPicking ? t.eyedropperPicking : t.eyedropper}
+          </Button>
         </div>
         {wbDefs.map((def) => (
-          <ParamSlider
+          <NodeParamRow
             key={def.key}
             nodeId={node.id}
             def={def}
@@ -615,135 +703,55 @@ function DevelopInspector({ node }: { node: GraphNode }) {
             defaultValue={wbDefault(def.key)}
           />
         ))}
-        {DEVELOP_BASIC_DEFS.map((def) => (
-          <ParamSlider key={def.key} nodeId={node.id} def={def} value={basic[def.key.split('.')[1]!] ?? def.default} />
-        ))}
+        <DevelopRows nodeId={node.id} params={params} defs={BASIC_DEFS} />
       </Section>
-      <Section title="Tone Curve" badge={familyBadge('curves')}>
+      <Section title={t.toneCurve} badge={familyBadge('curves')}>
         <ToneCurveEditor nodeId={node.id} params={params} />
+        <div className="detail-group-label">{t.curveRegion}</div>
+        <DevelopRows nodeId={node.id} params={params} defs={REGION_DEFS} />
+        <SplitRows nodeId={node.id} parametric={params.toneCurve.parametric} />
       </Section>
-      <Section title="HSL" badge={familyBadge('hsl')}>
+      <Section title={t.hsl} badge={familyBadge('hsl')}>
         <HslSection node={node} params={params} />
       </Section>
-      <Section title="B&W" badge={familyBadge('bw')}>
+      <Section title={t.bw} badge={familyBadge('bw')}>
         <BwSection node={node} params={params} />
       </Section>
-      <Section title="Color Grading" badge={familyBadge('grading')}>
+      <Section title={t.grading} badge={familyBadge('grading')}>
         <div className="grading-wheels">
           {GRADING_REGIONS.map((region) => (
             <ColorWheel key={region} nodeId={node.id} region={region} wheel={params.grading[region]} />
           ))}
         </div>
-        <ParamSlider
-          nodeId={node.id}
-          def={{ key: 'grading.blending', label: 'Blending', min: 0, max: 100, step: 1, default: 50 }}
-          value={params.grading.blending}
-        />
-        <ParamSlider
-          nodeId={node.id}
-          def={{ key: 'grading.balance', label: 'Balance', min: -100, max: 100, step: 1, default: 0 }}
-          value={params.grading.balance}
-        />
+        <DevelopRows nodeId={node.id} params={params} defs={GRADING_DEFS} />
       </Section>
-      <Section title="Detail" badge={familyBadge('detail')}>
-        <div className="detail-group-label">Sharpening</div>
-        <ParamSlider
-          nodeId={node.id}
-          def={{ key: 'detail.sharpen.amount', label: 'Amount', min: 0, max: 150, step: 1, default: 0 }}
-          value={params.detail.sharpen.amount}
-        />
-        <ParamSlider
-          nodeId={node.id}
-          def={{ key: 'detail.sharpen.radius', label: 'Radius', min: 0.5, max: 3, step: 0.1, default: 1 }}
-          value={params.detail.sharpen.radius}
-        />
-        <ParamSlider
-          nodeId={node.id}
-          def={{ key: 'detail.sharpen.masking', label: 'Masking', min: 0, max: 100, step: 1, default: 0 }}
-          value={params.detail.sharpen.masking}
-        />
-        <div className="detail-group-label">Noise Reduction</div>
-        <ParamSlider
-          nodeId={node.id}
-          def={{ key: 'detail.noiseLuminance.amount', label: 'Luminance', min: 0, max: 100, step: 1, default: 0 }}
-          value={params.detail.noiseLuminance.amount}
-        />
-        <ParamSlider
-          nodeId={node.id}
-          def={{ key: 'detail.noiseLuminance.detail', label: 'Luminance Detail', min: 0, max: 100, step: 1, default: 50 }}
-          value={params.detail.noiseLuminance.detail}
-          testId="detail-noise-luminance-detail"
-        />
-        <ParamSlider
-          nodeId={node.id}
-          def={{ key: 'detail.noiseLuminance.contrast', label: 'Luminance Contrast', min: 0, max: 100, step: 1, default: 0 }}
-          value={params.detail.noiseLuminance.contrast}
-          testId="detail-noise-luminance-contrast"
-        />
-        <ParamSlider
-          nodeId={node.id}
-          def={{ key: 'detail.noiseColor.amount', label: 'Color', min: 0, max: 100, step: 1, default: 0 }}
-          value={params.detail.noiseColor.amount}
-        />
-        <ParamSlider
-          nodeId={node.id}
-          def={{ key: 'detail.noiseColor.detail', label: 'Color Detail', min: 0, max: 100, step: 1, default: 50 }}
-          value={params.detail.noiseColor.detail}
-          testId="detail-noise-color-detail"
-        />
-        <ParamSlider
-          nodeId={node.id}
-          def={{ key: 'detail.noiseColor.smoothness', label: 'Color Smoothness', min: 0, max: 100, step: 1, default: 50 }}
-          value={params.detail.noiseColor.smoothness}
-          testId="detail-noise-color-smoothness"
-        />
-        <div className="detail-hint">
-          Preview is downsampled — judge sharpening/NR at 100% zoom or in the exported file.
+      <Section title={t.detail} badge={familyBadge('detail')}>
+        <div className="detail-group-label">{t.sharpening}</div>
+        <DevelopRows nodeId={node.id} params={params} defs={SHARPEN_DEFS} />
+        <div className="detail-group-label">{t.noiseReduction}</div>
+        <DevelopRows nodeId={node.id} params={params} defs={NOISE_DEFS} />
+        <div className="detail-hint inspector-hint">
+          {t.detailHint}
         </div>
       </Section>
-      <Section title="Effects" badge={familyBadge('effects')}>
-        <ParamSlider
-          nodeId={node.id}
-          def={{ key: 'effects.dehaze', label: 'Dehaze', min: -100, max: 100, step: 1, default: 0 }}
-          value={params.effects.dehaze}
-        />
-        <ParamSlider
-          nodeId={node.id}
-          def={{ key: 'effects.clarity', label: 'Clarity', min: -100, max: 100, step: 1, default: 0 }}
-          value={params.effects.clarity}
-        />
-        <ParamSlider
-          nodeId={node.id}
-          def={{ key: 'effects.texture', label: 'Texture', min: -100, max: 100, step: 1, default: 0 }}
-          value={params.effects.texture}
-        />
-        <ParamSlider
-          nodeId={node.id}
-          def={{ key: 'effects.grain', label: 'Grain', min: 0, max: 100, step: 1, default: 0 }}
-          value={params.effects.grain}
-        />
-        <ParamSlider
-          nodeId={node.id}
-          def={{ key: 'effects.grainSize', label: 'Grain Size', min: 1, max: 3, step: 0.1, default: 1.5 }}
-          value={params.effects.grainSize}
-        />
-        <ParamSlider
-          nodeId={node.id}
-          def={{ key: 'effects.vignette', label: 'Vignette', min: -100, max: 100, step: 1, default: 0 }}
-          value={params.effects.vignette}
-        />
-        <ParamSlider
-          nodeId={node.id}
-          def={{ key: 'effects.vignetteMidpoint', label: 'Midpoint', min: 0, max: 1, step: 0.01, default: 0.5 }}
-          value={params.effects.vignetteMidpoint}
-        />
+      <Section title={t.effects} badge={familyBadge('effects')}>
+        <DevelopRows nodeId={node.id} params={params} defs={EFFECTS_DEFS} />
       </Section>
     </>
   );
 }
 
+/** A declared shader param as a row: 200 steps over its range (0.01 for an empty one). */
+function shaderParamDef(p: { name: string; min: number; max: number; default: number }): ParamDef {
+  const step = (p.max - p.min) / 200 || 0.01;
+  // a typed value may be finer than the step; trailing zeros are not shown
+  const precision = Math.min(8, Math.max(4, Math.ceil(-Math.log10(step)) + 1));
+  return { label: p.name, min: p.min, max: p.max, step, default: p.default, precision };
+}
+
 /** customShader inspector: GUI param declarations + the Monaco WGSL editor. */
 function CustomShaderInspector({ node }: { node: GraphNode }) {
+  const t = useText('inspector');
   const addShaderParam = useAppStore((s) => s.addShaderParam);
   const removeShaderParam = useAppStore((s) => s.removeShaderParam);
   const updateShaderParam = useAppStore((s) => s.updateShaderParam);
@@ -764,66 +772,46 @@ function CustomShaderInspector({ node }: { node: GraphNode }) {
 
   return (
     <>
-      <div className="inspector-title">customShader — {node.id}</div>
-      <Section title="Parameters">
+      <div className="inspector-title">{t.customShader(node.id)}</div>
+      <Section title={t.shaderParams}>
         {shader.params.map((p) => (
           <div key={p.name} className="shader-param-row">
-            <div
-              className="param-row"
-              title="Double-click to reset"
-              onDoubleClick={() => updateShaderParam(node.id, p.name, p.default)}
-            >
-              <span className={`param-label${p.value !== p.default ? ' changed' : ''}`}>{p.name}</span>
-              <input
-                type="range"
-                min={p.min}
-                max={p.max}
-                step={(p.max - p.min) / 200 || 0.01}
-                value={p.value}
-                onChange={(ev) => updateShaderParam(node.id, p.name, Number(ev.target.value))}
-              />
-              <input
-                type="number"
-                className="param-number"
-                value={p.value}
-                step={(p.max - p.min) / 200 || 0.01}
-                onChange={(ev) => {
-                  const v = Number(ev.target.value);
-                  if (Number.isFinite(v)) updateShaderParam(node.id, p.name, Math.min(p.max, Math.max(p.min, v)));
-                }}
-              />
-            </div>
-            <button
-              className="shader-param-remove"
-              title={`remove ${p.name}`}
-              onClick={() => removeShaderParam(node.id, p.name)}
-            >
+            <ParamRow
+              def={shaderParamDef(p)}
+              value={p.value}
+              onChange={(v) => updateShaderParam(node.id, p.name, v)}
+            />
+            <IconButton label={t.shaderParamRemove(p.name)} variant="ghost" onClick={() => removeShaderParam(node.id, p.name)}>
               ✕
-            </button>
+            </IconButton>
           </div>
         ))}
         <div className="shader-add-param-row">
-          <input
-            placeholder="name"
+          <TextField
+            aria-label={t.shaderParamName}
+            placeholder={t.shaderParamNamePlaceholder}
             value={draft.name}
             data-testid="shader-param-name"
             onChange={(ev) => setDraft({ ...draft, name: ev.target.value })}
           />
-          <input value={draft.min} title="min" onChange={(ev) => setDraft({ ...draft, min: ev.target.value })} />
-          <input value={draft.max} title="max" onChange={(ev) => setDraft({ ...draft, max: ev.target.value })} />
-          <input
-            value={draft.default}
-            title="default"
-            onChange={(ev) => setDraft({ ...draft, default: ev.target.value })}
-          />
-          <button onClick={add} disabled={draft.name.trim() === ''} data-testid="shader-param-add">
-            +Add
-          </button>
+          {(['min', 'max', 'default'] as const).map((k) => (
+            <TextField
+              key={k}
+              numeric
+              aria-label={t.shaderParamFields[k]}
+              title={t.shaderParamFields[k]}
+              value={draft[k]}
+              onChange={(ev) => setDraft({ ...draft, [k]: ev.target.value })}
+            />
+          ))}
+          <Button onClick={add} disabled={draft.name.trim() === ''} data-testid="shader-param-add">
+            {t.shaderParamAdd}
+          </Button>
         </div>
-        {addError && <div className="shader-add-error">{addError}</div>}
-        <div className="shader-hint">Params become P.&lt;name&gt; (f32) in the shader body.</div>
+        {addError && <div className="inspector-error-text inspector-error-text--block">{addError}</div>}
+        <div className="inspector-hint">{t.shaderParamHint}</div>
       </Section>
-      <Section title="Shader (WGSL)">
+      <Section title={t.shaderCode}>
         <ShaderEditor nodeId={node.id} src={shader.code.src} />
       </Section>
     </>
@@ -846,28 +834,28 @@ function CurvePreview({ node }: { node: GraphNode }) {
       width={size}
       height={size}
     >
-      <line x1="0" y1={size} x2={size} y2="0" stroke="#444" strokeDasharray="3 3" />
-      <polyline points={points} fill="none" stroke="#8ab4f8" strokeWidth="1.5" />
+      <line x1="0" y1={size} x2={size} y2="0" stroke="var(--vn-border)" strokeDasharray="3 3" />
+      <polyline points={points} fill="none" stroke="var(--vn-text)" strokeWidth="1.5" />
     </svg>
   );
 }
 
-const LENS_SLIDER_DEFS: { key: 'distortion' | 'caRed' | 'caBlue' | 'vignette'; label: string; min: number; max: number }[] = [
-  { key: 'distortion', label: 'Distortion', min: -100, max: 100 },
-  { key: 'caRed', label: 'CA Red', min: -100, max: 100 },
-  { key: 'caBlue', label: 'CA Blue', min: -100, max: 100 },
-  { key: 'vignette', label: 'Vignetting', min: 0, max: 100 },
+const LENS_SLIDER_DEFS: { key: 'distortion' | 'caRed' | 'caBlue' | 'vignette'; min: number; max: number }[] = [
+  { key: 'distortion', min: -100, max: 100 },
+  { key: 'caRed', min: -100, max: 100 },
+  { key: 'caBlue', min: -100, max: 100 },
+  { key: 'vignette', min: 0, max: 100 },
 ];
 
 /**
  * Manual lens corrections — optical, so (like geometry/crop) it lives on the
  * input node rather than a Develop section. Pinned as the input node's ONLY
  * inspector content (geometry itself is edited via the crop overlay, not a
- * slider here). Each slider commits through setLens with a per-drag session
- * key so a whole drag coalesces into one undo entry — same pattern as
- * CropOverlay's angle slider / setGeometry.
+ * slider here). Each row commits through setLens with a per-drag session key
+ * (SessionParamRow), so a whole drag is one undo entry.
  */
 function LensSection({ node }: { node: GraphNode }) {
+  const t = useText('inspector');
   const setLens = useAppStore((s) => s.setLens);
   // The embedded profile lives on the decoded image (parsed from the ARW);
   // the checkbox is disabled + hinted when there is none (JPEG / non-Sony).
@@ -876,59 +864,82 @@ function LensSection({ node }: { node: GraphNode }) {
   // WHICH lens the embedded profile corrects (e.g. "FE 24mm F2.8 G").
   const lensModel = useAppStore((s) => s.image?.lensModel);
   const lens = node.lens ?? defaultLensParams();
-  const sessionRef = useRef<Partial<Record<keyof LensParams, number | null>>>({});
   const profileEnabled = lens.profile?.enabled ?? false;
 
   return (
-    <Section title="Lens Corrections">
-      <label className="lens-profile-row" title={hasProfile ? undefined : 'No embedded profile (JPEG or non-Sony image)'}>
-        <input
-          type="checkbox"
+    <Section title={t.lens}>
+      <div className="inspector-row" title={hasProfile ? undefined : t.lensNoProfile}>
+        <Checkbox
           data-testid="lens-profile-toggle"
           disabled={!hasProfile}
           checked={hasProfile && profileEnabled}
-          onChange={(ev) => setLens({ ...lens, profile: { enabled: ev.target.checked } }, null)}
-        />
-        Profile corrections (embedded)
+          onChange={(enabled) => setLens({ ...lens, profile: { enabled } }, null)}
+        >
+          {t.lensProfile}
+        </Checkbox>
         {lensModel && (
-          <span className="lens-profile-model" data-testid="lens-profile-model" style={{ color: '#999', marginLeft: 6 }}>
+          <span className="inspector-file" data-testid="lens-profile-model" title={lensModel}>
             {lensModel}
           </span>
         )}
-      </label>
+      </div>
       {LENS_SLIDER_DEFS.map((d) => (
-        <div
+        <SessionParamRow
           key={d.key}
-          onPointerDown={() => {
-            sessionRef.current[d.key] = Date.now();
-          }}
-          onPointerUp={() => {
-            sessionRef.current[d.key] = null;
-          }}
-        >
-          <ParamSlider
-            nodeId={node.id}
-            def={{ key: `lens.${d.key}`, label: d.label, min: d.min, max: d.max, step: 1, default: 0 }}
-            value={lens[d.key]}
-            setValue={(v) => {
-              sessionRef.current[d.key] ??= Date.now();
-              setLens({ ...lens, [d.key]: v }, `lens:${node.id}:${d.key}:${sessionRef.current[d.key]}`);
-            }}
-          />
-        </div>
+          def={{ label: t.lensRows[d.key], min: d.min, max: d.max, step: 1, default: 0 }}
+          value={lens[d.key]}
+          sessionKey={`lens:${node.id}:${d.key}`}
+          commit={(v, key) => setLens({ ...lens, [d.key]: v }, key)}
+        />
       ))}
     </Section>
   );
 }
+
+const FRESH_MASK_SHAPE: Record<MaskShape['type'], () => MaskShape> = {
+  radial: defaultRadialMaskShape,
+  linear: defaultLinearMaskShape,
+  colorKey: defaultColorKeyMaskShape,
+};
+
+type MaskField = Omit<ParamDef, 'default' | 'label'> & { key: keyof Texts<'inspector'>['maskRows'] };
+const maskField = (key: MaskField['key'], min: number, max: number, step: number): MaskField => ({ key, min, max, step });
+
+const MASK_FIELDS: Record<MaskShape['type'], MaskField[]> = {
+  radial: [
+    maskField('cx', 0, 1, 0.01),
+    maskField('cy', 0, 1, 0.01),
+    maskField('radius', 0, 1.5, 0.01),
+    maskField('feather', 0, 1, 0.01),
+  ],
+  linear: [
+    maskField('x0', -0.5, 1.5, 0.01),
+    maskField('y0', -0.5, 1.5, 0.01),
+    maskField('x1', -0.5, 1.5, 0.01),
+    maskField('y1', -0.5, 1.5, 0.01),
+    maskField('feather', 0, 1, 0.01),
+  ],
+  colorKey: [
+    maskField('hue', 0, 360, 1),
+    maskField('hueRange', 0, 180, 1),
+    maskField('sat', 0, 1, 0.01),
+    maskField('satRange', 0, 1, 0.01),
+    maskField('lum', 0, 1, 0.01),
+    maskField('lumRange', 0, 1, 0.01),
+    maskField('softness', 0, 1, 0.01),
+  ],
+};
+
+const maskNumber = (shape: MaskShape, key: string): number => (shape as unknown as Record<string, number>)[key] ?? 0;
 
 /**
  * Mask node inspector (masks milestone): a shape-type toggle (fresh default
  * shape of the other type — combine modes/multi-shape editing ship later, so
  * only shapes[0] is ever touched here), numeric rows for its geometry (the
  * canvas overlay's drag handles edit the SAME fields), and feather/invert.
- * Each field's own session key coalesces a whole drag/typing run into one
- * undo entry (CropOverlay/LensSection precedent); the type toggle and the
- * invert checkbox are each their own discrete undo entry.
+ * Each field's own session key coalesces a whole drag into one undo entry
+ * (SessionParamRow); the type toggle and the invert checkbox are each their
+ * own discrete undo entry. A row resets to the fresh shape's value.
  *
  * colorKey (secondary color mask) adds an eyedropper (same picking-mode
  * pattern as the WB eyedropper — see CanvasView's handleColorKeyPick) that
@@ -936,137 +947,62 @@ function LensSection({ node }: { node: GraphNode }) {
  * numeric rows.
  */
 function MaskInspector({ node }: { node: GraphNode }) {
+  const t = useText('inspector');
   const setMaskShape = useAppStore((s) => s.setMaskShape);
   const colorKeyPicking = useAppStore((s) => s.colorKeyPicking);
   const setColorKeyPicking = useAppStore((s) => s.setColorKeyPicking);
   const mask = node.mask ?? defaultMaskParams();
   const shape = mask.shapes[0] ?? defaultMaskParams().shapes[0]!;
-  const sessionRef = useRef<Record<string, number | null>>({});
 
-  const commit = (next: MaskShape, key: string) => {
-    sessionRef.current[key] ??= Date.now();
-    setMaskShape(node.id, next, `mask:${node.id}:${key}:${sessionRef.current[key]}`);
-  };
+  const maskTypes = [
+    { id: 'radial', label: t.maskTypes.radial, 'data-testid': 'mask-type-radial' },
+    { id: 'linear', label: t.maskTypes.linear, 'data-testid': 'mask-type-linear' },
+    { id: 'colorKey', label: t.maskTypes.colorKey, 'data-testid': 'mask-type-colorkey' },
+  ];
+
   const commitDiscrete = (next: MaskShape) => {
     setMaskShape(node.id, next, null);
   };
 
-  const numRow = (
-    label: string,
-    key: string,
-    value: number,
-    min: number,
-    max: number,
-    step: number,
-    onChange: (v: number) => void
-  ) => (
-    <div
-      key={key}
-      className="param-row"
-      onPointerDown={() => {
-        sessionRef.current[key] = Date.now();
-      }}
-      onPointerUp={() => {
-        sessionRef.current[key] = null;
-      }}
-    >
-      <span className="param-label">{label}</span>
-      <input
-        type="range"
-        min={min}
-        max={max}
-        step={step}
-        value={value}
-        onChange={(ev) => onChange(Number(ev.target.value))}
-      />
-      <input
-        type="number"
-        className="param-number"
-        min={min}
-        max={max}
-        step={step}
-        value={value}
-        onChange={(ev) => {
-          const v = Number(ev.target.value);
-          if (Number.isFinite(v)) onChange(v);
-        }}
-      />
-    </div>
-  );
-
   return (
     <>
-      <div className="inspector-title">Mask</div>
-      <Section title="Mask">
-        <div className="mask-type-toggle">
-          <button
-            className={shape.type === 'radial' ? 'active' : undefined}
-            data-testid="mask-type-radial"
-            onClick={() => commitDiscrete(defaultRadialMaskShape())}
-          >
-            Radial
-          </button>
-          <button
-            className={shape.type === 'linear' ? 'active' : undefined}
-            data-testid="mask-type-linear"
-            onClick={() => commitDiscrete(defaultLinearMaskShape())}
-          >
-            Linear
-          </button>
-          <button
-            className={shape.type === 'colorKey' ? 'active' : undefined}
-            data-testid="mask-type-colorkey"
-            onClick={() => commitDiscrete(defaultColorKeyMaskShape())}
-          >
-            Color Key
-          </button>
-        </div>
-        {shape.type === 'radial' ? (
-          <>
-            {numRow('Center X', 'cx', shape.cx, 0, 1, 0.01, (v) => commit({ ...shape, cx: v }, 'cx'))}
-            {numRow('Center Y', 'cy', shape.cy, 0, 1, 0.01, (v) => commit({ ...shape, cy: v }, 'cy'))}
-            {numRow('Radius', 'radius', shape.radius, 0, 1.5, 0.01, (v) => commit({ ...shape, radius: v }, 'radius'))}
-            {numRow('Feather', 'feather', shape.feather, 0, 1, 0.01, (v) => commit({ ...shape, feather: v }, 'feather'))}
-          </>
-        ) : shape.type === 'linear' ? (
-          <>
-            {numRow('X0', 'x0', shape.x0, -0.5, 1.5, 0.01, (v) => commit({ ...shape, x0: v }, 'x0'))}
-            {numRow('Y0', 'y0', shape.y0, -0.5, 1.5, 0.01, (v) => commit({ ...shape, y0: v }, 'y0'))}
-            {numRow('X1', 'x1', shape.x1, -0.5, 1.5, 0.01, (v) => commit({ ...shape, x1: v }, 'x1'))}
-            {numRow('Y1', 'y1', shape.y1, -0.5, 1.5, 0.01, (v) => commit({ ...shape, y1: v }, 'y1'))}
-            {numRow('Feather', 'feather', shape.feather, 0, 1, 0.01, (v) => commit({ ...shape, feather: v }, 'feather'))}
-          </>
-        ) : (
-          <>
-            <div className="colorkey-eyedropper-row">
-              <button
-                type="button"
-                data-testid="colorkey-eyedropper"
-                className={`colorkey-eyedropper-button${colorKeyPicking ? ' active' : ''}`}
-                title="Pick a pixel in the image to set hue/sat/lum (Esc to cancel)"
-                onClick={() => setColorKeyPicking(!colorKeyPicking)}
-              >
-                {colorKeyPicking ? 'Click the image…' : 'Eyedropper'}
-              </button>
-            </div>
-            {numRow('Hue', 'hue', shape.hue, 0, 360, 1, (v) => commit({ ...shape, hue: v }, 'hue'))}
-            {numRow('Hue Range', 'hueRange', shape.hueRange, 0, 180, 1, (v) => commit({ ...shape, hueRange: v }, 'hueRange'))}
-            {numRow('Saturation', 'sat', shape.sat, 0, 1, 0.01, (v) => commit({ ...shape, sat: v }, 'sat'))}
-            {numRow('Sat Range', 'satRange', shape.satRange, 0, 1, 0.01, (v) => commit({ ...shape, satRange: v }, 'satRange'))}
-            {numRow('Luminance', 'lum', shape.lum, 0, 1, 0.01, (v) => commit({ ...shape, lum: v }, 'lum'))}
-            {numRow('Lum Range', 'lumRange', shape.lumRange, 0, 1, 0.01, (v) => commit({ ...shape, lumRange: v }, 'lumRange'))}
-            {numRow('Softness', 'softness', shape.softness, 0, 1, 0.01, (v) => commit({ ...shape, softness: v }, 'softness'))}
-          </>
-        )}
-        <label className="mask-invert-row">
-          <input
-            type="checkbox"
-            data-testid="mask-invert"
-            checked={shape.invert}
-            onChange={(ev) => commitDiscrete({ ...shape, invert: ev.target.checked })}
+      <div className="inspector-title">{t.mask}</div>
+      <Section title={t.mask}>
+        <div className="inspector-row">
+          <Segmented
+            aria-label={t.maskType}
+            items={maskTypes}
+            value={shape.type}
+            // pressing the current type again starts over from its fresh shape
+            onChange={(id) => commitDiscrete(FRESH_MASK_SHAPE[id as MaskShape['type']]())}
           />
-          Invert
-        </label>
+        </div>
+        {shape.type === 'colorKey' && (
+          <div className="inspector-row">
+            <Button
+              data-testid="colorkey-eyedropper"
+              aria-pressed={colorKeyPicking}
+              tip={t.maskEyedropperTip}
+              onClick={() => setColorKeyPicking(!colorKeyPicking)}
+            >
+              {colorKeyPicking ? t.eyedropperPicking : t.eyedropper}
+            </Button>
+          </div>
+        )}
+        {MASK_FIELDS[shape.type].map(({ key, ...def }) => (
+          <SessionParamRow
+            key={`${shape.type}.${key}`}
+            def={{ ...def, label: t.maskRows[key], default: maskNumber(FRESH_MASK_SHAPE[shape.type](), key) }}
+            value={maskNumber(shape, key)}
+            sessionKey={`mask:${node.id}:${key}`}
+            commit={(v, coalesceKey) => setMaskShape(node.id, { ...shape, [key]: v }, coalesceKey)}
+          />
+        ))}
+        <div className="inspector-row">
+          <Checkbox data-testid="mask-invert" checked={shape.invert} onChange={(invert) => commitDiscrete({ ...shape, invert })}>
+            {t.maskInvert}
+          </Checkbox>
+        </div>
       </Section>
     </>
   );
@@ -1079,17 +1015,20 @@ function MaskInspector({ node }: { node: GraphNode }) {
  * SELECTED spot's own editable params (radius, feather) once one exists.
  * Move/resize-by-drag/delete-one still live entirely in the on-canvas
  * SpotOverlay while spot mode is active; this section adds the same two
- * fields as a typed/slider alternative, mirroring MaskInspector's
- * numRow+sessionRef coalescing pattern (one undo entry per drag/typing run).
+ * fields as number rows (SessionParamRow: one undo entry per drag).
  *
  * Radius is stored in ANCHOR space (anchorSpace.ts, same convention as
  * masks) but displayed/edited in OUTPUT space, exactly like SpotOverlay's own
  * canvas slider (spotAnchorToOutput / outputRadiusToAnchor) — same
  * conversion path, so a value typed here and the same value dragged on the
- * canvas slider always land on the identical anchor radius. Feather has no
+ * canvas slider always land on the identical anchor radius. With perspective
+ * the spot is no circle on the canvas; the number is then the size it has on
+ * the photo, as it measures at the image centre (anchorSpace.ts), so equal
+ * numbers heal equal areas of the photo wherever the spots sit. Feather has no
  * spatial meaning, so it round-trips untouched.
  */
 function SpotsInspector({ node }: { node: GraphNode }) {
+  const t = useText('inspector');
   const setSpots = useAppStore((s) => s.setSpots);
   const updateSpot = useAppStore((s) => s.updateSpot);
   const selectedSpotIndex = useAppStore((s) => s.selectedSpotIndex);
@@ -1097,7 +1036,6 @@ function SpotsInspector({ node }: { node: GraphNode }) {
   const graph = useAppStore((s) => s.graph);
   const spots = node.spots?.spots ?? [];
   const count = spots.length;
-  const sessionRef = useRef<Record<string, number | null>>({});
 
   const inputGeometry = graph.nodes.find((n) => n.kind === 'input')?.geometry ?? defaultGeometryParams();
   const anchorDims = image
@@ -1109,95 +1047,52 @@ function SpotsInspector({ node }: { node: GraphNode }) {
   const selected = selectedSpotIndex !== null ? spots[selectedSpotIndex] : undefined;
   const showFields = !!selected && !!anchorDims;
 
-  const commit = (key: string, patch: { radius: number } | { feather: number }) => {
-    sessionRef.current[key] ??= Date.now();
-    updateSpot(node.id, selectedSpotIndex!, patch, `spot-${key}:${node.id}:${selectedSpotIndex}:${sessionRef.current[key]}`);
-  };
-  const beginSession = (key: string) => () => {
-    sessionRef.current[key] = Date.now();
-  };
-  const endSession = (key: string) => () => {
-    sessionRef.current[key] = null;
-  };
+  const commit = (patch: { radius: number } | { feather: number }, coalesceKey: string | null) =>
+    updateSpot(node.id, selectedSpotIndex!, patch, coalesceKey);
 
   const outputRadius =
     selected && anchorDims ? anchorRadiusToOutput(selected.radius, inputGeometry, anchorDims.width, anchorDims.height) : 0;
-  const commitRadius = (outRadius: number) => {
+  const commitRadius = (outRadius: number, coalesceKey: string | null) => {
     if (!anchorDims) return;
-    commit('radius', { radius: outputRadiusToAnchor(outRadius, inputGeometry, anchorDims.width, anchorDims.height) });
+    commit({ radius: outputRadiusToAnchor(outRadius, inputGeometry, anchorDims.width, anchorDims.height) }, coalesceKey);
   };
-  const commitFeather = (v: number) => commit('feather', { feather: v });
 
   return (
     <>
-      <div className="inspector-title">Spot Removal</div>
-      <Section title="Spots">
-        <div className="spots-count" data-testid="spots-count">
-          {count} spot{count === 1 ? '' : 's'} ({SPOTS_CAP} max)
+      <div className="inspector-title">{t.spotRemoval}</div>
+      <Section title={t.spots}>
+        <div className="inspector-note" data-testid="spots-count">
+          {t.spotCount(count, SPOTS_CAP)}
         </div>
         {showFields && (
           <>
-            <div className="spots-selected-index" data-testid="spots-selected-index">
-              Spot {selectedSpotIndex! + 1} of {count}
+            <div className="inspector-note" data-testid="spots-selected-index">
+              {t.spotSelected(selectedSpotIndex! + 1, count)}
             </div>
-            <div
-              className="param-row"
-              onPointerDown={beginSession('radius')}
-              onPointerUp={endSession('radius')}
-              title="Double-click the canvas rim handle for the same control"
-            >
-              <span className="param-label">Radius</span>
-              <input
-                type="range"
-                data-testid="spot-inspector-radius"
-                min={0.002}
-                max={0.15}
-                step={0.001}
-                value={outputRadius}
-                onChange={(ev) => commitRadius(Number(ev.target.value))}
-              />
-              <input
-                type="number"
-                className="param-number"
-                min={0.002}
-                max={0.15}
-                step={0.001}
-                value={outputRadius}
-                onChange={(ev) => {
-                  const v = Number(ev.target.value);
-                  if (Number.isFinite(v)) commitRadius(v);
-                }}
-              />
-            </div>
-            <div className="param-row" onPointerDown={beginSession('feather')} onPointerUp={endSession('feather')}>
-              <span className="param-label">Feather</span>
-              <input
-                type="range"
-                data-testid="spot-inspector-feather"
-                min={0}
-                max={1}
-                step={0.01}
-                value={selected!.feather}
-                onChange={(ev) => commitFeather(Number(ev.target.value))}
-              />
-              <input
-                type="number"
-                className="param-number"
-                min={0}
-                max={1}
-                step={0.01}
-                value={selected!.feather}
-                onChange={(ev) => {
-                  const v = Number(ev.target.value);
-                  if (Number.isFinite(v)) commitFeather(v);
-                }}
-              />
-            </div>
+            <SessionParamRow
+              key={`radius-${selectedSpotIndex}`}
+              title={t.spotRadiusTip}
+              testId="spot-inspector-radius"
+              def={{ label: t.spotRadius, min: 0.002, max: 0.15, step: 0.001 }}
+              value={outputRadius}
+              sessionKey={`spot-radius:${node.id}:${selectedSpotIndex}`}
+              commit={commitRadius}
+            />
+            <SessionParamRow
+              key={`feather-${selectedSpotIndex}`}
+              testId="spot-inspector-feather"
+              def={{ label: t.spotFeather, min: 0, max: 1, step: 0.01, default: DEFAULT_SPOT_FEATHER }}
+              value={selected!.feather}
+              sessionKey={`spot-feather:${node.id}:${selectedSpotIndex}`}
+              commit={(feather, coalesceKey) => commit({ feather }, coalesceKey)}
+            />
           </>
         )}
-        <button data-testid="spots-clear-all" disabled={count === 0} onClick={() => setSpots(node.id, [], null)}>
-          Clear all
-        </button>
+        <div className="inspector-row">
+          <Button data-testid="spots-clear-all" disabled={count === 0} onClick={() => setSpots(node.id, [], null)}>
+            {t.spotsClear}
+          </Button>
+        </div>
       </Section>
       <RepairSheetSection spotCount={count} />
     </>
@@ -1212,6 +1107,7 @@ function SpotsInspector({ node }: { node: GraphNode }) {
  * store action reports per-target skips/refusals via the project notice.
  */
 function RepairSheetSection({ spotCount }: { spotCount: number }) {
+  const t = useText('inspector');
   const repairSheets = useAppStore((s) => s.repairSheets);
   const saveRepairSheet = useAppStore((s) => s.saveRepairSheet);
   const applyRepairSheet = useAppStore((s) => s.applyRepairSheet);
@@ -1222,42 +1118,67 @@ function RepairSheetSection({ spotCount }: { spotCount: number }) {
   const canSave = spotCount > 0 && !!image?.readoutOrigin && name.trim().length > 0;
 
   return (
-    <Section title="ゴミ取りセット">
-      <div className="param-row">
-        <input
-          type="text"
-          className="param-number"
+    <Section title={t.dustSets}>
+      <div className="inspector-row">
+        <TextField
+          aria-label={t.dustSetName}
           data-testid="repair-sheet-name"
-          placeholder="セット名"
+          placeholder={t.dustSetName}
           value={name}
           onChange={(ev) => setName(ev.target.value)}
-          style={{ flex: 1 }}
         />
-        <button
+        <Button
           data-testid="repair-sheet-save"
           disabled={!canSave}
           onClick={() => {
             void saveRepairSheet(name).then(() => setName(''));
           }}
         >
-          保存
-        </button>
+          {t.dustSetSave}
+        </Button>
       </div>
-      {!image?.readoutOrigin && <div className="spots-count">読み出し枠を持つ RAW 写真でのみ保存できます</div>}
+      {!image?.readoutOrigin && <div className="inspector-note">{t.dustSetNeedsRaw}</div>}
       {repairSheets.map((sheet) => (
-        <div key={sheet.slug} className="param-row" data-testid="repair-sheet-row" data-slug={sheet.slug}>
-          <span className="param-label" style={{ flex: 1 }}>
+        <div key={sheet.slug} className="inspector-row" data-testid="repair-sheet-row" data-slug={sheet.slug}>
+          <span className="inspector-file inspector-file--grow" title={sheet.name}>
             {sheet.name}
           </span>
-          <button data-testid="repair-sheet-apply" onClick={() => void applyRepairSheet(sheet.slug)}>
-            適用
-          </button>
-          <button data-testid="repair-sheet-delete" onClick={() => void deleteRepairSheet(sheet.slug)}>
-            削除
-          </button>
+          <Button data-testid="repair-sheet-apply" onClick={() => void applyRepairSheet(sheet.slug)}>
+            {t.dustSetApply}
+          </Button>
+          <Button variant="danger" data-testid="repair-sheet-delete" onClick={() => void deleteRepairSheet(sheet.slug)}>
+            {t.dustSetDelete}
+          </Button>
         </div>
       ))}
     </Section>
+  );
+}
+
+const EXPORT_METADATA = ['all', 'minimal', 'none'];
+
+/** One export override: the checkbox that pins it, and its control while it is pinned. */
+function OverrideRow({
+  name,
+  label,
+  enabled,
+  onToggle,
+  children,
+}: {
+  /** In the checkbox's test id: `export-override-<name>-enabled`. */
+  name: string;
+  label: string;
+  enabled: boolean;
+  onToggle: (enabled: boolean) => void;
+  children: React.ReactNode;
+}) {
+  return (
+    <div className="export-override-row">
+      <Checkbox data-testid={`export-override-${name}-enabled`} checked={enabled} onChange={onToggle}>
+        {label}
+      </Checkbox>
+      {children}
+    </div>
   );
 }
 
@@ -1273,6 +1194,7 @@ function RepairSheetSection({ spotCount }: { spotCount: number }) {
  * ExportOverrides's doc comment).
  */
 function ExportOverridesSection({ node }: { node: GraphNode }) {
+  const t = useText('inspector');
   const setExportOverrides = useAppStore((s) => s.setExportOverrides);
   const dialogDefaults = useAppStore((s) => s.settings.export);
   const sessionRef = useRef<Record<string, number | null>>({});
@@ -1294,49 +1216,39 @@ function ExportOverridesSection({ node }: { node: GraphNode }) {
     commit(next, null);
   };
 
+  /** A choice; pressing the current one is not an edit. */
+  const pick = <K extends 'metadata' | 'colorSpace' | 'sharpen'>(key: K, value: ExportOverrides[K]) => {
+    if (value !== overrides[key]) commit({ ...overrides, [key]: value }, null);
+  };
+
   return (
-    <Section title="Export overrides">
-      <div className="export-override-row">
-        <label className="export-override-toggle">
-          <input
-            type="checkbox"
-            data-testid="export-override-quality-enabled"
-            checked={'quality' in overrides}
-            onChange={(ev) => toggle('quality', ev.target.checked, dialogDefaults.quality)}
-          />
-          Quality
-        </label>
+    <Section title={t.exportOverrides}>
+      <OverrideRow
+        name="quality"
+        label={t.quality}
+        enabled={'quality' in overrides}
+        onToggle={(on) => toggle('quality', on, dialogDefaults.quality)}
+      >
         {overrides.quality !== undefined && (
-          <input
-            type="number"
-            className="export-override-value"
-            min={1}
-            max={100}
+          <ParamField
             data-testid="export-override-quality"
+            def={{ label: t.quality, min: 1, max: 100, step: 1, default: dialogDefaults.quality }}
             value={overrides.quality}
-            onChange={(ev) => {
-              const v = Number(ev.target.value);
-              if (Number.isFinite(v)) commit({ ...overrides, quality: Math.round(v) }, 'quality');
-            }}
+            onChange={(v) => commit({ ...overrides, quality: Math.round(v) }, 'quality')}
           />
         )}
-      </div>
-      <div className="export-override-row">
-        <label className="export-override-toggle">
-          <input
-            type="checkbox"
-            data-testid="export-override-maxdim-enabled"
-            checked={'maxDim' in overrides}
-            onChange={(ev) => toggle('maxDim', ev.target.checked, dialogDefaults.maxDim)}
-          />
-          Long edge
-        </label>
+      </OverrideRow>
+      <OverrideRow
+        name="maxdim"
+        label={t.longEdge}
+        enabled={'maxDim' in overrides}
+        onToggle={(on) => toggle('maxDim', on, dialogDefaults.maxDim)}
+      >
         {'maxDim' in overrides && (
-          <input
-            type="number"
-            className="export-override-value"
-            min={16}
-            placeholder="full"
+          <TextField
+            numeric
+            aria-label={t.longEdge}
+            placeholder={t.longEdgeFull}
             data-testid="export-override-maxdim"
             value={overrides.maxDim ?? ''}
             onChange={(ev) => {
@@ -1350,68 +1262,83 @@ function ExportOverridesSection({ node }: { node: GraphNode }) {
             }}
           />
         )}
-      </div>
-      <div className="export-override-row">
-        <label className="export-override-toggle">
-          <input
-            type="checkbox"
-            data-testid="export-override-metadata-enabled"
-            checked={'metadata' in overrides}
-            onChange={(ev) => toggle('metadata', ev.target.checked, dialogDefaults.metadata)}
-          />
-          Metadata
-        </label>
+      </OverrideRow>
+      <OverrideRow
+        name="metadata"
+        label={t.metadata}
+        enabled={'metadata' in overrides}
+        onToggle={(on) => toggle('metadata', on, dialogDefaults.metadata)}
+      >
         {overrides.metadata !== undefined && (
-          <select
-            className="export-override-value"
+          <Segmented
+            aria-label={t.metadata}
             data-testid="export-override-metadata"
+            items={EXPORT_METADATA.map((id) => ({ id, label: optionLabel(id) }))}
             value={overrides.metadata}
-            onChange={(ev) => commit({ ...overrides, metadata: ev.target.value as ExportOverrides['metadata'] }, null)}
-          >
-            <option value="all">all</option>
-            <option value="minimal">minimal</option>
-            <option value="none">none</option>
-          </select>
-        )}
-      </div>
-      <div className="export-override-row">
-        <label className="export-override-toggle">
-          <input
-            type="checkbox"
-            data-testid="export-override-colorspace-enabled"
-            checked={'colorSpace' in overrides}
-            onChange={(ev) => toggle('colorSpace', ev.target.checked, dialogDefaults.colorSpace)}
+            onChange={(id) => pick('metadata', id as ExportOverrides['metadata'])}
           />
-          Color space
-        </label>
+        )}
+      </OverrideRow>
+      <OverrideRow
+        name="colorspace"
+        label={t.colorSpace}
+        enabled={'colorSpace' in overrides}
+        onToggle={(on) => toggle('colorSpace', on, dialogDefaults.colorSpace)}
+      >
         {overrides.colorSpace !== undefined && (
-          <select
-            className="export-override-value"
+          // a Select, like Sharpen: the names do not fit side by side in the value column
+          <Select
+            aria-label={t.colorSpace}
             data-testid="export-override-colorspace"
             value={overrides.colorSpace}
-            onChange={(ev) => commit({ ...overrides, colorSpace: ev.target.value as ExportOverrides['colorSpace'] }, null)}
+            onChange={(ev) => pick('colorSpace', ev.target.value as ExportOverrides['colorSpace'])}
           >
-            <option value="srgb">sRGB</option>
-            <option value="p3">Display P3</option>
-          </select>
+            {EXPORT_COLOR_SPACES.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.label}
+              </option>
+            ))}
+          </Select>
         )}
-      </div>
+      </OverrideRow>
+      <OverrideRow
+        name="sharpen"
+        label={t.sharpen}
+        enabled={'sharpen' in overrides}
+        onToggle={(on) => toggle('sharpen', on, dialogDefaults.sharpen ?? 'none')}
+      >
+        {overrides.sharpen !== undefined && (
+          // a Select: four words side by side do not fit the value column at the default panel width
+          <Select
+            aria-label={t.sharpen}
+            data-testid="export-override-sharpen"
+            value={overrides.sharpen}
+            onChange={(ev) => pick('sharpen', ev.target.value as ExportOverrides['sharpen'])}
+          >
+            {EXPORT_SHARPEN_VALUES.map((v) => (
+              <option key={v} value={v}>
+                {optionLabel(v)}
+              </option>
+            ))}
+          </Select>
+        )}
+      </OverrideRow>
     </Section>
   );
 }
 
 /** Output node inspector: editable display name (spec §6, default 'main') + per-output export overrides. */
 function OutputInspector({ node }: { node: GraphNode }) {
+  const t = useText('inspector');
   const renameOutput = useAppStore((s) => s.renameOutput);
   const sessionRef = useRef<number | null>(null);
   return (
     <>
-      <div className="inspector-title">Output: sRGB-encoded display.</div>
-      <Section title="Output">
-        <label className="output-name-row">
-          Name
-          <input
-            type="text"
+      <div className="inspector-title" title={t.outputTip}>{t.output}</div>
+      <Section title={t.output}>
+        <Row label={t.outputName}>
+          <TextField
+            aria-label={t.outputName}
             data-testid="output-name"
             value={outputName(node)}
             onChange={(ev) => {
@@ -1422,7 +1349,7 @@ function OutputInspector({ node }: { node: GraphNode }) {
               sessionRef.current = null;
             }}
           />
-        </label>
+        </Row>
       </Section>
       <ExportOverridesSection node={node} />
     </>
@@ -1442,6 +1369,7 @@ function OutputInspector({ node }: { node: GraphNode }) {
  * resolveImagePath).
  */
 function ImageInspector({ node }: { node: GraphNode }) {
+  const t = useText('inspector');
   const setImagePath = useAppStore((s) => s.setImagePath);
   const missing = useAppStore((s) => s.imageNodeMissing[node.id] === true);
   const path = node.image?.path ?? '';
@@ -1452,20 +1380,21 @@ function ImageInspector({ node }: { node: GraphNode }) {
   };
   return (
     <>
-      <div className="inspector-title">Image: composite with / mask by another file.</div>
-      <Section title="Referenced file">
-        <div className="param-row">
-          <span className="param-label">File</span>
-          <span className="image-node-filename" title={path || 'No file chosen'} data-testid="image-node-filename">
-            {path ? imageBaseName(path) : 'No file chosen'}
+      <div className="inspector-title" title={t.imageTip}>{t.image}</div>
+      <Section title={t.referencedFile}>
+        <Row label={t.file}>
+          <span className="inspector-file" title={path || t.noFile} data-testid="image-node-filename">
+            {path ? imageBaseName(path) : t.noFile}
           </span>
+        </Row>
+        <div className="inspector-row">
+          <Button data-testid="image-node-choose" onClick={() => void choose()}>
+            {t.choose}
+          </Button>
         </div>
-        <button type="button" data-testid="image-node-choose" onClick={() => void choose()}>
-          Choose…
-        </button>
         {missing && (
           <div className="inspector-notice" data-testid="image-node-missing-notice">
-            File not found — rendering solid gray until it's fixed or replaced.
+            {t.imageMissing}
           </div>
         )}
       </Section>
@@ -1483,6 +1412,7 @@ function ImageInspector({ node }: { node: GraphNode }) {
  * every other node kind's default params uphold.
  */
 function ExternalInspector({ node }: { node: GraphNode }) {
+  const t = useText('inspector');
   const setExternalCommand = useAppStore((s) => s.setExternalCommand);
   const setExternalEncoded = useAppStore((s) => s.setExternalEncoded);
   const needsConfirm = useAppStore((s) => s.externalNodeNeedsConfirm[node.id]);
@@ -1493,51 +1423,59 @@ function ExternalInspector({ node }: { node: GraphNode }) {
   const sessionRef = useRef<number | null>(null);
   return (
     <>
-      <div className="inspector-title">External: run a command over this node's input.</div>
-      <Section title="Command">
-        <input
-          type="text"
-          data-testid="external-node-command"
-          placeholder="gmic {in} -denoise_patchpca 5 -cut 0,255 -o {out},uint8"
-          value={params.command}
-          onChange={(ev) => {
-            sessionRef.current ??= Date.now();
-            setExternalCommand(node.id, ev.target.value, `external-command:${node.id}:${sessionRef.current}`);
-          }}
-          onBlur={() => {
-            sessionRef.current = null;
-          }}
-        />
-        <div className="inspector-hint">
-          {'{in}'} / {'{out}'} are replaced with temp file paths; split on whitespace, no shell (double-quote a token to
-          keep spaces in it, e.g. "my tool" {'{in}'} --out {'{out}'}). Runs an external command — expect seconds, not
-          milliseconds. The tool must write its result back as 8-BIT output, CLAMPED to 0–255 (gmic needs -cut 0,255
-          before the {'{out}'},uint8 suffix — its cast wraps out-of-range values into colored speckles, and this build
-          cannot read back 16-bit or float TIFF).
+      <div className="inspector-title" title={t.externalTip}>{t.external}</div>
+      <Section title={t.command}>
+        <div className="inspector-row">
+          <TextField
+            aria-label={t.command}
+            data-testid="external-node-command"
+            placeholder="gmic {in} -denoise_patchpca 5 -cut 0,255 -o {out},uint8"
+            value={params.command}
+            onChange={(ev) => {
+              sessionRef.current ??= Date.now();
+              setExternalCommand(node.id, ev.target.value, `external-command:${node.id}:${sessionRef.current}`);
+            }}
+            onBlur={() => {
+              sessionRef.current = null;
+            }}
+          />
         </div>
-        <label className="param-row">
-          <span className="param-label">Encoded (sRGB)</span>
-          <input
-            type="checkbox"
+        <div className="inspector-hint">
+          {t.commandHint}
+        </div>
+        <div
+          className="inspector-row"
+          title={
+            params.encoded
+              ? t.encodedOnTip
+              : t.encodedOffTip
+          }
+        >
+          <Checkbox
             data-testid="external-node-encoded"
             checked={params.encoded}
-            onChange={(ev) => setExternalEncoded(node.id, ev.target.checked)}
-          />
-        </label>
-        <div className="inspector-hint">
-          {params.encoded
-            ? 'sRGB-encoded TIFF round trip (what most external denoisers expect).'
-            : 'Linear Rec.2020 TIFF round trip (for a color-space-aware tool; highlights above 1.0 clip at this boundary).'}
+            onChange={(on) => setExternalEncoded(node.id, on)}
+          >
+            {t.encoded}
+          </Checkbox>
         </div>
       </Section>
       {needsConfirm && (
-        <Section title="Confirm">
+        <Section title={t.confirm}>
           <div className="inspector-notice" data-testid="external-node-confirm-notice">
-            A fresh sidecar never auto-runs an external command.
+            {t.confirmNotice}
           </div>
-          <button type="button" data-testid="external-node-confirm" onClick={() => confirmExternalNode(node.id)}>
-            Run external tool: {needsConfirm}
-          </button>
+          {/* the whole command, wrapped: the button must never hide part of what it runs */}
+          <code className="inspector-command">{needsConfirm}</code>
+          <div className="inspector-row">
+            <Button
+              aria-label={t.runExternalName(needsConfirm)}
+              data-testid="external-node-confirm"
+              onClick={() => confirmExternalNode(node.id)}
+            >
+              {t.runExternal}
+            </Button>
+          </div>
         </Section>
       )}
       {running && (
@@ -1546,7 +1484,7 @@ function ExternalInspector({ node }: { node: GraphNode }) {
         // this panel (rather than the node editor's ⟳ badge) still sees
         // something is happening instead of a silent, seemingly-frozen wait.
         <div className="inspector-notice" data-testid="external-node-running-notice">
-          Running external tool…
+          {t.externalRunning}
         </div>
       )}
       {error && (
@@ -1557,18 +1495,16 @@ function ExternalInspector({ node }: { node: GraphNode }) {
         // for the whole string (title={error} above already shows it in a
         // native tooltip, but that isn't selectable either).
         <div className="inspector-notice inspector-notice--row" data-testid="external-node-error-notice" title={error}>
-          <span className="inspector-notice-text">Failed — rendering pass-through until it succeeds: {error}</span>
-          <button
-            type="button"
-            className="inspector-notice-copy"
+          <span className="inspector-notice-text">{t.runFailed(error)}</span>
+          <Button
             data-testid="external-node-error-copy"
-            title="Copy the full error text to the clipboard"
+            tip={t.copyErrorTip}
             onClick={() => {
               void navigator.clipboard.writeText(error);
             }}
           >
-            Copy
-          </button>
+            {t.copy}
+          </Button>
         </div>
       )}
     </>
@@ -1586,99 +1522,80 @@ function ExternalInspector({ node }: { node: GraphNode }) {
  * model is already downloaded needs no button at all, ever.
  */
 function DenoiseInspector({ node }: { node: GraphNode }) {
+  const t = useText('inspector');
   const setDenoiseStrength = useAppStore((s) => s.setDenoiseStrength);
   const needsConsent = useAppStore((s) => s.denoiseNodeNeedsConsent[node.id]);
   const error = useAppStore((s) => s.denoiseNodeErrors[node.id]);
   const running = useAppStore((s) => s.denoiseNodeRunning[node.id]);
   const consentDenoiseModel = useAppStore((s) => s.consentDenoiseModel);
   const params = node.denoise ?? defaultDenoiseParams();
-  const sessionRef = useRef<number | null>(null);
   return (
     <>
-      <div className="inspector-title">Denoise: in-engine ML noise reduction (NAFNet).</div>
-      <Section title="Strength">
-        <div className="param-row" title="Double-click to reset" onDoubleClick={() => setDenoiseStrength(node.id, 0, null)}>
-          <span className={`param-label${params.strength !== 0 ? ' changed' : ''}`}>Strength</span>
-          <input
-            type="range"
-            data-testid="denoise-node-strength"
-            min={0}
-            max={100}
-            step={1}
-            value={params.strength}
-            onChange={(ev) => {
-              sessionRef.current ??= Date.now();
-              setDenoiseStrength(node.id, Number(ev.target.value), `denoise-strength:${node.id}:${sessionRef.current}`);
-            }}
-            onPointerUp={() => {
-              sessionRef.current = null;
-            }}
-          />
-          <input
-            type="number"
-            min={0}
-            max={100}
-            step={1}
-            value={params.strength}
-            onChange={(ev) => setDenoiseStrength(node.id, Number(ev.target.value), null)}
-          />
-        </div>
-        <div className="inspector-hint">
-          0 = off (bit-exact pass-through). Blends the full-strength denoised result over this node's input —
-          non-realtime (tiled ONNX Runtime inference over the linear working image, expect seconds).
-        </div>
+      <div className="inspector-title" title={t.denoiseTip}>{t.denoise}</div>
+      <Section title={t.strength}>
+        <SessionParamRow
+          title={t.strengthTip}
+          testId="denoise-node-strength"
+          def={{ label: t.strength, min: 0, max: 100, step: 1, default: 0 }}
+          value={params.strength}
+          sessionKey={`denoise-strength:${node.id}`}
+          commit={(v, key) => setDenoiseStrength(node.id, v, key)}
+        />
       </Section>
       {needsConsent && (
-        <Section title="Model download">
+        <Section title={t.model}>
           <div className="inspector-notice" data-testid="denoise-node-consent-notice">
-            This node needs the NAFNet denoise model (~{denoiseModelSizeLabel()}), downloaded once and reused by every
-            doc — never fetched without this explicit click.
+            {t.modelNotice(denoiseModelSizeLabel())}
           </div>
-          <button type="button" data-testid="denoise-node-consent" onClick={() => void consentDenoiseModel(node.id)}>
-            Download denoise model (~{denoiseModelSizeLabel()})?
-          </button>
+          <div className="inspector-row">
+            <Button data-testid="denoise-node-consent" onClick={() => void consentDenoiseModel(node.id)}>
+              {t.modelDownload(denoiseModelSizeLabel())}
+            </Button>
+          </div>
         </Section>
       )}
       {running && (
         <div className="inspector-notice" data-testid="denoise-node-running-notice">
-          Running denoise…
+          {t.denoiseRunning}
         </div>
       )}
       {error && (
         <div className="inspector-notice inspector-notice--row" data-testid="denoise-node-error-notice" title={error}>
-          <span className="inspector-notice-text">Failed — rendering pass-through until it succeeds: {error}</span>
-          <button
-            type="button"
-            className="inspector-notice-copy"
+          <span className="inspector-notice-text">{t.runFailed(error)}</span>
+          <Button
             data-testid="denoise-node-error-copy"
-            title="Copy the full error text to the clipboard"
+            tip={t.copyErrorTip}
             onClick={() => {
               void navigator.clipboard.writeText(error);
             }}
           >
-            Copy
-          </button>
+            {t.copy}
+          </Button>
         </div>
       )}
     </>
   );
 }
 
+const LUT_INPUT_SPACES = [
+  { id: 'srgb', label: 'sRGB' },
+  { id: 'rec709', label: 'Rec.709' },
+];
+
 /**
  * LUT import node (docs/brief-bank/lut-import-node.md): filename + a
- * "選択…" button (native .cube picker) + input-space selector + amount
+ * "Choose…" button (native .cube picker) + input-space selector + amount
  * slider, plus a relink notice when the referenced file failed to load —
  * reuses the Image node's file-reference + relink UI pattern (ImageInspector
- * above). Japanese display text (this feature's UI convention), English
- * code.
+ * above).
  */
 function LutInspector({ node }: { node: GraphNode }) {
+  const t = useText('inspector');
   const setLutPath = useAppStore((s) => s.setLutPath);
   const setLutInputSpace = useAppStore((s) => s.setLutInputSpace);
   const setLutAmount = useAppStore((s) => s.setLutAmount);
   const missing = useAppStore((s) => s.lutNodeMissing[node.id] === true);
   const lut = node.lut ?? defaultLutParams();
-  const sessionRef = useRef<number | null>(null);
   const choose = async () => {
     const result = await window.silverbox.openLutDialog();
     if (result.canceled) return;
@@ -1686,63 +1603,44 @@ function LutInspector({ node }: { node: GraphNode }) {
   };
   return (
     <>
-      <div className="inspector-title">LUT: 所有する .cube フィルムシミュレーション／クリエイティブ LUT を適用。</div>
-      <Section title="参照ファイル">
-        <div className="param-row">
-          <span className="param-label">ファイル</span>
-          <span className="lut-node-filename" title={lut.path || '未選択'} data-testid="lut-node-filename">
-            {lut.path ? imageBaseName(lut.path) : '未選択'}
+      <div className="inspector-title" title={t.lutTip}>{t.lut}</div>
+      <Section title={t.referencedFile}>
+        <Row label={t.file}>
+          <span className="inspector-file" title={lut.path || t.noFile} data-testid="lut-node-filename">
+            {lut.path ? imageBaseName(lut.path) : t.noFile}
           </span>
+        </Row>
+        <div className="inspector-row">
+          <Button data-testid="lut-node-choose" onClick={() => void choose()}>
+            {t.choose}
+          </Button>
         </div>
-        <button type="button" data-testid="lut-node-choose" onClick={() => void choose()}>
-          選択…
-        </button>
         {missing && (
           <div className="inspector-notice" data-testid="lut-node-missing-notice">
-            ファイルが見つかりません — 修復・再選択するまで元の色のまま（無効化）で表示します。
+            {t.lutMissing}
           </div>
         )}
       </Section>
-      <Section title="入力色空間">
-        <div className="param-row">
-          <span className="param-label">Input space</span>
-          <select
+      <Section title={t.inputSpace}>
+        <Row label={t.inputSpace}>
+          <Segmented
+            aria-label={t.inputSpace}
             data-testid="lut-node-input-space"
+            items={LUT_INPUT_SPACES}
             value={lut.inputSpace}
-            onChange={(ev) => setLutInputSpace(node.id, ev.target.value === 'rec709' ? 'rec709' : 'srgb')}
-          >
-            <option value="srgb">sRGB</option>
-            <option value="rec709">Rec.709</option>
-          </select>
-        </div>
+            // pressing the current one is not an edit
+            onChange={(id) => id !== lut.inputSpace && setLutInputSpace(node.id, id === 'rec709' ? 'rec709' : 'srgb')}
+          />
+        </Row>
       </Section>
-      <Section title="適用量">
-        <div className="param-row" title="ダブルクリックでリセット" onDoubleClick={() => setLutAmount(node.id, 1, null)}>
-          <span className={`param-label${lut.amount !== 1 ? ' changed' : ''}`}>Amount</span>
-          <input
-            type="range"
-            data-testid="lut-node-amount"
-            min={0}
-            max={1}
-            step={0.01}
-            value={lut.amount}
-            onChange={(ev) => {
-              sessionRef.current ??= Date.now();
-              setLutAmount(node.id, Number(ev.target.value), `lut-amount:${node.id}:${sessionRef.current}`);
-            }}
-            onPointerUp={() => {
-              sessionRef.current = null;
-            }}
-          />
-          <input
-            type="number"
-            min={0}
-            max={1}
-            step={0.01}
-            value={lut.amount}
-            onChange={(ev) => setLutAmount(node.id, Number(ev.target.value), null)}
-          />
-        </div>
+      <Section title={t.amount}>
+        <SessionParamRow
+          testId="lut-node-amount"
+          def={{ label: t.amount, min: 0, max: 1, step: 0.01, default: 1 }}
+          value={lut.amount}
+          sessionKey={`lut-amount:${node.id}`}
+          commit={(v, key) => setLutAmount(node.id, v, key)}
+        />
       </Section>
     </>
   );
@@ -1752,86 +1650,85 @@ function LutInspector({ node }: { node: GraphNode }) {
  * Local-adaptive tone node (docs/research/local-adaptive-tone.md, STAGE 1d —
  * global-reference + small-radius base/detail split, see localToneNode.ts's
  * module doc comment): EXPERIMENTAL, opt-in shadows/highlights. Minimal
- * panel per the brief — four sliders, same range+number+double-click-reset
- * pattern as DenoiseInspector above. `clarity` is reserved for a later stage
+ * panel per the brief — four rows, same SessionParamRow pattern
+ * as DenoiseInspector above. `clarity` is reserved for a later stage
  * (band-limited micro-contrast on the now-explicit detail channel) and
  * intentionally has NO control here — it is carried through the sidecar but
  * inert (no shader reads it) in stage 1, so a slider for it would just be
  * misleading.
  */
 function LocalToneInspector({ node }: { node: GraphNode }) {
+  const t = useText('inspector');
   const setLocalToneParams = useAppStore((s) => s.setLocalToneParams);
   const p = node.localtone ?? defaultLocalToneParams();
-  const sessionRef = useRef<number | null>(null);
-  const row = (
-    key: 'shadows' | 'highlights' | 'sigmaR' | 'amount',
-    label: string,
-    min: number,
-    max: number,
-    step: number,
-    defaultValue: number
-  ) => (
-    <div
-      className="param-row"
-      title="Double-click to reset"
-      onDoubleClick={() => setLocalToneParams(node.id, { [key]: defaultValue }, null)}
-    >
-      <span className={`param-label${p[key] !== defaultValue ? ' changed' : ''}`}>{label}</span>
-      <input
-        type="range"
-        data-testid={`localtone-node-${key}`}
-        min={min}
-        max={max}
-        step={step}
-        value={p[key]}
-        onChange={(ev) => {
-          sessionRef.current ??= Date.now();
-          setLocalToneParams(node.id, { [key]: Number(ev.target.value) }, `localtone-${key}:${node.id}:${sessionRef.current}`);
-        }}
-        onPointerUp={() => {
-          sessionRef.current = null;
-        }}
-      />
-      <input
-        type="number"
-        min={min}
-        max={max}
-        step={step}
-        value={p[key]}
-        onChange={(ev) => setLocalToneParams(node.id, { [key]: Number(ev.target.value) }, null)}
-      />
-    </div>
+  const row = (key: 'shadows' | 'highlights' | 'sigmaR' | 'amount', def: ParamDef, title?: string) => (
+    <SessionParamRow
+      title={title}
+      testId={`localtone-node-${key}`}
+      def={def}
+      value={p[key]}
+      sessionKey={`localtone-${key}:${node.id}`}
+      commit={(v, coalesceKey) => setLocalToneParams(node.id, { [key]: v }, coalesceKey)}
+    />
   );
   return (
     <>
-      <div className="inspector-title">
-        Local Tone (experimental): scene-relative shadows/highlights — locality-aware, halo-resistant.
+      <div className="inspector-title" title={t.localToneTip}>
+        {t.localTone}
       </div>
-      <Section title="Shadows / Highlights">
-        {row('shadows', 'Shadows', 0, 100, 1, 0)}
-        {row('highlights', 'Highlights', -100, 0, 1, 0)}
-        <div className="inspector-hint">
-          Shadows lifts pixels reading LOCALLY dark relative to the whole scene; Highlights crushes pixels reading
-          locally bright — both are relative to the image's own global reference, not the pixel's absolute value
-          (see docs/research/local-adaptive-tone.md's E1 measurements).
-        </div>
+      <Section title={t.shadowsHighlights}>
+        {row('shadows', { label: t.shadows, min: 0, max: 100, step: 1, default: 0 }, t.localShadowsTip)}
+        {row('highlights', { label: t.highlights, min: -100, max: 0, step: 1, default: 0 }, t.localHighlightsTip)}
       </Section>
-      <Section title="Advanced">
-        {row('sigmaR', 'Local radius (px)', 1, 8, 0.1, LOCALTONE_SIGMA_R_DEFAULT)}
-        {row('amount', 'Amount', 0, 1, 0.01, 1)}
-        <div className="inspector-hint">
-          shadows=highlights=0 or amount=0 is a bit-exact pass-through — this node only affects the render once a
-          slider above is moved.
-        </div>
+      <Section title={t.advanced}>
+        {row('sigmaR', { label: t.localRadius, unit: 'px', min: 1, max: 8, step: 0.1, default: LOCALTONE_SIGMA_R_DEFAULT })}
+        {row('amount', { label: t.amount, min: 0, max: 1, step: 0.01, default: 1 }, t.localAmountTip)}
       </Section>
     </>
   );
 }
 
+/** Blend node inspector: one Row per setting. */
+function BlendInspector({ node }: { node: GraphNode }) {
+  const t = useText('inspector');
+  const setBlendMode = useAppStore((s) => s.setBlendMode);
+  const mode = nodeBlendMode(node) ?? 'normal';
+  return (
+    <>
+      <div className="inspector-title">{t.blend}</div>
+      <Row label={t.blendMode} changed={mode !== 'normal'}>
+        <Select
+          aria-label={t.blendModeName}
+          data-testid="blend-mode"
+          title={t.blendModeTip}
+          value={mode}
+          onChange={(ev) => isBlendMode(ev.target.value) && setBlendMode(node.id, ev.target.value)}
+        >
+          {BLEND_MODES.map((m) => (
+            <option key={m} value={m}>
+              {t.blendModes[m]}
+            </option>
+          ))}
+          {/* a mode from a newer version: kept in the file, rendered as normal */}
+          {!isBlendMode(mode) && (
+            <option value={mode} disabled>
+              {t.blendModeUnknown(mode)}
+            </option>
+          )}
+        </Select>
+      </Row>
+      {BLEND_PARAM_DEFS.map((p) => (
+        <NodeParamRow key={p.key} nodeId={node.id} def={{ ...p, label: t.blendParams[p.key] ?? p.label }} value={node.params?.[p.key] ?? p.default} />
+      ))}
+    </>
+  );
+}
+
 function NodeContent({ node }: { node: GraphNode | undefined }) {
+  const t = useText('inspector');
   const wbModel = useAppStore((s) => s.wbModel);
   if (!node) {
-    return <div className="inspector-placeholder">Select a node in the graph below.</div>;
+    return <div className="inspector-placeholder">{t.selectNode}</div>;
   }
   if (node.kind === DEVELOP_KIND) {
     return <DevelopInspector node={node} />;
@@ -1840,14 +1737,7 @@ function NodeContent({ node }: { node: GraphNode | undefined }) {
     return <CustomShaderInspector node={node} />;
   }
   if (node.kind === BLEND_KIND) {
-    return (
-      <>
-        <div className="inspector-title">Blend</div>
-        {BLEND_PARAM_DEFS.map((p) => (
-          <ParamSlider key={p.key} nodeId={node.id} def={p} value={node.params?.[p.key] ?? p.default} />
-        ))}
-      </>
-    );
+    return <BlendInspector node={node} />;
   }
   if (node.kind === MASK_KIND) {
     return <MaskInspector node={node} />;
@@ -1873,7 +1763,7 @@ function NodeContent({ node }: { node: GraphNode | undefined }) {
   if (node.kind === 'input') {
     return (
       <>
-        <div className="inspector-title">Input</div>
+        <div className="inspector-title">{t.input}</div>
         <LensSection node={node} />
       </>
     );
@@ -1881,24 +1771,33 @@ function NodeContent({ node }: { node: GraphNode | undefined }) {
   if (node.kind === 'output') {
     return <OutputInspector node={node} />;
   }
-  if (!isOpKind(node.kind)) {
-    return <div className="inspector-placeholder">Output: sRGB-encoded display.</div>;
+  if (node.kind === REROUTE_KIND) {
+    return (
+      <>
+        <div className="inspector-title">{t.reroute}</div>
+        <div className="inspector-placeholder">{t.rerouteHint}</div>
+      </>
+    );
   }
-  const def = OPS[node.kind];
+  if (!isOpKind(node.kind)) {
+    return <div className="inspector-placeholder">{t.otherOutput}</div>;
+  }
+  const kind = node.kind;
+  const paramNames = t.opParams[kind];
   // the WB atomic resets to the image's as-shot values, not a fixed default
   const dynamicDefault = (key: string): number | undefined => {
-    if (node.kind !== 'whitebalance') return undefined;
+    if (kind !== 'whitebalance') return undefined;
     return key === 'temp' ? wbModel.asShot.temp : wbModel.asShot.tint;
   };
   return (
     <>
-      <div className="inspector-title">{def.label}</div>
-      {node.kind === 'tonecurve' && <CurvePreview node={node} />}
-      {def.params.map((p) => (
-        <ParamSlider
+      <div className="inspector-title">{t.opTitles[kind]}</div>
+      {kind === 'tonecurve' && <CurvePreview node={node} />}
+      {OPS[kind].params.map((p) => (
+        <NodeParamRow
           key={p.key}
           nodeId={node.id}
-          def={p}
+          def={{ ...p, label: paramNames[p.key] ?? p.label }}
           value={node.params?.[p.key] ?? dynamicDefault(p.key) ?? p.default}
           defaultValue={dynamicDefault(p.key)}
         />
@@ -1915,6 +1814,8 @@ export function InspectorPanel() {
   return (
     <div className="inspector">
       <NodeContent node={node} />
+      {/* about the whole session, not the selected node: below it, whatever it is */}
+      <HistoryPanel />
     </div>
   );
 }

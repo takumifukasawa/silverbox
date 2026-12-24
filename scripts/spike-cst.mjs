@@ -325,7 +325,7 @@ try {
   });
 
   await page.goto(`http://localhost:${PORT}/`);
-  await page.waitForFunction(() => document.title === 'DONE' || document.title === 'ERROR', {
+  await page.waitForFunction(() => document.title === 'DONE' || document.title === 'ERROR', null, {
     timeout: 180_000,
   });
 

@@ -7,14 +7,21 @@
  * to baseline (crop stays full) and changes the render, restoring exactly on
  * reset; one crop-handle drag = one undo entry; geometry survives the
  * sidecar; export crops the full-resolution render by the same fraction.
+ * Perspective (docs/spec/perspective.md 1-3, 6, 7): over a synthetic dot
+ * grid, preview and export put every dot where the spec's own formulas
+ * (computed in this script) say, for V, H and both with angle + crop + a 90°
+ * turn; zero perspective never creates the perspective pipeline and returns
+ * byte-identical pixels.
  */
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
-import { existsSync, unlinkSync, mkdirSync } from 'node:fs';
+import { existsSync, unlinkSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { createRequire } from 'node:module';
 import { _electron as electron } from 'playwright';
 import { ensureTestProjectEnv, lookPathFor } from './lib/testProject.mjs';
+import { setNumber } from './lib/ui.mjs';
 
 // never steal focus while the suite runs (see testMode in src/main/index.ts)
 process.env.SILVERBOX_TEST = '1';
@@ -28,6 +35,19 @@ ensureTestProjectEnv();
 const SIDECAR = lookPathFor(ARW_PATH);
 const OUT_JPG = join(projectRoot, 'test-artifacts', 'crop-export.jpg');
 const GPU_CPU_TOLERANCE = 1 / 255;
+
+// Perspective fixture: white dots on black, a 9×9 grid at u, v ∈ {0.1 … 0.9}.
+// Larger than the 2560 px preview long edge, so preview and export run at
+// different resolutions. Written to a private temp dir, removed at the end.
+const MARKS_W = 3000;
+const MARKS_H = 2000;
+const MARK_RADIUS = 9;
+const MARK_DOTS = [];
+for (let i = 1; i <= 9; i++) for (let j = 1; j <= 9; j++) MARK_DOTS.push([i / 10, j / 10]);
+const MARKS_DIR = mkdtempSync(join(tmpdir(), 'silverbox-verify-crop-marks-'));
+const MARKS_JPG = join(MARKS_DIR, 'perspective-marks.jpg');
+/** κ from docs/brief-bank/perspective.md ("式"), restated here on purpose: the expectations must not come from perspective.ts. */
+const PERSPECTIVE_KAPPA_SPEC = 0.5;
 
 if (process.env.SILVERBOX_SKIP_BUILD !== '1') {
   console.log('building…');
@@ -51,6 +71,12 @@ if (existsSync(SIDECAR)) unlinkSync(SIDECAR);
 if (existsSync(OUT_JPG)) unlinkSync(OUT_JPG);
 mkdirSync(join(projectRoot, 'test-artifacts'), { recursive: true });
 
+{
+  const circles = MARK_DOTS.map(([u, v]) => `<circle cx="${u * MARKS_W}" cy="${v * MARKS_H}" r="${MARK_RADIUS}" fill="#fff"/>`).join('');
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${MARKS_W}" height="${MARKS_H}"><rect width="100%" height="100%" fill="#000"/>${circles}</svg>`;
+  await sharp(Buffer.from(svg)).jpeg({ quality: 100, chromaSubsampling: '4:4:4' }).toFile(MARKS_JPG);
+}
+
 const app = await electron.launch({ args: [projectRoot] });
 const pageErrors = [];
 try {
@@ -62,7 +88,7 @@ try {
   await page.evaluate((p) => {
     void window.__openImageByPath(p);
   }, ARW_PATH);
-  await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', { timeout: 120_000 });
+  await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', null, { timeout: 120_000 });
 
   const gpuMean = () => page.evaluate(() => window.__debug.readbackMean());
   const cpuMean = () => page.evaluate(() => window.__debug.cpuReferenceMean());
@@ -107,7 +133,7 @@ try {
   // the canvas starts at the browser's default 300×150 until the first
   // render lands — histogramState() only turns non-null after that render's
   // debounced stats() call, so it is a reliable "first frame is up" signal
-  await page.waitForFunction(() => window.__debug.histogramState() !== null, { timeout: 15_000 });
+  await page.waitForFunction(() => window.__debug.histogramState() !== null, null, { timeout: 30_000 });
   const baselineDims = await outputDims();
   const baselineMean = await gpuMean();
   const baselineCpu = await cpuMean();
@@ -256,7 +282,7 @@ try {
   await page.waitForSelector('[data-testid="crop-overlay"]', { timeout: 5_000 });
   check('plain `c` enters crop mode', true, null);
   await page.keyboard.press('c');
-  await page.waitForFunction(() => !document.querySelector('[data-testid="crop-overlay"]'), { timeout: 5_000 });
+  await page.waitForFunction(() => !document.querySelector('[data-testid="crop-overlay"]'), null, { timeout: 30_000 });
   check('plain `c` again exits crop mode', true, null);
 
   console.log('verify-crop (round-12 fix pack item 2, "クロップのRはいらない気がする": `r` is now unbound from crop):');
@@ -281,7 +307,7 @@ try {
     await page.locator('[data-testid="crop-overlay"]').count()
   );
   await page.keyboard.press('c'); // exit, leaving crop mode off for the sections below
-  await page.waitForFunction(() => !document.querySelector('[data-testid="crop-overlay"]'), { timeout: 5_000 });
+  await page.waitForFunction(() => !document.querySelector('[data-testid="crop-overlay"]'), null, { timeout: 30_000 });
 
   console.log('verify-crop (LR-style rotate: auto-zoom, no void, screen-constant, reversible):');
   // Plain-JS mirror of RESAMPLE_SHADER's rotate + its inverse map, so the
@@ -420,10 +446,10 @@ try {
   // drive the actual slider (onAngleChange path), not the debug hook. UI
   // sign matches LIGHTROOM (slider +30 = clockwise), which negates into the
   // internal "+angle = CCW" doc convention: expect geometry.angle === -30.
-  await page.locator('[data-testid="crop-angle-slider"]').fill('30');
+  await setNumber(page.locator('[data-testid="crop-angle-slider"]'), 30);
   const geomSlider = await geometryState();
   check('slider +30 (LR sign) writes internal angle -30', Math.abs(geomSlider.angle + 30) < 0.5, geomSlider);
-  check('the readout shows the LR-signed +30.0°', (await page.locator('[data-testid="crop-angle"]').textContent()) === '30.0°', await page.locator('[data-testid="crop-angle"]').textContent());
+  check('the readout shows the LR-signed +30°', (await page.locator('[data-testid="crop-angle"] .vn-num-text').textContent()) === '30°', await page.locator('[data-testid="crop-angle"] .vn-num-text').textContent());
   const sliderVoid = worstVoid(geomSlider.crop, geomSlider.angle, baselineDims.width, baselineDims.height);
   check('no-void holds via the slider path too', sliderVoid <= 1, {
     sliderVoid,
@@ -819,11 +845,11 @@ try {
   await waitForOutputDims(sidecarW, sidecarH, 1);
   const savedDims = await outputDims();
   await page.keyboard.press('Meta+s');
-  await page.waitForFunction(() => !window.__debug.graphDirty(), { timeout: 10_000 });
+  await page.waitForFunction(() => !window.__debug.graphDirty(), null, { timeout: 30_000 });
   await page.evaluate((p) => {
     void window.__openImageByPath(p);
   }, ARW_PATH);
-  await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', { timeout: 120_000 });
+  await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', null, { timeout: 120_000 });
   const reopenedGeometry = await geometryState();
   check(
     'reopen restores the geometry values',
@@ -848,7 +874,7 @@ try {
   const expectedW = Math.round(0.5 * img.fullWidth);
   const expectedH = Math.round(0.5 * img.fullHeight);
   await page.evaluate((p) => window.__debug.exportImageTo(p), OUT_JPG);
-  await page.waitForFunction(() => window.__debug.exportState().status !== 'working', { timeout: 300_000 });
+  await page.waitForFunction(() => window.__debug.exportState().status !== 'working', null, { timeout: 300_000 });
   const exportState = await page.evaluate(() => window.__debug.exportState());
   check('export completes without error', exportState.status === 'idle', exportState);
   const exported = await sharp(OUT_JPG).metadata();
@@ -861,9 +887,254 @@ try {
     Math.abs(exported.width / exported.height - expectedW / expectedH) < 0.01,
     { ratio: exported.width / exported.height, expectedRatio: expectedW / expectedH }
   );
+
+  // --- Perspective in the resample pass (docs/spec/perspective.md items 1-3,
+  // 6, 7; brief K3). Expected positions are computed HERE from the spec's
+  // formulas — never by importing perspective.ts — over a synthetic image
+  // of white dots on black, then found again in the preview readback and the
+  // full-res export by a thresholded centroid near the expected spot.
+  console.log('verify-crop (perspective: zero perspective never creates the perspective pipeline):');
+  const rendererStats = () => page.evaluate(() => window.__debug.rendererStats());
+  check(
+    'no perspective so far: perspective resample pipeline not created',
+    (await rendererStats())?.resamplePerspectivePipelineCreated === false,
+    await rendererStats()
+  );
+
+  await page.evaluate((p) => {
+    void window.__openImageByPath(p);
+  }, MARKS_JPG);
+  await page.waitForFunction(
+    ([w, h]) => {
+      const s = window.__debug?.imageState();
+      return s?.status === 'ready' && s.fullWidth === w && s.fullHeight === h;
+    },
+    [MARKS_W, MARKS_H],
+    { timeout: 120_000 }
+  );
+  await page.waitForFunction(() => window.__debug.histogramState() !== null, null, { timeout: 30_000 });
+  const marksImg = await page.evaluate(() => window.__debug.imageState());
+
+  // One geometry state → output dims at a given oriented frame size.
+  const outDimsFor = (geo, W, H) => ({ w: Math.max(1, Math.round(geo.crop.w * W)), h: Math.max(1, Math.round(geo.crop.h * H)) });
+
+  /**
+   * Expected output position (output px, continuous; texel i spans [i, i+1])
+   * of a source dot at normalized (u, v) of the DECODED (unoriented) image,
+   * for an oriented frame of W×H px. Spec formulas: k = −(κ/R)·(h, v)/100,
+   * κ = 0.5, R = half diagonal; forward r = rot(q − O, +a), w = 1 + k·r,
+   * p = O + r/w, with rot(v, a) = (x·c + y·s, y·c − x·s) (y-down, +a = CCW on
+   * screen). quarterTurns 1 maps source (u, v) → oriented (v, 1 − u).
+   */
+  const expectedOut = (geo, u, v, W, H) => {
+    const qt = geo.orientation?.quarterTurns ?? 0;
+    const [ou, ov] = qt === 1 ? [v, 1 - u] : [u, v];
+    const qx = ou * W;
+    const qy = ov * H;
+    const R = Math.hypot(W, H) / 2;
+    const kx = (-(PERSPECTIVE_KAPPA_SPEC / R) * geo.perspective.horizontal) / 100;
+    const ky = (-(PERSPECTIVE_KAPPA_SPEC / R) * geo.perspective.vertical) / 100;
+    const a = (geo.angle * Math.PI) / 180;
+    const c = Math.cos(a);
+    const s = Math.sin(a);
+    const ux = qx - W / 2;
+    const uy = qy - H / 2;
+    const rx = ux * c + uy * s;
+    const ry = uy * c - ux * s;
+    const w = 1 + kx * rx + ky * ry;
+    return { x: W / 2 + rx / w - geo.crop.x * W, y: H / 2 + ry / w - geo.crop.y * H };
+  };
+
+  /** Thresholded centroid of bright pixels within ±rad of (ex, ey) in an RGBA buffer of width×height. */
+  const centroidNear = (px, width, height, ex, ey, rad, channels = 1) => {
+    let sx = 0;
+    let sy = 0;
+    let m = 0;
+    for (let y = Math.max(0, Math.floor(ey - rad)); y < Math.min(height, Math.ceil(ey + rad)); y++) {
+      for (let x = Math.max(0, Math.floor(ex - rad)); x < Math.min(width, Math.ceil(ex + rad)); x++) {
+        const i = (y * width + x) * channels;
+        const l = px[i + (channels === 4 ? 1 : 0)];
+        if (l < 128) continue;
+        sx += x + 0.5;
+        sy += y + 0.5;
+        m++;
+      }
+    }
+    return m > 0 ? { x: sx / m, y: sy / m, m } : null;
+  };
+
+  /** Max position error (output px) over every dot whose expected spot is well inside the output. */
+  const dotErrors = (px, width, height, channels, geo, W, H, searchRad) => {
+    let maxErr = 0;
+    let n = 0;
+    const misses = [];
+    for (const [u, v] of MARK_DOTS) {
+      const e = expectedOut(geo, u, v, W, H);
+      if (e.x < searchRad || e.y < searchRad || e.x > width - searchRad || e.y > height - searchRad) continue;
+      const c = centroidNear(px, width, height, e.x, e.y, searchRad, channels);
+      if (!c) {
+        misses.push([u, v]);
+        continue;
+      }
+      maxErr = Math.max(maxErr, Math.hypot(c.x - e.x, c.y - e.y));
+      n++;
+    }
+    return { maxErr, n, misses };
+  };
+
+  const setMarksGeometry = async (geo) => {
+    await setGeometry(geo);
+    const od = geo.orientation?.quarterTurns % 2 === 1 ? [marksImg.height, marksImg.width] : [marksImg.width, marksImg.height];
+    const d = outDimsFor(geo, od[0], od[1]);
+    await waitForOutputDims(d.w, d.h, 1);
+    // the plan lands asynchronously after the dims; a second readback-free wait on the frame
+    await page.waitForTimeout(400);
+  };
+  // Pixels cross the page boundary as the GREEN channel only, base64 —
+  // a full-frame number[] would be tens of millions of JSON numbers. (The
+  // packing is inlined in both evaluates: page functions cannot share code.)
+  const previewPixels = async () => {
+    const d = await outputDims();
+    const b64 = await page.evaluate(async ([w, h]) => {
+      const rgba = await window.__debug.encodedCropForVerify(0, 0, w, h);
+      const n = rgba.length / 4;
+      const g = new Uint8Array(n);
+      for (let i = 0; i < n; i++) g[i] = rgba[i * 4 + 1];
+      let bin = '';
+      for (let i = 0; i < n; i += 0x8000) bin += String.fromCharCode.apply(null, g.subarray(i, i + 0x8000));
+      return btoa(bin);
+    }, [d.width, d.height]);
+    return { px: Buffer.from(b64, 'base64'), width: d.width, height: d.height };
+  };
+  const exportPixels = async () => {
+    const r = await page.evaluate(async () => {
+      const out = await window.__debug.exportPixelsForVerify({ bits: 8, colorSpace: 'srgb' });
+      const rgba = out.data;
+      const n = rgba.length / 4;
+      const g = new Uint8Array(n);
+      for (let i = 0; i < n; i++) g[i] = rgba[i * 4 + 1];
+      let bin = '';
+      for (let i = 0; i < n; i += 0x8000) bin += String.fromCharCode.apply(null, g.subarray(i, i + 0x8000));
+      return { b64: btoa(bin), width: out.width, height: out.height };
+    });
+    return { px: Buffer.from(r.b64, 'base64'), width: r.width, height: r.height };
+  };
+
+  const persCases = [
+    { name: 'V −60 (top widens)', geo: { crop: { x: 0, y: 0, w: 1, h: 1 }, angle: 0, perspective: { vertical: -60, horizontal: 0 } } },
+    { name: 'H +50 (right widens)', geo: { crop: { x: 0, y: 0, w: 1, h: 1 }, angle: 0, perspective: { vertical: 0, horizontal: 50 } } },
+    {
+      name: 'V +40, H −30, angle 5°, crop',
+      geo: { crop: { x: 0.1, y: 0.12, w: 0.75, h: 0.7 }, angle: 5, perspective: { vertical: 40, horizontal: -30 } },
+    },
+    {
+      name: 'V +40, H −30, angle 5°, crop, 90° turn',
+      geo: {
+        crop: { x: 0.1, y: 0.12, w: 0.75, h: 0.7 },
+        angle: 5,
+        orientation: { quarterTurns: 1, flipH: false },
+        perspective: { vertical: 40, horizontal: -30 },
+      },
+    },
+  ];
+
+  console.log('verify-crop (perspective: zero perspective is byte-identical and pipeline-free):');
+  const zeroGeo = { ...persCases[2].geo, perspective: { vertical: 0, horizontal: 0 } };
+  await setMarksGeometry(zeroGeo);
+  const zeroPreview = await previewPixels();
+  const zeroExport = await exportPixels();
+  check(
+    'zero perspective (angle + crop active): perspective pipeline still not created',
+    (await rendererStats())?.resamplePerspectivePipelineCreated === false,
+    await rendererStats()
+  );
+  const zeroPos = dotErrors(zeroPreview.px, zeroPreview.width, zeroPreview.height, 1, zeroGeo, marksImg.width, marksImg.height, 14);
+  check(`zero perspective: dots sit where angle + crop alone put them (≤1.5 px; max ${zeroPos.maxErr.toFixed(2)} over ${zeroPos.n})`, zeroPos.maxErr <= 1.5 && zeroPos.misses.length === 0 && zeroPos.n >= 10, zeroPos);
+
+  for (const { name, geo } of persCases) {
+    console.log(`verify-crop (perspective: ${name}):`);
+    await setMarksGeometry(geo);
+    const turned = geo.orientation?.quarterTurns === 1;
+    const pW = turned ? marksImg.height : marksImg.width;
+    const pH = turned ? marksImg.width : marksImg.height;
+    const fW = turned ? marksImg.fullHeight : marksImg.fullWidth;
+    const fH = turned ? marksImg.fullWidth : marksImg.fullHeight;
+    const prev = await previewPixels();
+    const exp = await exportPixels();
+    const pe = dotErrors(prev.px, prev.width, prev.height, 1, geo, pW, pH, 14);
+    const ee = dotErrors(exp.px, exp.width, exp.height, 1, geo, fW, fH, 18);
+    check(`preview: every dot within 1.5 px of the spec position (${pe.n} dots, max ${pe.maxErr.toFixed(2)} px)`, pe.maxErr <= 1.5 && pe.misses.length === 0 && pe.n >= 10, pe);
+    check(`export: every dot within 1.5 px of the spec position (${ee.n} dots, max ${ee.maxErr.toFixed(2)} px)`, ee.maxErr <= 1.5 && ee.misses.length === 0 && ee.n >= 10, ee);
+    // centre stays put: the dot at the frame centre is expected at O − crop origin
+    const cP = centroidNear(prev.px, prev.width, prev.height, pW / 2 - geo.crop.x * pW, pH / 2 - geo.crop.y * pH, 14);
+    check(
+      'centre of the frame does not move (preview, ≤1 px)',
+      cP && Math.hypot(cP.x - (pW / 2 - geo.crop.x * pW), cP.y - (pH / 2 - geo.crop.y * pH)) <= 1,
+      cP
+    );
+    // preview vs export agree in NORMALIZED position, dot by dot
+    let maxNorm = 0;
+    for (const [u, v] of MARK_DOTS) {
+      const ep = expectedOut(geo, u, v, pW, pH);
+      const ef = expectedOut(geo, u, v, fW, fH);
+      if (ep.x < 14 || ep.y < 14 || ep.x > prev.width - 14 || ep.y > prev.height - 14) continue;
+      const a = centroidNear(prev.px, prev.width, prev.height, ep.x, ep.y, 14);
+      const b = centroidNear(exp.px, exp.width, exp.height, ef.x, ef.y, 18);
+      if (!a || !b) continue;
+      maxNorm = Math.max(maxNorm, Math.abs(a.x / prev.width - b.x / exp.width), Math.abs(a.y / prev.height - b.y / exp.height));
+    }
+    check(`preview and export agree in normalized position (≤ 0.001; max ${maxNorm.toFixed(5)})`, maxNorm <= 0.001, maxNorm);
+    const at = (u, v) => {
+      const e = expectedOut(geo, u, v, pW, pH);
+      return centroidNear(prev.px, prev.width, prev.height, e.x, e.y, 14);
+    };
+    if (name.startsWith('V −60')) {
+      // spec item 1: negative vertical widens the TOP. Measured directly on
+      // the preview: the outer top dots spread apart, the outer bottom dots close in.
+      const tl = at(0.2, 0.2), tr = at(0.8, 0.2), bl = at(0.2, 0.8), br = at(0.8, 0.8);
+      const src = 0.6 * pW;
+      check('V −60: top row spacing grows, bottom row spacing shrinks', tl && tr && bl && br && tr.x - tl.x > src * 1.05 && br.x - bl.x < src * 0.95, {
+        top: tr && tl && tr.x - tl.x,
+        bottom: br && bl && br.x - bl.x,
+        src,
+      });
+    }
+    if (name.startsWith('H +50')) {
+      // mirror of item 1: positive horizontal widens the RIGHT side.
+      const lt = at(0.2, 0.2), lb = at(0.2, 0.8), rt = at(0.8, 0.2), rb = at(0.8, 0.8);
+      const src = 0.6 * pH;
+      check('H +50: right column spacing grows, left column spacing shrinks', lt && lb && rt && rb && rb.y - rt.y > src * 1.05 && lb.y - lt.y < src * 0.95, {
+        right: rb && rt && rb.y - rt.y,
+        left: lb && lt && lb.y - lt.y,
+        src,
+      });
+    }
+  }
+  check(
+    'a non-zero perspective plan created the perspective pipeline',
+    (await rendererStats())?.resamplePerspectivePipelineCreated === true,
+    await rendererStats()
+  );
+
+  console.log('verify-crop (perspective: back to zero restores the pixels exactly):');
+  await setMarksGeometry(zeroGeo);
+  const backPreview = await previewPixels();
+  const backExport = await exportPixels();
+  const sameBytes = (a, b) => a.width === b.width && a.height === b.height && a.px.equals(b.px);
+  check('preview pixels identical to the zero-perspective render before', sameBytes(zeroPreview, backPreview), {
+    a: [zeroPreview.width, zeroPreview.height],
+    b: [backPreview.width, backPreview.height],
+  });
+  check('export pixels identical to the zero-perspective render before', sameBytes(zeroExport, backExport), {
+    a: [zeroExport.width, zeroExport.height],
+    b: [backExport.width, backExport.height],
+  });
 } finally {
   await app.close();
   if (existsSync(SIDECAR)) unlinkSync(SIDECAR);
+  const marksLook = lookPathFor(MARKS_JPG);
+  if (existsSync(marksLook)) unlinkSync(marksLook);
+  rmSync(MARKS_DIR, { recursive: true, force: true });
 }
 
 if (failures > 0) {

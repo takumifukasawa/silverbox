@@ -164,6 +164,7 @@ A look file is one JSON document per photo: a wrapper of metadata around a
 | `photo` | string | optional | The photo's path, **relative to the project directory** (absolute if out-of-tree) — added by the project-storage migration so a look file knows which photo it belongs to (it no longer lives next to it). Absent on legacy adjacent sidecars and on preset/`captureLook` output (a preset is a look, not a per-photo document). |
 | `fingerprint` | 64-char lowercase hex string | optional | Cheap content hash of the photo file — see §7 for the exact recipe. Used by Relink to verify a candidate replacement is (probably) the same photo. Absent on every look saved before this field existed, and on presets. |
 | `graph` | `{ nodes: [...], edges: [...] }` | required | The node graph — see §4. |
+| `snapshots` | array of `{ name, createdAt, graph }` | optional, **omitted entirely when empty** | Named copies of the photo's whole graph — see §3.4. Never affects rendering. |
 | *(anything else)* | any | — | **Unknown-field passthrough**: any wrapper key not in the table above is preserved verbatim across a load→save round trip (surfaced on the parsed `SidecarDoc.unknown`, re-spread on serialize with known keys winning on conflict). |
 
 Node- and edge-level objects follow the identical convention: any key not in
@@ -196,6 +197,46 @@ its absence in the JSON is not merely cosmetic, it's load-bearing for diffs:
 touching one slider should produce a small, readable git diff, not a
 rewrite of every node's block.
 
+### 3.4 Snapshots
+
+Source of truth: `src/renderer/engine/graph/snapshots.ts`.
+
+```jsonc
+"snapshots": [
+  {
+    "name": "Warm crop",
+    "createdAt": "2026-12-24T09:14:02.000Z",
+    "graph": { "nodes": [ /* … see §4 … */ ], "edges": [ /* … */ ] }
+  }
+]
+```
+
+- `graph` has the exact form of the wrapper's own `graph` at
+  `schemaVersion` 4, whatever version the wrapper itself says (saving a
+  v2/v3 look rewrites the wrapper, not a snapshot). It holds everything the
+  graph holds: geometry, lens, every node and `link`. A future version that
+  changes how a graph is read must convert the snapshots along with it.
+- Order is the order of saving. Names are not unique; the app addresses a
+  snapshot by its position.
+- **At most 32.** The app refuses to save another one; it never drops an old
+  one. A hand-written longer list loads and stays as it is.
+- An entry without a string `name` or an object `graph` is not listed, but it
+  stays in the file (and counts toward the 32). A `graph` this build cannot
+  read is refused when it is applied, not when the look is loaded, so a bad
+  snapshot never makes the look unreadable.
+- **Only the photo's own look file carries them.** Rendering, the CLI, the
+  look hash (§11.1), the look diff, presets and shared looks ignore them.
+- Additive, with no schema version bump: a build that predates snapshots
+  keeps the list through the unknown-field passthrough above. The current
+  build uses that same passthrough, so batch writes to closed photos (rating,
+  preset, shared-look publish) keep it too.
+- **Linked looks (§4.5):** applying a snapshot restores `link` as it was
+  saved, `follows` and `materializedFrom` included, and is then treated like
+  an external edit of the file: if the shared look has changed since, the
+  drift check at the next open re-materializes the families the restored
+  `link` follows. Publishing or re-materializing a shared look never touches
+  a snapshot.
+
 ---
 
 ## 4. The graph body
@@ -210,16 +251,17 @@ every reader needs to orient themselves.
 
 | `type` | One-line summary | Detail lives in |
 |---|---|---|
-| `input` | The decoded source image; carries non-destructive `geometry` (crop/straighten/orientation) and `lens` (manual distortion/CA/vignette + Sony embedded-profile toggle). | `graphDoc.ts` (`GeometryParams`, `LensParams`) |
-| `output` | A named render target (`name`, default `'main'`); may carry per-output `export` overrides (quality/maxDim/metadata/colorSpace). | `graphDoc.ts` (`ExportOverrides`) |
+| `input` | The decoded source image; carries non-destructive `geometry` (crop/straighten/orientation), `perspective` (manual vertical/horizontal keystone, below) and `lens` (manual distortion/CA/vignette + Sony embedded-profile toggle). | `graphDoc.ts` (`GeometryParams`, `LensParams`), `perspective.ts` |
+| `output` | A named render target (`name`, default `'main'`); may carry per-output `export` overrides (quality/maxDim/metadata/colorSpace/sharpen, below). | `graphDoc.ts` (`ExportOverrides`) |
 | `Develop` | The sectioned "basic develop" node (exposure, white balance, tone curve, color, HSL, B&W conversion, grading, detail, grain, profile…) — most everyday edits live here. | `developNode.ts` |
 | `exposure`, `whitebalance`, `contrast`, `tonecurve`, `saturation`, `vibrance`, `brightness` | Single-purpose op nodes — the node-editor's building blocks, each a matched WGSL+CPU pair. | `ops.ts` |
 | `custom` | User-authored WGSL fragment shader with a typed GUI param list. | `customShaderNode.ts` |
-| `blend` | Two-input compositor (`a`/`b` ports) with an optional `mask` port; `amount` mixes a→b. | `ops.ts` (`BLEND_KIND`) |
+| `blend` | Two-input compositor (`a`/`b` ports) with an optional `mask` port; `amount` mixes a→b, optionally through a `blendMode` (below). | `ops.ts` (`BLEND_KIND`), `blendModes.ts` |
 | `mask` | Analytic mask shapes (radial/linear), coordinates stored in **anchor space** (§4.3). | `maskNode.ts` |
 | `spots` | Non-destructive clone-circle list (spot removal), also anchor-space. | `spotsNode.ts` |
 | `image` | Reference to another image file on disk (composite/mask-by-file). | `imageNode.ts` |
 | `external` | External-tool hook: a `{in}`/`{out}` command template run as a subprocess round trip (e.g. an external denoiser). | `externalNode.ts` |
+| `reroute` | A wiring point with no payload and no effect: renders exactly as if its input edge went straight to every node it feeds (image or `mask` port). Never bypassed, never previewed. | `rerouteNode.ts` |
 
 **Develop's `profile` field** (docs/brief-bank/dcp-profile.md — DCP camera-
 profile loading, stage 1): `{ amount, source?, dcpPath? }`. `source` is
@@ -258,6 +300,88 @@ but NOT round-trip-safe through an older build: its Develop sanitize only
 keeps keys it knows, so it renders the photo without the base tone and drops
 the key if it saves.
 
+**Develop's `effects.grainRoughness`** (0–100, default 50; absent reads as
+50) has the same limit: an older build drops it when it saves, so the
+document comes back at 50.
+
+**Develop's `parametricCurve`** (docs/spec/features-next-3.md W6):
+`{ highlights, lights, darks, shadows, shadowSplit, midtoneSplit,
+highlightSplit }` on the Develop node itself, a sibling of `develop`, **not**
+inside it (an older build would drop it from inside `develop`; as an unknown
+node key it survives an older build's save). Sliders -100–100 (default 0),
+splits in percent (defaults 25 / 50 / 75), kept in order at least 10 apart.
+Written only when a value differs from its default. A missing key means the
+default, out-of-range values are clamped, a non-number or a non-object
+rejects the document. Inside `develop.toneCurve` it is ignored. It runs
+before the point curves. Additive, no schema version bump; an older build
+keeps the key but renders without it, and its Reset Develop, presets and
+shared looks do not touch it.
+
+**Blend's `blendMode`** (docs/spec/features-next-2.md §E): a string on a
+`blend` node — one of `'normal'` (default, never written), `'multiply'`,
+`'screen'`, `'overlay'`, `'soft-light'`, `'hard-light'`, `'darken'`,
+`'lighten'`, `'color'`, `'luminosity'` (`blendModes.ts`). `a` is the
+backdrop, `b` the source. `normal` is the plain linear `mix(a, b, t)`; every
+other mode clamps both inputs to 0–1 in the working space, sRGB-encodes
+them, applies the W3C Compositing and Blending Level 1 formula (`color` and
+`luminosity` with the pipeline's own luma weights), decodes back to linear
+and mixes `mix(a, result, t)` (`t` = `amount`, or mask × `amount`). An
+unrecognized string, a non-string value, or the key on a non-`blend` node
+renders as `normal` and is written back unchanged on save; only `'normal'`
+and `''` are dropped. Additive, no schema version
+bump: an older build round-trips the key verbatim (unknown-field
+passthrough) but renders the blend as `normal`.
+
+**Input's `perspective`** (docs/spec/perspective.md): `{ vertical, horizontal }`,
+each −100–100, on the `input` node itself — a sibling of `geometry`, **not**
+inside it (inside `geometry` an older build's sanitizer would drop it; as an
+unknown node key it survives an older build's save). Written only when at
+least one value is non-zero, so a document without keystone correction has
+exactly the bytes it had before this key existed. Absent means 0, a missing
+axis means 0, out-of-range values are clamped, a non-number (or a
+`perspective` that is not an object, an array included) rejects the document like a bad
+`geometry` number. A `perspective` found inside `geometry` is ignored; on any
+node other than `input` the key is unknown and round-trips verbatim.
+Negative `vertical` widens the top, negative `horizontal` widens the left; the
+image centre neither moves nor zooms. It is applied after orientation and
+straighten, before the crop (the crop is normalized against the corrected
+frame). Mask and spot coordinates stay in anchor space (§4.3) and do not
+change when the values do. Additive, no schema version bump; the pre-v4
+coordinate migration (§5) ignores it. An older build keeps the key but renders
+without the correction.
+
+**Output's `export.sharpen`** (docs/spec/features-next-2.md §F): output
+sharpening for that output's exports — one of `'none'`, `'low'`,
+`'standard'`, `'high'`. Absent means inherit (the export dialog's or the
+CLI's `--sharpen` value, else `'none'`); an explicit `'none'` is a real
+override. `'none'` exports are byte-identical to a build without the
+feature. Any other value is a parse error, like an invalid `metadata` or
+`colorSpace`. Additive, no schema version bump. Keys inside `export` that a
+build does not know are kept verbatim and written back on save, but never
+used for the export. **Builds before output sharpening dropped every unknown
+`export` key, `sharpen` included:** a look opened and saved in such a build
+loses its per-output sharpening (it then exports unsharpened unless the
+dialog or CLI asks for it).
+
+**Output's `export.colorSpaceExt`** (docs/spec/features-next-3.md §A1): the
+stored form of the `adobergb` color space override ("Adobe RGB (1998)
+compatible"). `colorSpace` itself is written only for `'srgb'` and `'p3'`,
+because a build before this feature refuses to open a look with any other
+value there; it keeps `colorSpaceExt`, ignores it, and exports with the
+dialog's or CLI's color space. When both keys are present `colorSpace` wins
+(an older build set it later) and `colorSpaceExt: 'adobergb'` is dropped on
+the next save. A hand-written `colorSpace: 'adobergb'` is accepted and saved
+as `colorSpaceExt`; an unknown `colorSpaceExt` value round-trips verbatim and
+has no effect. Additive, no schema version bump.
+
+**`reroute`** (docs/spec/features-next.md D5/D6): `{ id, type: "reroute",
+position }` and nothing else. It takes one input and may feed any number of
+inputs, including a blend's `mask` port; a chain of reroutes is as
+transparent as one. A `disabled` key on it is ignored. Additive kind, no
+schema version bump: only a document that contains a reroute fails to open
+in a build that predates it ("unknown node kind"), the same as `lut`,
+`denoise` and `localtone` documents.
+
 ### 4.2 Edges and ports
 
 An edge is `{ id, from, to, port? }` (serialized field names — internally
@@ -275,8 +399,8 @@ output frame — so cropping or straightening never re-points a mask at
 different image content. The full coordinate-conversion math (anchor↔output)
 is documented in `src/renderer/engine/graph/anchorSpace.ts`. A hand-authored
 look with identity geometry (the common case) never needs to think about
-this: anchor space and output space coincide exactly when crop is full and
-angle is 0.
+this: anchor space and output space coincide exactly when crop is full,
+angle is 0 and `perspective` is absent (or both values are 0).
 
 **Known limitation (round-11 decode-frame fix):** anchor space is normalized
 against the *decoded* frame's own dimensions, which changed for Sony ARWs
@@ -540,8 +664,8 @@ project directory or a path to its own `project.silverbox`; a relative
 launch `cwd`, and a photo not on the project's playlist renders with the
 default look plus a stderr warning rather than being silently added). Full
 flag reference — presets, per-output export overrides, golden renders
-(`--check`/`--update`), and the sidecar visual diff (`--diff`) — lives in
-`CLI_USAGE`; do not duplicate it here.
+(`--check`/`--update`), the sidecar visual diff (`--diff`) and the look
+hash (`--look-hash`, §11) — lives in `CLI_USAGE`; do not duplicate it here.
 
 ---
 
@@ -631,6 +755,7 @@ radial vignette mask.
           "angle": 0,
           "orientation": { "quarterTurns": 0, "flipH": false }
         },
+        "perspective": { "vertical": -12, "horizontal": 0 },
         "lens": { "distortion": 0, "caRed": 0, "caBlue": 0, "vignette": 0, "profile": { "enabled": true } }
       },
       {
@@ -682,3 +807,129 @@ stated `schemaVersion` values (`1` for the manifest, `4` for the look) match
 `PROJECT_SCHEMA_VERSION`/`SIDECAR_SCHEMA_VERSION` in the source, and that the
 fingerprint recipe in §7 matches a reference implementation on a fixed byte
 buffer.
+
+---
+
+## 11. Look hash and reproduction info in exported files
+
+Source of truth: `lookHash` / `lookHashPayload` / `lookHashOfFile` in
+`src/renderer/engine/graph/lookHash.ts` (docs/spec/features-next-2.md H).
+Every export path — the single export, the batch export, the CLI render —
+and `silverbox-render --look-hash` call the same function.
+
+### 11.1 The look hash
+
+Given a look document (in memory, or a look file read with `parseGraphDoc`):
+
+1. Write it with `serializeGraphDoc` — the look file's own writer — read
+   that back with `parseGraphDoc` and write it once more. For a file the
+   app saved itself this changes nothing in the graph; for a hand-written
+   or older file it fills in the defaults the reader adds, migrates schema
+   versions 2 and 3, and puts the keys in the writer's order. The read-back
+   is what makes an in-memory document agree with the file it saves to
+   where the reader normalizes what the writer wrote: an output whose name
+   was cleared is written as `"name": ""` and read back without a name, so
+   it hashes as an unnamed output. The written text is at the current
+   schema version, so the read-back needs no photo dimensions.
+2. From the result keep only `schemaVersion` and `graph`, as the object
+   `{ "schemaVersion": …, "graph": … }` in that order. Timestamps, `rating`,
+   `flag`, `photo`, `fingerprint`, `source` and unknown wrapper keys are
+   dropped; unknown keys on nodes and edges stay (they are part of the
+   graph the file keeps).
+3. `JSON.stringify` it with no indentation (JavaScript's rules: non-ASCII
+   characters are written as they are, not as `\u` escapes).
+4. SHA-256 of the UTF-8 bytes, as 64 lowercase hex characters.
+
+The document hashed is the one the export starts from: for a single export
+the open document at that moment; for the batch export and the CLI the
+document right after the photo is opened and its look (or `--preset`) is
+applied — before the DCP/Adobe Color refresh's one-time tone-curve swap,
+which those runs never save — and in every case before external and denoise
+nodes are replaced by their results. For a look file the app saved, the hash
+of the in-memory document and of the file are the same (step 1).
+
+Two cases where the same look file and the same pixels carry different
+hashes, kept on purpose:
+
+- **The DCP / Adobe Color tone-curve swap before it is saved.** Opening a
+  photo whose profile is a DCP with its own tone curve (or Adobe Color)
+  flattens or swaps the Develop node's master curve as one undoable edit.
+  The batch export and the CLI hash the document from before that swap (they
+  never save it). A single export hashes the open document, which after the
+  swap differs from the look file until the swap is saved (at once with
+  autosave on; with autosave off, at the next save). After the save the
+  file, `--look-hash`, a single export and a batch export agree again.
+- **A CLI render of a look file left at the as-shot white balance
+  (`temp: 0`).** The CLI renders such a file as it is written and hashes
+  that, while the app fills in the photo's as-shot value when it opens the
+  photo, and `--look-hash` refuses the file (below).
+
+The §10 example's look hash is:
+
+<!-- spec-example: look-hash -->
+`014dcfa5b0c40b82a75357b0ef576132dfac3fcac907c3a55e167519767c5f37`
+
+(`npm run verify:sidecar-spec` recomputes it both with `lookHash.ts` and with
+the four steps above written out with `node:crypto`.)
+
+**What the hash does not cover.** It is a hash of the look file's graph, not
+of everything that shapes the pixels:
+
+- the contents of a DCP profile (only its path is in the graph);
+- the contents of files the look refers to (image nodes, LUT nodes);
+- the results of external commands (`external` nodes; only the command is
+  in the graph);
+- the denoise model (only the node's settings are in the graph);
+- the photo itself, the app version and `baselineExposureEV` — the last two
+  are recorded next to the hash (§11.2).
+
+**When the file alone does not determine it.** `--look-hash` reports an
+error instead of a hash for a look whose in-app document depends on the
+photo:
+
+- a look older than schemaVersion 4 whose mask/spot positions are converted
+  through its own non-identity geometry, which needs the photo's dimensions
+  (§4.3);
+- a look whose white balance is left at the as-shot placeholder (`temp: 0`
+  on a `Develop` node or a `whitebalance` node), which the app replaces with
+  the photo's own as-shot value when it opens the photo. (A CLI render of
+  such a look file directly keeps the placeholder, so its export carries the
+  hash of the file as written — see the second case above.)
+
+A linked look (§4.5) whose shared look changed since the file was written is
+forked or re-materialized when the photo opens; the export then carries the
+hash of the document after that, which matches the file once the app has
+saved it.
+
+### 11.2 Reproduction info in exported files
+
+Under metadata `all` (the default), every exported JPEG, PNG and TIFF
+carries one XMP property:
+
+- namespace URI `urn:silverbox:xmp:reproduction:1`, prefix `silverbox`;
+- property `silverbox:Reproduction`, whose text is one JSON object, at most
+  2,000 bytes of UTF-8, keys in this order:
+  `{"appVersion":"0.0.1","lookHash":"<64 hex>","baselineExposureEV":0.5,"outputId":"out"}`.
+
+`outputId` is the `id` of the output node (§4) the file was rendered from,
+in the look `lookHash` is the hash of; the hash is the same for every output
+of a look. The key is optional: files written before it was added do not have
+it, and it is left out when the id is not 1–64 ASCII letters, digits, `-` and
+`_` (the app's own ids are `out` and `output-<n>`; a look written by hand may
+hold any string, which must not end up in every exported photo).
+
+It never carries file paths, photo names, user names or output names. A
+JPEG or PNG gets it as its own XMP packet (its camera information stays in
+EXIF, unchanged); a TIFF gets it in the same packet as the camera
+information in the `tiff:`/`exif:` namespaces. Under `minimal` and `none`
+nothing is added — those files are byte-for-byte what they were before. If
+the info cannot be embedded (over the size limit, or the encoder throws),
+the file is written without it but with the camera metadata, and the export
+reports a warning (the CLI's `warnings`, the batch export's per-photo
+warnings; the app's single export has no place to show warnings yet and
+only logs it). The CLI's `--json` result carries the same object as
+`reproduction` whenever the file does.
+
+To check which look made a file: read the property (for example
+`exiftool -XMP-silverbox:all file.jpg`, or `sharp(file).metadata()`'s
+`xmp`), then run `silverbox-render --look-hash <look.json>` and compare.

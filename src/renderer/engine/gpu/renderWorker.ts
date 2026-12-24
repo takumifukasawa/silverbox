@@ -43,6 +43,7 @@ import { GraphRenderer, setShaderDiagnosticsEnabled } from './graphRenderer';
 import { buildPlan, type CompileContext, type GraphDoc, type RenderPlan } from '../graph/graphDoc';
 import { setCustomShaderArtifact, clearCustomShaderArtifacts } from '../graph/customShaderNode';
 import { createWbModel, type WbModel } from '../color/whiteBalance';
+import { DEHAZE_NEUTRAL_ADAPTATION, dehazeAdaptationOf } from '../color/dehazeAdaptation';
 import type { CubeLut } from '../color/lutCube';
 import type { PreparedImage } from '../decoder/decodeWorker';
 import type { RenderWorkerCommand, RenderWorkerRequest, RenderWorkerResponse } from './renderProtocol';
@@ -91,6 +92,8 @@ let compareRendererReady: Promise<GraphRenderer> | null = null;
 let currentCompareGen = 0;
 /** Most recently received 'image' command's payload, replayed onto the compare renderer if it initializes AFTER an image is already loaded (the ordinary case: the main canvas/image load first, compare mode is a later toggle). */
 let lastImage: PreparedImage | null = null;
+/** Preview photo's dehaze strength, for every preview/compare buildPlan() ctx (measured on first use, then memoized per image). */
+const previewDehazeAdaptation = (): number => (lastImage ? dehazeAdaptationOf(lastImage) : DEHAZE_NEUTRAL_ADAPTATION);
 
 /**
  * Image node (composite/mask-by-another-file feature): every 'imageNode'
@@ -147,7 +150,7 @@ async function handleRequest(req: RenderWorkerRequest): Promise<void> {
   // compareRender's gen (or vice versa) must never mark the OTHER surface's
   // request stale — see this file's doc comment.
   const staleAgainst = req.method === 'compareReadbackMean' ? currentCompareGen : currentGen;
-  if (req.method !== 'renderToPixels' && req.gen < staleAgainst) {
+  if (req.method !== 'renderToPixels' && req.method !== 'renderToPixels16' && req.gen < staleAgainst) {
     post({ type: 'response', reqId: req.reqId, gen: staleAgainst, ok: true, result: null });
     return;
   }
@@ -209,6 +212,14 @@ async function handleRequest(req: RenderWorkerRequest): Promise<void> {
         );
         return;
       }
+      case 'proofPixelsForVerify': {
+        const result = await renderer.proofPixelsForVerify(req.space);
+        post(
+          { type: 'response', reqId: req.reqId, gen: currentGen, ok: true, result },
+          result ? [result.data.buffer] : []
+        );
+        return;
+      }
       case 'thumbnails': {
         const result = await renderer.thumbnails(req.nodeSteps, req.longEdge);
         // Batch, never per-node messages (this pack's other flagged fragile
@@ -222,7 +233,8 @@ async function handleRequest(req: RenderWorkerRequest): Promise<void> {
         post({ type: 'response', reqId: req.reqId, gen: currentGen, ok: true, result }, transfer);
         return;
       }
-      case 'renderToPixels': {
+      case 'renderToPixels':
+      case 'renderToPixels16': {
         // export's own WbModel, freshly derived from the export request's
         // image (identical camera metadata to the preview in practice, but
         // never assumed — see this file's doc comment).
@@ -234,13 +246,21 @@ async function handleRequest(req: RenderWorkerRequest): Promise<void> {
           srcWidth: req.image.width,
           srcHeight: req.image.height,
           cameraModel: req.image.capture?.cameraModel ?? null,
+          dehazeAdaptation: () => dehazeAdaptationOf(req.image),
           dcpLattice: currentDcpLattice,
           acrLookLattice: currentAcrLookLattice,
           wbColorMatrixCorrection: currentWbColorMatrixCorrection,
           lutTables: currentLutTables,
           allowExternal: req.allowExternal,
         });
-        const result = await renderer.renderToPixels(req.image, plan, req.colorSpace);
+        // Both bit depths share the plan build above verbatim.
+        const result =
+          req.method === 'renderToPixels16'
+            ? await renderer.renderToPixels16(req.image, plan, req.colorSpace, {
+                maxBandBytes: req.maxBandBytes,
+                faultAtBand: req.faultAtBand,
+              })
+            : await renderer.renderToPixels(req.image, plan, req.colorSpace);
         post({ type: 'response', reqId: req.reqId, gen: currentGen, ok: true, result }, [result.data.buffer]);
         return;
       }
@@ -258,6 +278,7 @@ async function handleRequest(req: RenderWorkerRequest): Promise<void> {
           srcWidth: req.image.width,
           srcHeight: req.image.height,
           cameraModel: req.image.capture?.cameraModel ?? null,
+          dehazeAdaptation: () => dehazeAdaptationOf(req.image),
           dcpLattice: currentDcpLattice,
           acrLookLattice: currentAcrLookLattice,
           wbColorMatrixCorrection: currentWbColorMatrixCorrection,
@@ -417,6 +438,7 @@ self.onmessage = (ev: MessageEvent<RenderWorkerCommand | RenderWorkerRequest>) =
               srcWidth: currentImageDims?.width,
               srcHeight: currentImageDims?.height,
               cameraModel: currentCameraModel,
+              dehazeAdaptation: previewDehazeAdaptation,
               dcpLattice: currentDcpLattice,
               acrLookLattice: currentAcrLookLattice,
               wbColorMatrixCorrection: currentWbColorMatrixCorrection,
@@ -426,6 +448,7 @@ self.onmessage = (ev: MessageEvent<RenderWorkerCommand | RenderWorkerRequest>) =
             msg.showBefore
           );
           renderer.viewMode = msg.viewMode;
+          renderer.proof = msg.proof;
           await renderer.setGraph(plan);
           if (gen !== currentGen) return;
           const overlayStepIndex = msg.overlayMaskNodeId
@@ -570,6 +593,7 @@ self.onmessage = (ev: MessageEvent<RenderWorkerCommand | RenderWorkerRequest>) =
               srcWidth: currentImageDims?.width,
               srcHeight: currentImageDims?.height,
               cameraModel: currentCameraModel,
+              dehazeAdaptation: previewDehazeAdaptation,
               dcpLattice: currentDcpLattice,
               acrLookLattice: currentAcrLookLattice,
               wbColorMatrixCorrection: currentWbColorMatrixCorrection,
@@ -578,6 +602,7 @@ self.onmessage = (ev: MessageEvent<RenderWorkerCommand | RenderWorkerRequest>) =
             msg.showBefore
           );
           renderer.viewMode = msg.viewMode;
+          renderer.proof = msg.proof;
           await renderer.setGraph(plan);
           if (gen !== currentCompareGen) return;
           renderer.render(null);

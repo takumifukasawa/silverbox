@@ -48,7 +48,13 @@ const ARW_PATH = process.env.SILVERBOX_TEST_ARW ?? 'test-assets/test.ARW';
 // CLI's own --diff sidecarA/sidecarB fixtures, below) are unrelated: they're
 // arbitrary files passed directly as CLI args, never resolved against any
 // project, so they stay untouched.
+const ownUserData = !process.env.SILVERBOX_USER_DATA;
 ensureTestProjectEnv();
+// This script writes settings.json (autosave off): never the user's own.
+if (ownUserData) {
+  process.env.SILVERBOX_USER_DATA = mkdtempSync(join(tmpdir(), 'silverbox-diff-userdata-'));
+  seedLibraryDir(process.env.SILVERBOX_USER_DATA);
+}
 const SIDECAR = lookPathFor(ARW_PATH);
 
 if (process.env.SILVERBOX_SKIP_BUILD !== '1') {
@@ -111,8 +117,12 @@ try {
   await page.evaluate((p) => {
     void window.__openImageByPath(p);
   }, ARW_PATH);
-  await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', { timeout: 120_000 });
-  await page.waitForFunction(() => window.__debug.histogramState() !== null, { timeout: 15_000 });
+  await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', null, { timeout: 120_000 });
+  await page.waitForFunction(() => window.__debug.histogramState() !== null, null, { timeout: 30_000 });
+
+  // The unsaved edits below must stay unsaved until the external write is noticed: with autosave
+  // on, a slow machine saves them after 1 s, over that write, and no conflict is ever reported.
+  await page.evaluate(() => window.__debug.updateSettings({ autosaveSidecar: false }));
 
   const setDev = (value) => page.evaluate((v) => window.__debug.updateNodeParam('dev', 'basic.ev', v), value);
   const devEv = () =>
@@ -126,7 +136,7 @@ try {
   const compareMean = () => page.evaluate(() => window.__debug.compareReadbackMean());
   const save = async () => {
     await page.keyboard.press('Meta+s');
-    await page.waitForFunction(() => !window.__debug.graphDirty(), { timeout: 10_000 });
+    await page.waitForFunction(() => !window.__debug.graphDirty(), null, { timeout: 30_000 });
   };
 
   // === 1. Dirty-session "Show diff" opens the dialog with the right lines ===
@@ -136,11 +146,11 @@ try {
   await setDev(0.35); // unsaved edit — in-app ev now 0.35, disk still 0.2
   check('dirty after the unsaved edit', (await dirty()) === true, await dirty());
   externalWriteEv(0.6); // disk ev now 0.6 — a real conflict with the unsaved 0.35
-  await page.waitForFunction(() => window.__debug.hotReloadState()?.kind === 'pending', { timeout: 5_000 });
+  await page.waitForFunction(() => window.__debug.hotReloadState()?.kind === 'pending', null, { timeout: 30_000 });
   check('"Show diff" button is present next to the pending notice', await page.locator('[data-testid="hotreload-diff-button"]').isVisible(), null);
 
   await page.locator('[data-testid="hotreload-diff-button"]').click();
-  await page.waitForFunction(() => window.__debug.sidecarDiffState() !== null, { timeout: 5_000 });
+  await page.waitForFunction(() => window.__debug.sidecarDiffState() !== null, null, { timeout: 30_000 });
   check('dialog becomes visible', await page.locator('[data-testid="sidecar-diff-dialog"]').isVisible(), null);
   const lines1 = (await diffState()).lines;
   const expectedLine1 = `dev: basic.ev ${fmtNum(0.35)} → ${fmtNum(0.6)}`;
@@ -151,8 +161,8 @@ try {
   console.log('verify-diff (2. "Compare visually" — pane B renders the external doc, not the CURRENT graph):');
   check('compare mode starts off', (await compareState()).mode === false, await compareState());
   await page.locator('[data-testid="sidecar-diff-compare-visually"]').click();
-  await page.waitForFunction(() => window.__debug.compareState().mode === true, { timeout: 5_000 });
-  const isActive = await page.locator('[data-testid="sidecar-diff-compare-visually"]').evaluate((el) => el.classList.contains('active'));
+  await page.waitForFunction(() => window.__debug.compareState().mode === true, null, { timeout: 30_000 });
+  const isActive = await page.locator('[data-testid="sidecar-diff-compare-visually"]').evaluate((el) => el.getAttribute('aria-pressed') === 'true');
   check('the toggle shows active once compare mode is on', isActive, isActive);
   await page.waitForTimeout(300); // let the compare pane's render settle
   const m1 = await mainMean();
@@ -160,7 +170,7 @@ try {
   check("pane B's render (disk, ev 0.6) differs from the main pane (in-app, ev 0.35)", meansDiffer(m1, c1), { m1, c1 });
 
   await page.locator('[data-testid="sidecar-diff-compare-visually"]').click();
-  await page.waitForFunction(() => window.__debug.compareState().mode === false, { timeout: 5_000 });
+  await page.waitForFunction(() => window.__debug.compareState().mode === false, null, { timeout: 30_000 });
   check('toggling again turns compare mode back off', (await compareState()).mode === false, await compareState());
 
   // === 3. "Reload" (inside the dialog) applies the external content ===
@@ -169,7 +179,7 @@ try {
   await page.locator('[data-testid="sidecar-diff-reload-button"]').click();
   await page.waitForFunction(
     () => window.__debug.graphState().nodes.find((n) => n.id === 'dev')?.develop?.basic?.ev === 0.6,
-    { timeout: 5_000 }
+    null, { timeout: 30_000 }
   );
   check('graph now holds the external value', (await devEv()) === 0.6, await devEv());
   check('graphDirty is false after Reload', (await dirty()) === false, await dirty());
@@ -185,14 +195,14 @@ try {
   console.log('verify-diff (4. dialog\'s Keep mine button saves the IN-APP doc):');
   await setDev(0.15); // unsaved edit over the just-reloaded 0.6 baseline
   externalWriteEv(0.9); // disk now 0.9 — a fresh conflict
-  await page.waitForFunction(() => window.__debug.hotReloadState()?.kind === 'pending', { timeout: 5_000 });
+  await page.waitForFunction(() => window.__debug.hotReloadState()?.kind === 'pending', null, { timeout: 30_000 });
   await page.locator('[data-testid="hotreload-diff-button"]').click();
-  await page.waitForFunction(() => window.__debug.sidecarDiffState() !== null, { timeout: 5_000 });
+  await page.waitForFunction(() => window.__debug.sidecarDiffState() !== null, null, { timeout: 30_000 });
   const expectedLine2 = `dev: basic.ev ${fmtNum(0.15)} → ${fmtNum(0.9)}`;
   check('lines reflect the new conflict (0.15 vs 0.9)', (await diffState()).lines.includes(expectedLine2), (await diffState()).lines);
 
   await page.locator('[data-testid="sidecar-diff-keep-mine-button"]').click();
-  await page.waitForFunction(() => !window.__debug.graphDirty(), { timeout: 10_000 });
+  await page.waitForFunction(() => !window.__debug.graphDirty(), null, { timeout: 30_000 });
   check('the dialog closes on Keep mine', (await diffState()) === null, await diffState());
   check('the hot-reload notice clears on Keep mine', (await hotReload()) === null, await hotReload());
   check('disk now holds the IN-APP value (0.15), not the external one (0.9)', readDiskEv() === 0.15, readDiskEv());
@@ -202,11 +212,11 @@ try {
   console.log('verify-diff (5. Escape closes the dialog, leaving the pending conflict untouched):');
   await setDev(0.25); // unsaved edit over the 0.15 baseline
   externalWriteEv(1.1);
-  await page.waitForFunction(() => window.__debug.hotReloadState()?.kind === 'pending', { timeout: 5_000 });
+  await page.waitForFunction(() => window.__debug.hotReloadState()?.kind === 'pending', null, { timeout: 30_000 });
   await page.locator('[data-testid="hotreload-diff-button"]').click();
-  await page.waitForFunction(() => window.__debug.sidecarDiffState() !== null, { timeout: 5_000 });
+  await page.waitForFunction(() => window.__debug.sidecarDiffState() !== null, null, { timeout: 30_000 });
   await page.keyboard.press('Escape');
-  await page.waitForFunction(() => window.__debug.sidecarDiffState() === null, { timeout: 5_000 });
+  await page.waitForFunction(() => window.__debug.sidecarDiffState() === null, null, { timeout: 30_000 });
   check('Escape closes the dialog', (await diffState()) === null, await diffState());
   check("the underlying 'pending' conflict is untouched by merely closing the dialog", (await hotReload())?.kind === 'pending', await hotReload());
   check('the in-app graph is untouched (still 0.25, not reloaded/saved)', (await devEv()) === 0.25, await devEv());
@@ -225,12 +235,7 @@ if (existsSync(SIDECAR)) unlinkSync(SIDECAR);
 console.log('verify-diff (6. CLI --diff: human output, --json NDJSON, dims-changed, bad usage):');
 
 const workDir = mkdtempSync(join(tmpdir(), 'silverbox-diff-verify-'));
-const ownUserData = !process.env.SILVERBOX_USER_DATA;
-const userDataDir = process.env.SILVERBOX_USER_DATA ?? mkdtempSync(join(tmpdir(), 'silverbox-diff-userdata-'));
-// The visible library (docs/brief-bank/linked-looks-stage-e.md) — see
-// verify-cli.mjs's own identical comment: an isolated libraryDir keeps a
-// standalone run off the real ~/Silverbox/Library.
-if (ownUserData) seedLibraryDir(userDataDir);
+const userDataDir = process.env.SILVERBOX_USER_DATA;
 
 function link(name, src = ARW_PATH) {
   const dst = join(workDir, name);

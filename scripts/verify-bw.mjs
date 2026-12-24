@@ -32,6 +32,7 @@ import { fileURLToPath } from 'node:url';
 import { existsSync, unlinkSync } from 'node:fs';
 import { _electron as electron } from 'playwright';
 import { ensureTestProjectEnv, lookPathFor } from './lib/testProject.mjs';
+import { isChecked } from './lib/ui.mjs';
 
 // never steal focus while the suite runs (see testMode in src/main/index.ts)
 process.env.SILVERBOX_TEST = '1';
@@ -73,7 +74,7 @@ try {
   await page.evaluate((p) => {
     void window.__openImageByPath(p);
   }, ARW_PATH);
-  await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', { timeout: 120_000 });
+  await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', null, { timeout: 120_000 });
 
   const gpuMean = () => page.evaluate(() => window.__debug.readbackMean());
   const cpuMean = () => page.evaluate(() => window.__debug.cpuReferenceMean());
@@ -322,13 +323,13 @@ try {
   const beforeSaveDev = await devDevelop();
   const beforeSaveMean = await gpuMean();
   await page.keyboard.press('Meta+s');
-  await page.waitForFunction(() => !window.__debug.graphDirty(), { timeout: 10_000 });
+  await page.waitForFunction(() => !window.__debug.graphDirty(), null, { timeout: 30_000 });
   check('sidecar file written', existsSync(SIDECAR), SIDECAR);
 
   await page.evaluate((p) => {
     void window.__openImageByPath(p);
   }, ARW_PATH);
-  await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', { timeout: 120_000 });
+  await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', null, { timeout: 120_000 });
   const restoredDev = await devDevelop();
   check('reopen restores bw.enabled (false)', restoredDev?.bw?.enabled === false, restoredDev?.bw);
   check('reopen restores bw.mix.red', restoredDev?.bw?.mix?.[redIdx] === 37, restoredDev?.bw);
@@ -353,9 +354,9 @@ try {
   await page.locator('[data-testid="preset-save-name"]').fill('BW Family Check');
   await page.locator('[data-testid="preset-save"]').click();
   await page.waitForSelector('[data-testid="family-scope-dialog"]', { timeout: 5_000 });
-  const bwCheckbox = page.locator('[data-testid="family-scope-checkbox-bw"] input[type="checkbox"]');
+  const bwCheckbox = page.locator('[data-testid="family-scope-checkbox-bw"]');
   check('the "bw" family checkbox exists in the family-scope dialog', (await bwCheckbox.count()) === 1, await bwCheckbox.count());
-  check('the "bw" family is checked by default', await bwCheckbox.isChecked(), await bwCheckbox.isChecked());
+  check('the "bw" family is checked by default', await isChecked(bwCheckbox), await isChecked(bwCheckbox));
   await page.locator('[data-testid="family-scope-cancel"]').click();
   await page.waitForSelector('[data-testid="family-scope-dialog"]', { state: 'detached', timeout: 5_000 });
 } finally {

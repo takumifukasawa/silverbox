@@ -34,6 +34,23 @@
  *     object with `output`, one with `error`).
  *  4. --output all on a two-output sidecar → suffixed files, one per output,
  *     with genuinely different pixels (the second output bypasses Develop).
+ *  5b. --sharpen (docs/spec/features-next-2.md F): 'high' changes the
+ *     file; an output node's own `export.sharpen` override ('none') beats
+ *     --sharpen high (same bytes as a run without the flag); an unknown
+ *     strength is bad usage (exit 2).
+ *  7. Reproduction info (docs/spec/features-next-2.md H; docs/sidecar-spec.md
+ *     §11): look files rendered to JPEG/PNG/TIFF carry one JSON object in
+ *     XMP (namespace urn:silverbox:xmp:reproduction:1) whose lookHash equals
+ *     `--look-hash` of the same file; two looks differing in one slider
+ *     differ; the same look on two photos agrees; --json carries the same
+ *     object; --output all (virtual copies) gives every file the photo's
+ *     hash; minimal/none carry none; non-ASCII output names and paths never
+ *     leak; an injected embedding failure still writes the file with its
+ *     EXIF and a warning; `--look-hash` refuses photo-dependent looks; a
+ *     TIFF reads back at 72 ppi (sips).
+ *  8. Files a look refers to are loaded before the render (a LUT read from a
+ *     slow disk is still in the file); a missing .cube and an unreadable
+ *     sidecar each render with a warning, exit code unchanged.
  *  5. Windowless: a plain invocation completes cleanly — there is no way to
  *     assert invisibility from a script; this documents that main/index.ts's
  *     `headless` flag reuses the exact SILVERBOX_TEST windowless machinery
@@ -139,9 +156,9 @@ function writePresetFile(path, name, develop) {
 const ELECTRON_BIN = join(projectRoot, 'node_modules', '.bin', 'electron');
 
 /** Spawn the real CLI. Returns {status, stdout, stderr}. */
-function runCli(args) {
+function runCli(args, extraEnv = {}) {
   const result = spawnSync(ELECTRON_BIN, [projectRoot, '--render', ...args], {
-    env: { ...process.env, SILVERBOX_USER_DATA: userDataDir },
+    env: { ...process.env, SILVERBOX_USER_DATA: userDataDir, ...extraEnv },
     encoding: 'utf8',
     timeout: 120_000,
     maxBuffer: 64 * 1024 * 1024,
@@ -422,6 +439,273 @@ try {
     sizeOverrideQ60 < sizeBaselineQ90,
     { sizeOverrideQ60, sizeBaselineQ90 }
   );
+
+  // =========================================================================
+  console.log('verify-cli (5b. --sharpen, and an output override beating it):');
+  {
+    const sharpenDoc = (path, exportOverride) => {
+      writeSidecar(path, { develop: { basic: { ev: 0.5 } } });
+      const sidecarPath = path + '.silverbox.json';
+      const doc = JSON.parse(readFileSync(sidecarPath, 'utf8'));
+      const out = doc.graph.nodes.find((n) => n.type === 'output');
+      if (exportOverride) out.export = exportOverride;
+      writeFileSync(sidecarPath, JSON.stringify(doc, null, 2) + '\n');
+    };
+    const arwPlain = link('sharpen-plain.ARW');
+    const arwHigh = link('sharpen-high.ARW');
+    const arwOvr = link('sharpen-override.ARW');
+    sharpenDoc(arwPlain, null);
+    sharpenDoc(arwHigh, null);
+    sharpenDoc(arwOvr, { sharpen: 'none' });
+    // --metadata minimal: the override's sidecar is a different look (its
+    // output node carries `export`), so under 'all' its file would rightly
+    // carry a different look hash (spec H) — 'minimal' keeps the whole-file
+    // byte comparison about the encode alone.
+    const rPlain = runCli(['--out', outDir, '--max-dim', '1024', '--metadata', 'minimal', arwPlain]);
+    const rHigh = runCli(['--out', outDir, '--max-dim', '1024', '--metadata', 'minimal', '--sharpen', 'high', arwHigh]);
+    const rOvr = runCli(['--out', outDir, '--max-dim', '1024', '--metadata', 'minimal', '--sharpen', 'high', arwOvr]);
+    for (const [name, r] of [['no --sharpen', rPlain], ['--sharpen high', rHigh], ["--sharpen high + override 'none'", rOvr]]) {
+      check(`${name} exits 0`, r.status === 0, { status: r.status, stderr: r.stderr });
+    }
+    const bytesPlain = readFileSync(expectedOutPath(arwPlain, outDir));
+    const bytesHigh = readFileSync(expectedOutPath(arwHigh, outDir));
+    const bytesOvr = readFileSync(expectedOutPath(arwOvr, outDir));
+    check('--sharpen high writes a different file than no --sharpen', Buffer.compare(bytesPlain, bytesHigh) !== 0, {
+      plain: bytesPlain.length,
+      high: bytesHigh.length,
+    });
+    check("an output override export.sharpen:'none' beats --sharpen high (same bytes as no --sharpen)", Buffer.compare(bytesPlain, bytesOvr) === 0, {
+      plain: bytesPlain.length,
+      override: bytesOvr.length,
+    });
+    const rBad = runCli(['--out', outDir, '--sharpen', 'max', arwPlain]);
+    check('--sharpen max is bad usage (exit 2)', rBad.status === 2 && /--sharpen must be none\|low\|standard\|high/.test(rBad.stderr), {
+      status: rBad.status,
+      stderr: rBad.stderr,
+    });
+  }
+
+  // =========================================================================
+  console.log('verify-cli (7. reproduction info in exported files, --look-hash):');
+  {
+    const projDir = join(workDir, 'ri-proj');
+    const looksDir = join(projDir, 'looks');
+    mkdirSync(looksDir, { recursive: true });
+    const riOut = join(workDir, 'ri-out');
+    for (const d of ['ri-out', 'ri-png', 'ri-tif', 'ri-minimal', 'ri-none', 'ri-fault']) mkdirSync(join(workDir, d), { recursive: true });
+    for (const n of ['ri-a.ARW', 'ri-b.ARW', 'ri-c.ARW']) linkSync(SRC_ARW, join(projDir, n));
+    const OUTPUT_NAME = 'Ünïcödé 出力';
+    /** A project look file: explicit white balance (no as-shot placeholder), one exposure slider, a non-ASCII output name. */
+    const writeLook = (name, photo, ev) => {
+      const look = simpleLook({ basic: { temp: 5200, tint: 3, ev } });
+      look.nodes.find((n) => n.id === 'out').name = OUTPUT_NAME;
+      const path = join(looksDir, name);
+      writeFileSync(path, JSON.stringify({ ...graphWrapper(look.nodes, look.edges), photo }, null, 2) + '\n');
+      return path;
+    };
+    const lookA = writeLook('a.json', 'ri-a.ARW', 0.3);
+    const lookB = writeLook('b.json', 'ri-b.ARW', 0.3); // the same look on another photo
+    const lookC = writeLook('c.json', 'ri-c.ARW', 0.4); // one slider differs
+    const ndjson = (stdout) =>
+      stdout
+        .split('\n')
+        .filter((l) => l.trim().startsWith('{'))
+        .map((l) => JSON.parse(l));
+    const unescapeXml = (t) => t.replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
+    const xmpText = async (path) => (await sharp(path).metadata()).xmp?.toString('utf8') ?? '';
+    const reproFromFile = async (path) => {
+      const m = /<silverbox:Reproduction>([^<]*)<\/silverbox:Reproduction>/.exec(await xmpText(path));
+      return m ? unescapeXml(m[1]) : null;
+    };
+    const appVersion = JSON.parse(readFileSync(join(projectRoot, 'package.json'), 'utf8')).version;
+
+    const rHash = runCli(['--look-hash', '--json', lookA, lookB, lookC]);
+    check('--look-hash on three looks exits 0', rHash.status === 0, { status: rHash.status, stderr: rHash.stderr });
+    const hashes = Object.fromEntries(ndjson(rHash.stdout).map((l) => [l.input, l.lookHash]));
+    check('--look-hash gives a 64-hex hash per look', [lookA, lookB, lookC].every((p) => /^[0-9a-f]{64}$/.test(hashes[p] ?? '')), hashes);
+    const rHuman = runCli(['--look-hash', lookA]);
+    check('--look-hash human output is "<hash>  <file>"', rHuman.status === 0 && rHuman.stdout.trim() === `${hashes[lookA]}  ${lookA}`, rHuman.stdout);
+
+    const rJpeg = runCli(['--json', '--max-dim', '512', '--out', riOut, lookA, lookB, lookC]);
+    check('rendering the three look files exits 0', rJpeg.status === 0, { status: rJpeg.status, stderr: rJpeg.stderr });
+    const results = Object.fromEntries(ndjson(rJpeg.stdout).map((l) => [l.input, l]));
+    const fileJson = {};
+    for (const p of [lookA, lookB, lookC]) fileJson[p] = await reproFromFile(results[p]?.output ?? '');
+    check(
+      'each JPEG carries the reproduction JSON {appVersion,lookHash,baselineExposureEV,outputId}, keys in order',
+      [lookA, lookB, lookC].every((p) => {
+        const j = fileJson[p] && JSON.parse(fileJson[p]);
+        return j && Object.keys(j).join(',') === 'appVersion,lookHash,baselineExposureEV,outputId' && j.outputId === 'out' && j.appVersion === appVersion && typeof j.baselineExposureEV === 'number';
+      }),
+      fileJson
+    );
+    check('the JSON is at most 2000 bytes', Object.values(fileJson).every((j) => j && Buffer.byteLength(j, 'utf8') <= 2000), fileJson);
+    check(
+      "each file's lookHash equals --look-hash of its look file",
+      [lookA, lookB, lookC].every((p) => fileJson[p] && JSON.parse(fileJson[p]).lookHash === hashes[p]),
+      { fileJson, hashes }
+    );
+    check('the same look on two photos gives the same hash', hashes[lookA] === hashes[lookB], hashes);
+    check('two looks differing in one slider give different hashes', hashes[lookA] !== hashes[lookC], hashes);
+    check(
+      '--json carries the same object as the file',
+      [lookA, lookB, lookC].every((p) => JSON.stringify(results[p]?.reproduction) === fileJson[p]),
+      { results, fileJson }
+    );
+    const xmpA = await xmpText(results[lookA].output);
+    check(
+      'the XMP carries no output name, photo name or path',
+      ![OUTPUT_NAME, 'Ünïcödé', '出力', 'ri-a', 'ri-proj', 'looks', workDir].some((s) => xmpA.includes(s)),
+      xmpA
+    );
+    check('the JPEG still carries its EXIF', !!(await sharp(results[lookA].output).metadata()).exif, null);
+
+    const pngOut = join(workDir, 'ri-png');
+    const tifOut = join(workDir, 'ri-tif');
+    const rPng = runCli(['--json', '--format', 'png', '--max-dim', '512', '--out', pngOut, lookA]);
+    const rTif = runCli(['--json', '--format', 'tiff', '--max-dim', '512', '--out', tifOut, lookA]);
+    check('PNG and TIFF renders exit 0', rPng.status === 0 && rTif.status === 0, { png: rPng.stderr, tif: rTif.stderr });
+    const pngPath = join(pngOut, 'ri-a.png');
+    const tifPath = join(tifOut, 'ri-a.tif');
+    const pngRepro = await reproFromFile(pngPath);
+    const tifRepro = await reproFromFile(tifPath);
+    check('the PNG carries the same lookHash', pngRepro !== null && JSON.parse(pngRepro).lookHash === hashes[lookA], pngRepro);
+    check('the TIFF carries the same lookHash', tifRepro !== null && JSON.parse(tifRepro).lookHash === hashes[lookA], tifRepro);
+    const tifXmp = await xmpText(tifPath);
+    check('the TIFF has it in the same packet as the camera properties', (tifXmp.match(/<x:xmpmeta/g) ?? []).length === 1 && tifXmp.includes('<tiff:Model>'), tifXmp);
+    check('--json of PNG/TIFF carries it too', JSON.stringify(ndjson(rPng.stdout)[0]?.reproduction) === pngRepro && JSON.stringify(ndjson(rTif.stdout)[0]?.reproduction) === tifRepro, {
+      png: rPng.stdout,
+      tif: rTif.stdout,
+    });
+    const sips = spawnSync('sips', ['-g', 'dpiWidth', '-g', 'dpiHeight', tifPath], { encoding: 'utf8' });
+    check('sips reads the TIFF at 72 ppi', /dpiWidth: 72\.0+/.test(sips.stdout) && /dpiHeight: 72\.0+/.test(sips.stdout), sips.stdout);
+
+    for (const policy of ['minimal', 'none']) {
+      const dir = join(workDir, `ri-${policy}`);
+      const r = runCli(['--json', '--metadata', policy, '--max-dim', '512', '--out', dir, lookA]);
+      const line = ndjson(r.stdout)[0];
+      check(`--metadata ${policy}: written, no reproduction info in the file or in --json`, r.status === 0 && (await reproFromFile(join(dir, 'ri-a.jpg'))) === null && line && !('reproduction' in line), {
+        status: r.status,
+        line,
+      });
+    }
+
+    const faultDir = join(workDir, 'ri-fault');
+    const rFault = runCli(['--json', '--max-dim', '512', '--out', faultDir, lookA], { SILVERBOX_TEST_EXPORT_FAULT: 'reproduction' });
+    const faultLine = ndjson(rFault.stdout)[0];
+    const faultMeta = existsSync(join(faultDir, 'ri-a.jpg')) ? await sharp(join(faultDir, 'ri-a.jpg')).metadata() : null;
+    check('an injected embedding failure still writes the file (exit 0)', rFault.status === 0 && faultMeta !== null, { status: rFault.status, stderr: rFault.stderr });
+    check('…with its EXIF and without reproduction info', !!faultMeta?.exif && (await reproFromFile(join(faultDir, 'ri-a.jpg'))) === null, faultMeta?.exif?.length);
+    check(
+      '…and a warning in --json instead of a reproduction object',
+      !!faultLine && !('reproduction' in faultLine) && (faultLine.warnings ?? []).some((w) => w.startsWith('reproduction info was not embedded')),
+      faultLine
+    );
+
+    // --output all (virtual copies): every file carries the photo's one hash.
+    const vcMain = await reproFromFile(join(outDir, 'alloutputs-main.jpg'));
+    const vcWeb = await reproFromFile(join(outDir, 'alloutputs-web.jpg'));
+    const [infoMain, infoWeb] = [vcMain, vcWeb].map((j) => JSON.parse(j ?? '{}'));
+    check('--output all: both outputs carry the same lookHash (one document)', !!infoMain.lookHash && infoMain.lookHash === infoWeb.lookHash, { vcMain, vcWeb });
+    check('…and each its own outputId, the id in the look file', infoMain.outputId === 'out' && infoWeb.outputId === 'out2', { vcMain, vcWeb });
+
+    // Looks whose hash depends on the photo: an error, never a wrong value.
+    const oldLook = join(looksDir, 'old.json');
+    writeFileSync(
+      oldLook,
+      JSON.stringify({
+        schemaVersion: 3,
+        photo: 'ri-a.ARW',
+        graph: {
+          nodes: [
+            { id: 'in', type: 'input', position: { x: 0, y: 0 }, geometry: { crop: { x: 0, y: 0, w: 1, h: 1 }, angle: 10 } },
+            { id: 'm', type: 'mask', position: { x: 1, y: 0 }, mask: { shapes: [{ type: 'radial', mode: 'add', cx: 0.3, cy: 0.6, radius: 0.2, feather: 0.5, invert: false }] } },
+            { id: 'out', type: 'output', position: { x: 2, y: 0 } },
+          ],
+          edges: [
+            { id: 'e0', from: 'in', to: 'm' },
+            { id: 'e1', from: 'm', to: 'out' },
+          ],
+        },
+      })
+    );
+    const placeholderLook = join(looksDir, 'asshot.json');
+    {
+      const look = simpleLook({ basic: { ev: 0.3 } });
+      writeFileSync(placeholderLook, JSON.stringify({ ...graphWrapper(look.nodes, look.edges), photo: 'ri-a.ARW' }));
+    }
+    const rRefuse = runCli(['--look-hash', '--json', oldLook, placeholderLook, lookA]);
+    const refuse = Object.fromEntries(ndjson(rRefuse.stdout).map((l) => [l.input, l]));
+    check('--look-hash exits 1 when a look cannot be hashed (the rest still reported)', rRefuse.status === 1 && refuse[lookA]?.lookHash === hashes[lookA], {
+      status: rRefuse.status,
+      stdout: rRefuse.stdout,
+    });
+    check("a pre-v4 look needing the photo's dimensions is an error, not a hash", /photo's dimensions/.test(refuse[oldLook]?.error ?? ''), refuse[oldLook]);
+    check('a look at the as-shot white balance placeholder is an error, not a hash', /as-shot placeholder/.test(refuse[placeholderLook]?.error ?? ''), refuse[placeholderLook]);
+  }
+
+  // =========================================================================
+  console.log('verify-cli (8. referenced files are loaded before the render; unreadable looks warn):');
+  if (!jpgLinked) {
+    console.log('  SKIP  no test JPEG');
+  } else {
+    // A slow disk for .cube files (main's test-mode SILVERBOX_TEST_SLOW_READ):
+    // the render must wait for the LUT instead of rendering without it.
+    const slow = { SILVERBOX_TEST_SLOW_READ: '.cube:2500' };
+    const cliOut = join(workDir, 'refs-out');
+    mkdirSync(cliOut, { recursive: true });
+    const invertCube = join(workDir, 'invert.cube');
+    const rows = [];
+    for (const b of [0, 1]) for (const g of [0, 1]) for (const r of [0, 1]) rows.push(`${1 - r} ${1 - g} ${1 - b}`);
+    writeFileSync(invertCube, `LUT_3D_SIZE 2\n${rows.join('\n')}\n`);
+    /** A JPEG with an adjacent sidecar: the identity develop, then (optionally) a LUT node before the output. */
+    const jpegWithLook = (name, lutPath) => {
+      const dst = link(name, SRC_JPG);
+      const { nodes, edges } = simpleLook({ basic: { temp: 5200, tint: 3 } });
+      if (lutPath !== null) {
+        nodes.splice(2, 0, { id: 'lut', type: 'lut', position: { x: 320, y: 60 }, lut: { path: lutPath, inputSpace: 'srgb', amount: 1 } });
+        edges.splice(1, 1, { id: 'e1', from: 'dev', to: 'lut' }, { id: 'e2', from: 'lut', to: 'out' });
+      }
+      writeFileSync(dst + '.silverbox.json', JSON.stringify(graphWrapper(nodes, edges), null, 2) + '\n');
+      return dst;
+    };
+    const plain = jpegWithLook('refs-plain.JPG', null);
+    const inverted = jpegWithLook('refs-invert.JPG', invertCube);
+    const missingLut = jpegWithLook('refs-missing.JPG', join(workDir, 'no-such.cube'));
+    const unreadable = link('refs-unreadable.JPG', SRC_JPG);
+    writeFileSync(unreadable + '.silverbox.json', '{');
+    const r = runCli(['--json', '--max-dim', '400', '--out', cliOut, plain, inverted, missingLut, unreadable], slow);
+    check('exit 0 (warnings do not change the exit code)', r.status === 0, { status: r.status, stderr: r.stderr });
+    const lines = Object.fromEntries(
+      r.stdout
+        .split('\n')
+        .filter((l) => l.trim().startsWith('{'))
+        .map((l) => JSON.parse(l))
+        .map((l) => [l.input, l])
+    );
+    const pix = async (p) => (p ? sharp(p).raw().toBuffer() : null);
+    const [pPlain, pInv] = await Promise.all([pix(lines[plain]?.output), pix(lines[inverted]?.output)]);
+    let toInverse = Infinity;
+    let toPlain = 0;
+    if (pPlain && pInv && pPlain.length === pInv.length) {
+      let a = 0;
+      let b = 0;
+      for (let i = 0; i < pPlain.length; i++) {
+        a += Math.abs(pInv[i] - (255 - pPlain[i]));
+        b += Math.abs(pInv[i] - pPlain[i]);
+      }
+      toInverse = a / pPlain.length;
+      toPlain = b / pPlain.length;
+    }
+    check('a LUT on a slow disk is in the render (the inverting .cube inverts it)', toInverse < 6 && toPlain > 30, { toInverse, toPlain });
+    check('a missing .cube: rendered, with a warning naming the LUT', !!lines[missingLut]?.output && /LUT/.test((lines[missingLut]?.warnings ?? []).join(' ')), lines[missingLut]);
+    check(
+      'an unreadable sidecar: rendered with the default look, with a warning',
+      !!lines[unreadable]?.output && /look file/i.test((lines[unreadable]?.warnings ?? []).join(' ')),
+      lines[unreadable]
+    );
+    check('the plain look renders without warnings', !!lines[plain]?.output && !lines[plain]?.warnings, lines[plain]);
+  }
 
   // =========================================================================
   console.log('verify-cli (6. windowless: completes cleanly, no window ever shown):');

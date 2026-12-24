@@ -12,6 +12,7 @@ import { join } from 'node:path';
 import { mkdirSync } from 'node:fs';
 import { _electron as electron } from 'playwright';
 import { ensureTestProjectEnv, rmLook } from './lib/testProject.mjs';
+import { numberField, setNumber } from './lib/ui.mjs';
 
 // never steal focus while the suite runs (see testMode in src/main/index.ts)
 process.env.SILVERBOX_TEST = '1';
@@ -52,7 +53,7 @@ try {
   await page.evaluate((p) => {
     void window.__openImageByPath(p);
   }, ARW_PATH);
-  await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', { timeout: 120_000 });
+  await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', null, { timeout: 120_000 });
 
   const setDev = (path, value) =>
     page.evaluate(([p, v]) => window.__debug.updateNodeParam('dev', p, v), [path, value]);
@@ -122,7 +123,7 @@ try {
     { title: await page.locator('.inspector-title').textContent(), rows: await basicSection.locator('.param-row').count() }
   );
   const evRow = basicSection.locator('.param-row').nth(2); // Temp, Tint, then Exposure
-  await evRow.locator('input[type="number"]').fill('2');
+  await setNumber(evRow, 2);
   const evAfterNumber = await page.evaluate(
     () => window.__debug.graphState().nodes.find((n) => n.id === 'dev')?.develop?.basic?.ev
   );
@@ -132,6 +133,16 @@ try {
     () => window.__debug.graphState().nodes.find((n) => n.id === 'dev')?.develop?.basic?.ev
   );
   check('double-clicking the row resets to default', evAfterReset === 0, evAfterReset);
+
+  // the entry shows 0.12; leaving it without typing must not write that back
+  await page.evaluate(() => window.__debug.updateNodeParam('dev', 'basic.ev', 0.123));
+  await numberField(evRow).locator('[role="spinbutton"]').click();
+  await numberField(evRow).locator('input').press('Enter');
+  const evAfterLook = await page.evaluate(
+    () => window.__debug.graphState().nodes.find((n) => n.id === 'dev')?.develop?.basic?.ev
+  );
+  check('opening and closing the text entry keeps a value finer than it shows', evAfterLook === 0.123, evAfterLook);
+  await evRow.dblclick();
 
   await page.evaluate(() => window.__debug.updateNodeParam('dev', 'basic.shadows', 60));
   await page.screenshot({ path: join(projectRoot, 'test-artifacts', 'develop.png') });

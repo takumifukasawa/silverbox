@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { existsSync, unlinkSync } from 'node:fs';
 import { _electron as electron } from 'playwright';
 import { ensureTestProjectEnv, lookPathFor } from './lib/testProject.mjs';
+import { dragNumber } from './lib/ui.mjs';
 
 // never steal focus while the suite runs (see testMode in src/main/index.ts)
 process.env.SILVERBOX_TEST = '1';
@@ -48,7 +49,7 @@ try {
   await page.evaluate((p) => {
     void window.__openImageByPath(p);
   }, ARW_PATH);
-  await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', { timeout: 120_000 });
+  await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', null, { timeout: 120_000 });
   const neutral = await page.evaluate(() => window.__debug.readbackMean());
   const gpuMean = () => page.evaluate(() => window.__debug.readbackMean());
   const cpuMean = () => page.evaluate(() => window.__debug.cpuReferenceMean());
@@ -139,14 +140,30 @@ try {
     { before: pastBefore, after: await page.evaluate(() => window.__debug.historyState().past) }
   );
 
+  console.log('verify-grading (luminance field):');
+  const past = () => page.evaluate(() => window.__debug.historyState().past);
+  const lumState = () =>
+    page.evaluate(() => window.__debug.graphState().nodes.find((n) => n.id === 'dev')?.develop?.grading?.shadows?.lum);
+  const lumField = page.locator('[data-testid="grading-lum-shadows"]');
+  const pastBeforeLum = await past();
+  await dragNumber(page, lumField, 15);
+  check('a luminance drag raises lum by whole steps', (await lumState()) > 0 && Number.isInteger(await lumState()), await lumState());
+  check('one luminance drag = one undo entry', (await past()) === pastBeforeLum + 1, { before: pastBeforeLum, after: await past() });
+  await page.waitForTimeout(600); // vernia-ui ignores a double-click right after a drag (500 ms)
+  await lumField.dblclick();
+  check('double-click resets lum in an entry of its own', (await lumState()) === 0 && (await past()) === pastBeforeLum + 2, {
+    lum: await lumState(),
+    past: await past(),
+  });
+
   console.log('verify-grading (sidecar round-trip):');
   const edited = await gpuMean();
   await page.keyboard.press('Meta+s');
-  await page.waitForFunction(() => !window.__debug.graphDirty(), { timeout: 10_000 });
+  await page.waitForFunction(() => !window.__debug.graphDirty(), null, { timeout: 30_000 });
   await page.evaluate((p) => {
     void window.__openImageByPath(p);
   }, ARW_PATH);
-  await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', { timeout: 120_000 });
+  await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', null, { timeout: 120_000 });
   const restoredWheel = await page.evaluate(
     () => window.__debug.graphState().nodes.find((n) => n.id === 'dev')?.develop?.grading?.shadows
   );

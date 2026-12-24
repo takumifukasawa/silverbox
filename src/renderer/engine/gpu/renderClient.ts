@@ -15,6 +15,8 @@ import type { PreparedImage } from '../decoder/decodeWorker';
 import type { GraphDoc } from '../graph/graphDoc';
 import type { CustomShaderArtifact } from '../graph/customShaderNode';
 import type { CubeLut } from '../color/lutCube';
+import type { ProofSpace, ProofView } from '../color/softProof';
+import { setOpenPhotoForDehaze } from '../color/dehazeAdaptation';
 import type { DenoiseRunResult, ExportColorSpace, ExternalToolResult } from '../../../../shared/ipc';
 import type { HistogramData, RendererStats, ScopeSamples } from './graphRenderer';
 import type {
@@ -128,7 +130,9 @@ export class RenderWorkerClient {
   /** Verify/debug-only: counts render() calls (worker posts) — see CanvasView's __debug.renderPostCount(). */
   renderPostCount = 0;
   viewMode: 'color' | 'grayscale' = 'color';
-  private onError: ((message: string) => void) | null = null;
+  /** Soft proof of both canvases; null = off. Like viewMode, it applies from the next render() / compareRender(). */
+  proof: ProofView | null = null;
+  private onError: ((message: string, kind: 'init' | 'runtime') => void) | null = null;
   /** External-tool hook node (task #41): registered by CanvasView.tsx, forwards to externalNodeRunner.ts (the confirm-gate + IPC relay lives there, not here). */
   private onExternalRunRequest:
     | ((req: { nodeId: string; cacheKey: string; command: string; encoded: boolean; width: number; height: number; data: ArrayBuffer }) => void)
@@ -153,18 +157,23 @@ export class RenderWorkerClient {
     w.postMessage(msg, [offscreen]);
   }
 
-  /** Surfaces an async GPU-init failure the same way GraphRenderer.create() rejecting used to (see CanvasView.tsx). */
-  setErrorHandler(fn: (message: string) => void): void {
+  /**
+   * Surfaces an async GPU-init failure the same way GraphRenderer.create()
+   * rejecting used to (see CanvasView.tsx). `kind` tells an init failure
+   * (the main or the compare surface's renderer did not start) from a
+   * fire-and-forget command that failed on a running renderer.
+   */
+  setErrorHandler(fn: (message: string, kind: 'init' | 'runtime') => void): void {
     this.onError = fn;
   }
 
   handleInitError(message: string): void {
-    this.onError?.(message);
+    this.onError?.(message, 'init');
   }
 
   /** Routes an out-of-band worker failure (fire-and-forget 'image'/'render' rejecting) to the same handler as an init failure. */
   handleRuntimeError(message: string): void {
-    this.onError?.(message);
+    this.onError?.(message, 'runtime');
   }
 
   /** External-tool hook node (task #41): registers the handler externalNodeRunner.ts's per-request entry point is wired through (CanvasView.tsx's mount effect). */
@@ -239,6 +248,7 @@ export class RenderWorkerClient {
 
   setImage(image: PreparedImage): void {
     this.hasImage = true;
+    setOpenPhotoForDehaze(image);
     this.gen++;
     const msg: RenderWorkerCommand = { type: 'image', gen: this.gen, image };
     getWorker().postMessage(msg);
@@ -300,6 +310,7 @@ export class RenderWorkerClient {
       doc: args.doc,
       renderScale: args.renderScale,
       viewMode: this.viewMode,
+      proof: this.proof,
       showBefore: args.showBefore,
       outputId: args.outputId,
       overlayMaskNodeId: args.overlayMaskNodeId ?? null,
@@ -346,6 +357,7 @@ export class RenderWorkerClient {
       doc: args.doc,
       renderScale: args.renderScale,
       viewMode: this.viewMode,
+      proof: this.proof,
       showBefore: args.showBefore,
       outputId: args.outputId,
     };
@@ -387,6 +399,11 @@ export class RenderWorkerClient {
 
   encodedCropForVerify(x0: number, y0: number, w: number, h: number): Promise<Uint8Array | null> {
     return request(this.gen, { method: 'encodedCropForVerify', x0, y0, w, h });
+  }
+
+  /** Verify-only: the current preview as the proof of `space` — RGBA8 rows, alpha 255 where the pixel is outside it. */
+  proofPixelsForVerify(space: ProofSpace): Promise<{ data: Uint8Array; width: number; height: number } | null> {
+    return request(this.gen, { method: 'proofPixelsForVerify', space });
   }
 
   /**
@@ -449,6 +466,28 @@ export class RenderWorkerClient {
     return request(
       this.gen,
       { method: 'renderToPixels', image, doc, renderScale, colorSpace, outputId, allowExternal },
+      [image.data.buffer]
+    );
+  }
+
+  /**
+   * 16-bit export readback (docs/spec/features-next-2.md §G): same arguments
+   * and buffer-transfer convention as renderToPixels; the result is tightly
+   * packed RGB u16 (see graphRenderer.ts's renderToPixels16). `opts` are
+   * verify-only knobs.
+   */
+  renderToPixels16(
+    image: PreparedImage,
+    doc: GraphDoc,
+    renderScale: number,
+    colorSpace: ExportColorSpace,
+    outputId?: string,
+    allowExternal?: boolean,
+    opts: { maxBandBytes?: number; faultAtBand?: number } = {}
+  ): Promise<{ data: Uint16Array<ArrayBuffer>; width: number; height: number }> {
+    return request(
+      this.gen,
+      { method: 'renderToPixels16', image, doc, renderScale, colorSpace, outputId, allowExternal, ...opts },
       [image.data.buffer]
     );
   }

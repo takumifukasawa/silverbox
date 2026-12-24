@@ -13,6 +13,7 @@ import { existsSync, unlinkSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { _electron as electron } from 'playwright';
 import { ensureTestProjectEnv, lookPathFor } from './lib/testProject.mjs';
+import { dragNumber, numberField } from './lib/ui.mjs';
 
 // never steal focus while the suite runs (see testMode in src/main/index.ts)
 process.env.SILVERBOX_TEST = '1';
@@ -55,7 +56,7 @@ try {
   await page.evaluate((p) => {
     void window.__openImageByPath(p);
   }, ARW_PATH);
-  await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', { timeout: 120_000 });
+  await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', null, { timeout: 120_000 });
 
   const gpuMean = () => page.evaluate(() => window.__debug.readbackMean());
   const cpuMean = () => page.evaluate(() => window.__debug.cpuReferenceMean());
@@ -106,7 +107,7 @@ try {
   };
 
   console.log('verify-effects (defaults = identity with a CPU reference):');
-  await page.waitForFunction(() => window.__debug.histogramState() !== null, { timeout: 15_000 });
+  await page.waitForFunction(() => window.__debug.histogramState() !== null, null, { timeout: 30_000 });
   const baseline = await gpuMean();
   const baselineSharp = await sharpness();
   const baselineHist = await page.evaluate(() => window.__debug.histogramState());
@@ -204,20 +205,17 @@ try {
   await page.locator('.react-flow__node[data-id="dev"]').click();
   const effectsSection = page.locator('.inspector-section').filter({ hasText: 'Effects' }).first();
   check(
-    'Effects section shows the 7 sliders',
-    (await effectsSection.locator('.param-row').count()) === 7,
+    'Effects section shows the 8 sliders',
+    (await effectsSection.locator('.param-row').count()) === 8,
     await effectsSection.locator('.param-row').count()
   );
-  const dehazeSlider = effectsSection.locator('.param-row').first().locator('input[type="range"]');
-  // the inspector column scrolls and Effects sits at the bottom — bring the
-  // slider into view before reading the bounding box the mouse events use
-  await dehazeSlider.scrollIntoViewIfNeeded();
-  const box = await dehazeSlider.boundingBox();
+  const dehazeRow = effectsSection.locator('.param-row').first();
+  // the inspector column scrolls and Effects sits at the bottom — dragNumber
+  // brings the field into view before reading the box the mouse events use
+  await numberField(dehazeRow).scrollIntoViewIfNeeded();
+  const dehazeWidth = (await numberField(dehazeRow).boundingBox()).width;
   const pastBefore = await page.evaluate(() => window.__debug.historyState().past);
-  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
-  await page.mouse.down();
-  await page.mouse.move(box.x + box.width * 0.85, box.y + box.height / 2, { steps: 6 });
-  await page.mouse.up();
+  await dragNumber(page, dehazeRow, dehazeWidth * 0.35, { steps: 6 });
   const draggedDehaze = await page.evaluate(
     () => window.__debug.graphState().nodes.find((n) => n.id === 'dev')?.develop?.effects?.dehaze
   );
@@ -235,11 +233,11 @@ try {
   await setDev('effects.vignette', -40);
   const edited = await gpuMean();
   await page.keyboard.press('Meta+s');
-  await page.waitForFunction(() => !window.__debug.graphDirty(), { timeout: 10_000 });
+  await page.waitForFunction(() => !window.__debug.graphDirty(), null, { timeout: 30_000 });
   await page.evaluate((p) => {
     void window.__openImageByPath(p);
   }, ARW_PATH);
-  await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', { timeout: 120_000 });
+  await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', null, { timeout: 120_000 });
   const restoredEffects = await page.evaluate(
     () => window.__debug.graphState().nodes.find((n) => n.id === 'dev')?.develop?.effects
   );

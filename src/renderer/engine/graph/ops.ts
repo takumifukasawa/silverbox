@@ -9,6 +9,7 @@
 import { srgbDecode, srgbEncode } from '../color/srgb';
 import { WGSL_WORKING_LUMA } from '../color/workingSpace';
 import { WGSL_SRGB_DECODE, WGSL_SRGB_ENCODE } from './wgslCommon';
+import { blendModeCode } from './blendModes';
 import {
   cpuBrightness,
   cpuContrast,
@@ -229,6 +230,8 @@ export const CUSTOM_KIND = 'custom';
  * Blend node: two inputs (a = base, b = overlay), output = mix(a, b, amount)
  * in linear space. Like custom, it lives outside OPS — it is the one node
  * with a different execution shape (two sources), handled by the plan.
+ * The node's optional `blendMode` (blendModes.ts) swaps `b` for the W3C
+ * blend result B(a, b) before that mix; normal/absent keeps the plain mix.
  */
 export const BLEND_KIND = 'blend';
 
@@ -236,6 +239,11 @@ export const BLEND_PARAM_DEFS: OpParamDef[] = [
   { key: 'amount', label: 'Mix (a → b)', min: 0, max: 1, step: 0.01, default: 0.5 },
 ];
 
-export function packBlendUniform(params: Record<string, number>): [number, number, number, number] {
-  return [params.amount ?? 0.5, 0, 0, 0];
+/**
+ * Blend uniform: x = amount, y = blend-mode code (blendModeCode — 0 for
+ * normal, absent or an unknown mode string, so a normal blend's uniform is
+ * the same as before blend modes existed).
+ */
+export function packBlendUniform(params: Record<string, number>, blendMode?: string): [number, number, number, number] {
+  return [params.amount ?? 0.5, blendModeCode(blendMode), 0, 0];
 }

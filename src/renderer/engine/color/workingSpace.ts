@@ -65,6 +65,31 @@ export const WORK_TO_P3: Mat3 = [
 ];
 
 /**
+ * Display P3 (linear) → sRGB (linear), D65, row-major: the soft proof shows a
+ * color already clipped to P3 on the sRGB canvas (softProof.ts). From the same
+ * primaries as WORK_TO_P3, six places, rows that sum to exactly 1.
+ */
+export const P3_TO_SRGB: Mat3 = [
+  [1.22494, -0.22494, 0],
+  [-0.042057, 1.042057, 0],
+  [-0.019638, -0.078636, 1.098274],
+];
+
+/**
+ * Rec.2020 (linear) → Adobe RGB (1998) primaries (linear), D65, row-major —
+ * the AdobeRGB-compatible export's EXIT matrix. Composed the same way as
+ * WORK_TO_P3, with (0.640,0.330)/(0.210,0.710)/(0.150,0.060) as the target
+ * primaries; adobeRgb.test.ts recomputes it. Six places and rows that sum to
+ * exactly 1, so a 16-bit grey stays grey. Followed by the gamut clip and the
+ * pure-power curve in adobeRgb.ts, not the sRGB curve.
+ */
+export const WORK_TO_ADOBERGB: Mat3 = [
+  [1.151978, -0.097503, -0.054475],
+  [-0.12455, 1.132899, -0.008349],
+  [-0.02253, -0.049807, 1.072337],
+];
+
+/**
  * Luma weights used by ops and scopes (grayscale view, saturation/vibrance,
  * grading, detail luma/chroma split, waveform/vectorscope math).
  *
@@ -95,6 +120,12 @@ export const WGSL_WORK_TO_SRGB = wgslMat3(WORK_TO_SRGB);
 
 /** `WORK_TO_P3` as an inline WGSL mat3x3f expression. */
 export const WGSL_WORK_TO_P3 = wgslMat3(WORK_TO_P3);
+
+/** `P3_TO_SRGB` as an inline WGSL mat3x3f expression. */
+export const WGSL_P3_TO_SRGB = wgslMat3(P3_TO_SRGB);
+
+/** `WORK_TO_ADOBERGB` as an inline WGSL mat3x3f expression. */
+export const WGSL_WORK_TO_ADOBERGB = wgslMat3(WORK_TO_ADOBERGB);
 
 /**
  * `SRGB_TO_WORK` as an inline WGSL mat3x3f expression — the external-tool

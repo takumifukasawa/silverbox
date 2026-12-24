@@ -48,6 +48,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { _electron as electron } from 'playwright';
 import { ensureTestProjectEnv, hasSharedLook, lookPathFor, readLook, readSharedLook, sharedLookPathFor } from './lib/testProject.mjs';
+import { setChecked } from './lib/ui.mjs';
 
 process.env.SILVERBOX_TEST = '1';
 
@@ -139,7 +140,7 @@ try {
         const s = window.__debug?.imageState();
         return s?.status === 'ready' || s?.status === 'error';
       },
-      { timeout: 120_000 }
+      null, { timeout: 120_000 }
     );
   const openImageFireAndForget = (path, opts) =>
     page.evaluate(({ p, o }) => void window.__openImageByPath(p, o), { p: path, o: opts });
@@ -174,9 +175,8 @@ try {
   const setFamilyCheckboxes = async (idsToCheck) => {
     const want = new Set(idsToCheck);
     for (const id of DEVELOP_FAMILY_IDS) {
-      const checkbox = page.locator(`[data-testid="family-scope-checkbox-${id}"] input[type="checkbox"]`);
-      if (want.has(id)) await checkbox.check();
-      else await checkbox.uncheck();
+      const checkbox = page.locator(`[data-testid="family-scope-checkbox-${id}"]`);
+      await setChecked(checkbox, want.has(id));
     }
   };
   const openPublishDialog = async () => {
@@ -196,7 +196,7 @@ try {
     PHOTO1,
     { timeout: 120_000 }
   );
-  await page.waitForFunction(() => document.querySelectorAll('[data-testid="filmstrip-cell"]').length === 3, { timeout: 15_000 });
+  await page.waitForFunction(() => document.querySelectorAll('[data-testid="filmstrip-cell"]').length === 3, null, { timeout: 30_000 });
 
   console.log('verify-linkedlooks3 (setup: create "Drift Look" from photo1, link photo2 [pre-edited wb] + photo3):');
   await page.evaluate(() => window.__debug.updateNodeParam('dev', 'basic.ev', 0.6));
@@ -330,6 +330,8 @@ try {
   await openPublishDialog();
   await confirmPublish();
   await waitFor(() => hasSharedLook(slug) && devOfShared(readSharedLook(slug)).basic.contrast === 33);
+  // The undo entry is pushed only after the look file is written, so the file alone is not enough to wait for.
+  await waitFor(async () => (await undoState()).undo.length > undoDepthBeforeCheck2);
   const undoDepthRightAfterPublish = (await undoState()).undo.length;
   check('publish pushed exactly one undo entry', undoDepthRightAfterPublish === undoDepthBeforeCheck2 + 1, { before: undoDepthBeforeCheck2, after: undoDepthRightAfterPublish });
   // Give the shared-looks watch's own debounce (~150ms) + a wide margin to

@@ -1,0 +1,253 @@
+/* The buttons, fields and selects are kit parts (ui/kit/); this file only places them and
+   styles what the kit has no part for (menus, the preset list). */
+
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--vn-padding) var(--vn-gap-related);
+  padding: var(--vn-padding) var(--vn-padding) calc(var(--vn-padding) + var(--vn-gap-related));
+  background: var(--vn-panel);
+  border-bottom: 1px solid var(--vn-border);
+}
+
+/* Buttons that belong together ("+ Radial" / "+ Linear", the export group): a tighter gap, and
+   they wrap to the next line as one. */
+.toolbar-group {
+  display: flex;
+  gap: 2px;
+}
+
+.toolbar :is(.vn-btn, .vn-icon-btn) > svg {
+  width: 12px;
+  height: 12px;
+}
+
+/* The photo's info strip and the notices: always a line of its own, so a notice that comes or
+   goes, or a second output's selector, never moves it (and the canvas below) between one line
+   and two. */
+.toolbar-info {
+  flex: 1 1 100%;
+  display: flex;
+  gap: 14px;
+  align-items: center;
+  height: calc(var(--vn-control-height) + 4px);
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  color: var(--vn-text-muted);
+}
+
+/* in a narrow window only the notices give way (down to .toolbar-warn's floor) */
+.toolbar-info > :not(.toolbar-warn, .toolbar-hotreload-notice) {
+  flex: none;
+}
+
+.toolbar-file {
+  color: var(--vn-text);
+}
+
+/* Unsaved changes: a dot in the Save button's corner, out of the flow, so the button keeps its
+   width and the buttons after it stay where they are. */
+.toolbar [data-testid='save-button'] {
+  position: relative;
+}
+
+.toolbar-dirty {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--vn-warning);
+}
+
+/* Star-rating control and flag (Toolbar.tsx RatingStars / FlagButton). Pick / reject colours are
+   the shared .flag-glyph--* rules in base.css. */
+.toolbar-rating {
+  display: inline-flex;
+}
+
+.toolbar .vn-icon-btn:is(.toolbar-star-clear, .star--filled, .star--empty, .flag-glyph--pick, .flag-glyph--reject, .flag-glyph--none):not(:hover) {
+  background: none;
+}
+
+.toolbar-rating .star--filled,
+.toolbar-rating .star--empty:hover {
+  color: var(--sb-rating);
+}
+
+.toolbar-rating .star--empty,
+.toolbar-star-clear:not(:hover),
+.flag-glyph--none:not(:hover) {
+  color: var(--vn-text-inert);
+}
+
+.add-node-menu,
+.presets-menu,
+.shared-look-menu {
+  position: relative;
+}
+
+.add-node-menu {
+  display: inline-flex;
+  gap: 2px;
+}
+
+/* "Open…" split button + the caret for "Open Folder…" etc. — see Toolbar.tsx's OpenMenu doc
+   comment for why this is a dropdown rather than a second always-visible button. Joined into one
+   strip: 1 px between them, square corners where they meet. */
+.open-menu {
+  position: relative;
+  display: inline-flex;
+  gap: 1px;
+}
+
+.open-menu > .vn-btn:first-child {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+}
+
+.open-menu > .vn-icon-btn {
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+}
+
+/* ---- menus: the only surfaces here with a shadow. The 1 px ring keeps the edge visible over a
+   panel of the same grey. ---- */
+
+.add-node-menu-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 20;
+}
+
+.add-node-menu-list,
+.shared-look-menu-list,
+.presets-menu-list {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  z-index: 21;
+  display: flex;
+  flex-direction: column;
+  background: var(--vn-panel);
+  border-radius: var(--vn-radius-popup);
+  box-shadow:
+    0 0 0 1px var(--vn-border),
+    0 8px 24px var(--sb-overlay-shadow);
+}
+
+.add-node-menu-list {
+  min-width: 140px;
+  padding: 4px;
+}
+
+/* a menu row: the button fills the width, its text starts at the left */
+.add-node-menu-list button {
+  justify-content: flex-start;
+  background: none;
+  text-align: left;
+}
+
+.add-node-menu-list button:hover:not(:disabled) {
+  background: var(--vn-control-hover);
+}
+
+.add-node-menu-list button:disabled {
+  box-shadow: none;
+}
+
+/* A fixed width: the action buttons wrap inside it instead of widening the menu past the window */
+.shared-look-menu-list,
+.presets-menu-list {
+  gap: var(--vn-gap-control);
+  width: 300px;
+  padding: var(--vn-gap-control);
+}
+
+.presets-menu-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--vn-gap-related);
+}
+
+.presets-menu-row .vn-text {
+  flex: 1;
+  width: 0;
+  min-width: 90px;
+}
+
+/* Round-7 UX pack G §4: a plain row list replaces the old native <select> —
+   real DOM rows are what make hover-to-preview possible (an OS-drawn
+   <select> popup isn't a reliable hover target). Scrolls once the list
+   outgrows the menu instead of pushing Apply/Update/Delete off-screen. */
+.preset-rows {
+  display: flex;
+  flex-direction: column;
+  max-height: 180px;
+  overflow-y: auto;
+  border-radius: var(--vn-radius);
+  background: var(--vn-input);
+}
+
+.preset-row {
+  flex: none;
+  height: var(--vn-control-height);
+  padding: 0 var(--vn-padding);
+  color: var(--vn-text);
+  font-size: var(--vn-font-size);
+  line-height: var(--vn-control-height);
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.preset-row:hover {
+  background: var(--vn-control-hover);
+}
+
+.preset-row--selected,
+.preset-row--selected:hover {
+  background: var(--vn-accent-soft);
+}
+
+.preset-row--empty {
+  color: var(--vn-text-inert);
+  cursor: default;
+}
+
+.preset-row--empty:hover {
+  background: none;
+}
+
+/* ---- notices ---- */
+
+.toolbar-warn {
+  color: var(--vn-warning);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 340px;
+  /* `overflow: hidden` makes a flex item's automatic minimum size 0: without a floor a crowded
+     strip squeezes the notice to nothing instead of eliding its text. */
+  min-width: 160px;
+}
+
+/* A notice's buttons sit OUTSIDE .toolbar-warn's overflow:hidden text span so they are never
+   clipped along with a long message. */
+.toolbar-hotreload-notice {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--vn-gap-related);
+}
+
+.toolbar-output-select {
+  display: flex;
+  align-items: center;
+  gap: var(--vn-gap-related);
+  color: var(--vn-text-muted);
+}

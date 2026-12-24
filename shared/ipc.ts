@@ -6,6 +6,8 @@
  * this one file so both sides stay in sync.
  */
 import type { DeltaEStats } from './color/deltaE';
+import type { ExportFormat } from './exportFormat';
+import type { LanguageSetting } from './language';
 import { DEFAULT_PANEL_LAYOUT, type PanelLayout } from './panelLayout';
 
 export const IPC = {
@@ -50,6 +52,7 @@ export const IPC = {
   moveProjectFiles: 'project:moveFiles',
   exportImageDialog: 'dialog:exportImage',
   exportEncode: 'export:encode',
+  exportCheckWritable: 'export:checkWritable',
   exportLutDialog: 'dialog:exportLut',
   exportLut: 'export:lut',
   settingsGet: 'settings:get',
@@ -222,6 +225,7 @@ export interface FolderImageOutputMeta {
   maxDim?: number | null;
   metadata?: ExportMetadataPolicy;
   colorSpace?: ExportColorSpace;
+  sharpen?: ExportSharpen;
 }
 
 /**
@@ -459,6 +463,13 @@ export interface SilverboxApi {
   exportImageDialog(defaultPath: string): Promise<OpenImageDialogResult>;
   /** Encode + write the developed pixels via sharp in the main process. */
   exportEncode(req: ExportEncodeRequest): Promise<ExportEncodeResult>;
+  /**
+   * Batch export's check before it renders anything: for each folder,
+   * create and remove a temp file there. `error` is null when the folder
+   * takes a new file, else the reason (ENOENT, EACCES, EROFS, …). One
+   * entry per given folder, in order.
+   */
+  exportCheckWritable(dirs: string[]): Promise<{ dir: string; error: string | null }[]>;
   /** Native save dialog for a LUT export base path (suggests a .cube name; the other 3 files land alongside it). */
   exportLutDialog(defaultPath: string): Promise<OpenImageDialogResult>;
   /** Write the .cube + Unity/UE strip PNGs + WebGL snippet computed in the renderer. */
@@ -706,6 +717,14 @@ export interface CliRenderJob {
   maxDim: number | null;
   metadata: ExportMetadataPolicy;
   colorSpace: ExportColorSpace;
+  /** `--sharpen` (docs/spec/features-next-2.md F); 'none' unless given. */
+  sharpen: ExportSharpen;
+  /**
+   * `--format` (docs/spec/features-next-2.md G9): the extension of every
+   * output file (`.jpg`/`.png`/`.tif`, see appStore.ts's cliOutputPath);
+   * 'jpeg' unless given, which is today's `.jpg` output.
+   */
+  format: ExportFormat;
   /**
    * `--min-rating n` (ratings pack): skip any input whose sidecar rating is
    * absent or < n, reported via cliProgress as `{input,status:"skipped-
@@ -757,8 +776,10 @@ export type CliRenderResult =
       height: number;
       bytes: number;
       ms: number;
-      /** Non-fatal notes for this file (currently only "external node bypassed — pass `--allow-external`"). Never affects the exit code. */
+      /** Non-fatal notes for this file (an external node bypassed, a denoise node passed through, reproduction info not embedded, …). Never affects the exit code. */
       warnings?: string[];
+      /** The reproduction info embedded in this file (docs/spec/features-next-2.md H6) — present exactly when the file carries it. */
+      reproduction?: ReproductionInfo;
     }
   | { input: string; status: 'skipped-rating' | 'skipped-rejected' }
   | { input: string; error: string };
@@ -889,7 +910,23 @@ export interface CliExtractReferencesJob {
 }
 
 /** Either job shape `cli:run` can carry; the renderer branches on `mode`. */
-export type CliJob = CliRenderJob | CliCheckJob | CliDiffJob | CliExtractLookJob | CliExtractReferencesJob;
+export type CliJob = CliRenderJob | CliCheckJob | CliDiffJob | CliExtractLookJob | CliExtractReferencesJob | CliLookHashJob;
+
+/**
+ * `--look-hash <look.json…>` (docs/spec/features-next-2.md H2): print the
+ * look hash an export from each look file carries — engine/graph/
+ * lookHash.ts's lookHashOfFile, the same function the exports use. Never
+ * opens or decodes a photo. Dispatched through runCliRender (the renderer's
+ * catch-all CLI runner), which hands it to runCliLookHash.
+ */
+export interface CliLookHashJob {
+  mode: 'look-hash';
+  /** Absolute look-file paths. */
+  looks: string[];
+}
+
+/** One look file's hash, or why it has none (unreadable, or the hash depends on the photo — see lookHashOfFile). */
+export type CliLookHashResult = { input: string; lookHash: string } | { input: string; error: string };
 
 /** Golden-render outcome for one status that isn't a pass/fail ΔE comparison. */
 export type CliCheckStatus =
@@ -988,7 +1025,8 @@ export type CliProgressResult =
   | CliCheckResult
   | CliDiffResult
   | CliExtractLookResult
-  | CliExtractReferencesResult;
+  | CliExtractReferencesResult
+  | CliLookHashResult;
 
 /**
  * Request for one image's golden check/update (`window.silverbox.checkGoldenImage`
@@ -1054,18 +1092,65 @@ export interface PresetSummary {
 /** EXIF policy for exported images (Toolbar's "export-metadata" select). */
 export type ExportMetadataPolicy = 'all' | 'minimal' | 'none';
 
-/** Export color space (Toolbar's "export-colorspace" select); both use the sRGB transfer curve. */
-export type ExportColorSpace = 'srgb' | 'p3';
+/**
+ * Export color space (the export dialog's "export-colorspace", the CLI's
+ * --colorspace). 'srgb' and 'p3' use the sRGB transfer curve; 'adobergb' has
+ * the Adobe RGB (1998) primaries and gamma and is tagged with the CC0
+ * AdobeCompat-v2.icc, not with Adobe's own profile, hence the label.
+ */
+export type ExportColorSpace = 'srgb' | 'p3' | 'adobergb';
+
+export const EXPORT_COLOR_SPACES: readonly { id: ExportColorSpace; label: string }[] = [
+  { id: 'srgb', label: 'sRGB' },
+  { id: 'p3', label: 'Display P3' },
+  { id: 'adobergb', label: 'Adobe RGB (1998) compatible' },
+];
+
+export function isExportColorSpace(v: unknown): v is ExportColorSpace {
+  return EXPORT_COLOR_SPACES.some((c) => c.id === v);
+}
+
+/**
+ * Output sharpening strength (docs/spec/features-next-2.md F), applied by
+ * main after the resize and before the encode. 'none' (and an absent value,
+ * everywhere it is stored) never calls sharp's `sharpen`, so such files are
+ * byte-identical to a build without this feature. The per-strength sharp
+ * parameters live in src/main/exportSharpen.ts.
+ */
+export type ExportSharpen = 'none' | 'low' | 'standard' | 'high';
+
+export const EXPORT_SHARPEN_VALUES: readonly ExportSharpen[] = ['none', 'low', 'standard', 'high'];
+
+export function isExportSharpen(v: unknown): v is ExportSharpen {
+  return typeof v === 'string' && (EXPORT_SHARPEN_VALUES as readonly string[]).includes(v);
+}
+
+export type { ExportFormat } from './exportFormat';
 
 export interface ExportSettingsShape {
   quality: number;
   maxDim: number | null;
   metadata: ExportMetadataPolicy;
   colorSpace: ExportColorSpace;
+  /**
+   * Optional in the type so older literals still compile; settings.ts's
+   * sanitizer always fills it ('none' when absent or invalid), so a value
+   * read back from settings.json is always present.
+   */
+  sharpen?: ExportSharpen;
+  /**
+   * File format of a BATCH export (docs/spec/features-next-2.md G9); a
+   * single export takes it from the save dialog's file type, the CLI from
+   * `--format`. Optional in the type like `sharpen`; settings.ts's
+   * sanitizer fills 'jpeg' (today's batch output) when absent or invalid.
+   * Not part of an export preset (ExportPreset omits it, and settings.ts
+   * drops it from stored presets).
+   */
+  format?: ExportFormat;
 }
 
-/** A named, saved snapshot of the export controls (Toolbar's "export-preset" select). */
-export interface ExportPreset extends ExportSettingsShape {
+/** A named, saved snapshot of the export controls (Toolbar's "export-preset" select). The file format is not part of it (spec G9). */
+export interface ExportPreset extends Omit<ExportSettingsShape, 'format'> {
   name: string;
 }
 
@@ -1080,6 +1165,8 @@ export const SETTINGS_VERSION = 1;
  */
 export interface Settings {
   settingsVersion: typeof SETTINGS_VERSION;
+  /** The UI language (docs/spec/i18n.md); `system` follows the OS, and is English in test mode. */
+  language: LanguageSetting;
   /** Debounced (1s after the last change) sidecar autosave while an image is open. */
   autosaveSidecar: boolean;
   /** Long-edge cap (px) for the interactive decode preview; export always decodes full-res. */
@@ -1223,10 +1310,11 @@ export interface Settings {
 /** Defaults for a fresh install / a settings.json that fails to parse. */
 export const DEFAULT_SETTINGS: Settings = {
   settingsVersion: SETTINGS_VERSION,
+  language: 'system',
   autosaveSidecar: true,
   previewLongEdge: 2560,
   baselineExposureEV: 0.5,
-  export: { quality: 90, maxDim: null, metadata: 'all', colorSpace: 'srgb' },
+  export: { quality: 90, maxDim: null, metadata: 'all', colorSpace: 'srgb', sharpen: 'none', format: 'jpeg' },
   exportPresets: [],
   quickProjectDir: '',
   libraryDir: '',
@@ -1262,13 +1350,22 @@ export interface ExportExifMeta {
 }
 
 export interface ExportEncodeRequest {
-  /** Tightly packed display-encoded RGBA8 pixels (sRGB or Display P3 primaries per `colorSpace`, same transfer curve). */
+  /**
+   * Tightly packed display-encoded pixels (in the primaries and transfer curve
+   * of `colorSpace`), laid out as `pixelFormat` says.
+   */
   data: ArrayBuffer;
+  /**
+   * Layout of `data`: 'rgba8' (default; 4 bytes per pixel, alpha ignored) for
+   * .jpg/.png, 'rgb16' (3 native-endian uint16 per pixel, 0..65535, from
+   * renderToPixels16) for .tif/.tiff. Main rejects any other pairing.
+   */
+  pixelFormat?: 'rgba8' | 'rgb16';
   width: number;
   height: number;
-  /** Output path; extension picks the format (.jpg/.jpeg/.png). */
+  /** Output path; extension picks the format (.jpg/.jpeg/.png, or .tif/.tiff for a 16-bit TIFF — shared/exportFormat.ts). */
   outPath: string;
-  /** JPEG quality 1–100 (ignored for PNG). */
+  /** JPEG quality 1–100 (ignored for PNG and TIFF). */
   quality: number;
   /** Long-edge resize in px; null = full resolution. */
   maxDim: number | null;
@@ -1276,14 +1373,66 @@ export interface ExportEncodeRequest {
   metadata?: ExportMetadataPolicy;
   /** ICC profile attached to the output; defaults to 'srgb' when omitted. */
   colorSpace?: ExportColorSpace;
+  /** Output sharpening after the resize; defaults to 'none' (no sharpen call at all) when omitted. */
+  sharpen?: ExportSharpen;
   meta?: ExportExifMeta;
+  /**
+   * Batch export only (docs/spec/features-next.md A5): never replace an
+   * existing file. Main encodes into a hidden temp file in the destination
+   * directory, then claims `outPath` — or the first free `-2`, `-3`, … name —
+   * with a call that fails when the name is taken (see main/noOverwrite.ts),
+   * and returns the name it got in `ExportEncodeResult.path`. Omitted (every
+   * single-photo export and the CLI): `outPath` is written as given,
+   * overwriting, exactly as before.
+   */
+  noOverwrite?: boolean;
+  /**
+   * Reproduction info (docs/spec/features-next-2.md H): what the renderer
+   * knows about the look this file is made from. Main adds the app version
+   * and embeds the result as XMP (exportXmp.ts) — only under metadata
+   * 'all'; ignored otherwise. Omitted: nothing is embedded.
+   */
+  reproduction?: ExportReproductionRequest;
+}
+
+/** The renderer's half of the reproduction info (see ExportEncodeRequest.reproduction). */
+export interface ExportReproductionRequest {
+  /** Lowercase hex SHA-256 of the look (engine/graph/lookHash.ts; docs/sidecar-spec.md "Look hash"). */
+  lookHash: string;
+  /** The Settings.baselineExposureEV the photo was decoded with. */
+  baselineExposureEV: number;
+  /** The id of the output node rendered. Omitted when unknown. */
+  outputId?: string;
+}
+
+/**
+ * The reproduction info embedded in an exported file, as one JSON object in
+ * the XMP property `silverbox:Reproduction` (namespace
+ * `urn:silverbox:xmp:reproduction:1`; docs/sidecar-spec.md). Keys are
+ * written in this order. Never carries paths, names or output names (H4).
+ */
+export interface ReproductionInfo {
+  appVersion: string;
+  lookHash: string;
+  baselineExposureEV: number;
+  /**
+   * The id of the output node in the look the file was rendered from. Absent
+   * in files from before this key, and when the id is not a plain one
+   * (exportXmp.ts's OUTPUT_ID_PATTERN).
+   */
+  outputId?: string;
 }
 
 export interface ExportEncodeResult {
+  /** The file actually written — differs from the request's `outPath` only for a `noOverwrite` write that had to number its name. */
   path: string;
   width: number;
   height: number;
   bytes: number;
+  /** The reproduction info as embedded in the file; absent when none was (metadata not 'all', none requested, or embedding failed — see `warnings`). */
+  reproduction?: ReproductionInfo;
+  /** Non-fatal notes about this file (e.g. reproduction info that could not be embedded); the file was still written. */
+  warnings?: string[];
 }
 
 /**

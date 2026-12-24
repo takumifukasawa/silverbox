@@ -1,0 +1,134 @@
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+}
+
+/* <html> is the vernia-ui theme root (kit/theme.ts), and the library's `.vn { font-size }` would
+   make 1rem the 11 px text size; the page keeps the UA root size so rem keeps its meaning. */
+html.vn {
+  font-size: 100%;
+  /* menus, popups and dialogs: the library adds its 9 px popup padding to the item's corner (12 px),
+     but the menus here have 4 px */
+  --vn-radius-popup: calc(2 * var(--vn-radius));
+}
+
+/* the theme's face, size and greys (docs/design/silverbox.md); tabular digits keep values from
+   jittering while they change */
+body {
+  background: var(--vn-panel);
+  color: var(--vn-text);
+  font-family: var(--vn-font);
+  font-size: var(--vn-font-size);
+  font-weight: var(--vn-font-weight);
+  font-variant-numeric: tabular-nums;
+  user-select: none;
+}
+
+/* ---- layout ---- */
+
+.app-layout {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
+/* Shared pick/reject glyph coloring (reject-flag pack + UX pack item 3):
+   used by BOTH the filmstrip cell overlay (.filmstrip-flag) and the
+   toolbar's clickable flag button (.toolbar-flag-button) below, so "pick"
+   or "reject" always reads as the same color regardless of where it shows
+   up — one shared rule, not a copy per surface. */
+.flag-glyph--pick {
+  color: var(--sb-pick);
+}
+
+.flag-glyph--reject {
+  color: var(--sb-reject);
+}
+
+.drop-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--sb-scrim);
+  pointer-events: none;
+}
+
+.drop-overlay-inner {
+  border: 2px dashed var(--vn-accent);
+  border-radius: 8px;
+  color: var(--vn-text);
+  font-size: 15px;
+  padding: 28px 48px;
+}
+
+.toolbar-error {
+  color: var(--vn-error);
+  font-size: var(--vn-font-size);
+}
+
+.toolbar-dim {
+  color: var(--vn-text-inert);
+  font-size: var(--vn-font-size);
+}
+
+.main-row {
+  flex: 1;
+  display: flex;
+  min-height: 0;
+}
+
+/* Wraps CanvasView + the folder filmstrip (App.tsx) as a vertical pair
+   taking the same horizontal slot .canvas-view used to occupy alone in
+   .main-row — .canvas-view's own flex:1 still works unchanged as a vertical
+   flex item here. */
+.canvas-column {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+/* Panel layout (PanelSplitters.tsx / panelLayout.ts): drag handles for the
+   Inspector width and the node editor height; sizes live in CSS variables
+   set on .app-layout. */
+.panel-splitter--vertical {
+  flex: 0 0 5px;
+  margin: 0 -2px;
+  z-index: 10;
+  position: relative;
+  cursor: col-resize;
+  /* the panels share one grey: a line marks the edge, a grip (as on .node-editor-bar) that it drags */
+  background: linear-gradient(var(--vn-border), var(--vn-border)) center / 1px 100% no-repeat;
+  touch-action: none;
+}
+.panel-splitter--vertical::after {
+  content: '';
+  position: absolute;
+  top: calc(50% - 18px);
+  left: 1px;
+  width: 3px;
+  height: 36px;
+  border-radius: 2px;
+  background: var(--vn-text-inert);
+}
+.panel-splitter--vertical:hover,
+body.panel-dragging .panel-splitter--vertical:active {
+  background: var(--vn-accent);
+}
+/* keep the cursor and stop text selection while a panel drag is in flight */
+body.panel-dragging {
+  user-select: none;
+}

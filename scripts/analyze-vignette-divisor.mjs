@@ -49,8 +49,8 @@ try {
 
   const open = async (p) => {
     await page.evaluate((path) => void window.__openImageByPath(path), p);
-    await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', { timeout: 120_000 });
-    await page.waitForFunction(() => window.__debug.histogramState() !== null, { timeout: 15_000 });
+    await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', null, { timeout: 120_000 });
+    await page.waitForFunction(() => window.__debug.histogramState() !== null, null, { timeout: 30_000 });
   };
 
   // Ring-averaged linear luma at each normalized radius rn (0..1 of the

@@ -93,6 +93,10 @@ export function clampMoveToRotatedFrame(params: {
  * at the frame boundary). Returns `to` unchanged when it is already valid,
  * and refuses to "rescue" a `from` that was never valid itself (pre-existing
  * hand-written-sidecar rects must not get silently rewritten by a drag).
+ *
+ * `isValid` replaces the validity test (default: cropRectValid at `angle`).
+ * Any predicate whose valid set is convex in (x, y, w, h) keeps the
+ * bisection exact — perspective.ts passes its void-free test this way.
  */
 export function constrainRectAlongPath(params: {
   W: number;
@@ -100,10 +104,12 @@ export function constrainRectAlongPath(params: {
   from: GeometryCrop;
   to: GeometryCrop;
   angle: number;
+  isValid?: (crop: GeometryCrop) => boolean;
 }): GeometryCrop {
   const { W, H, from, to, angle } = params;
-  if (cropRectValid({ W, H, crop: to, angle })) return to;
-  if (!cropRectValid({ W, H, crop: from, angle })) return to;
+  const valid = params.isValid ?? ((crop: GeometryCrop) => cropRectValid({ W, H, crop, angle }));
+  if (valid(to)) return to;
+  if (!valid(from)) return to;
   let lo = 0;
   let hi = 1;
   const lerp = (t: number): GeometryCrop => ({
@@ -114,7 +120,7 @@ export function constrainRectAlongPath(params: {
   });
   for (let i = 0; i < 24; i++) {
     const mid = (lo + hi) / 2;
-    if (cropRectValid({ W, H, crop: lerp(mid), angle })) lo = mid;
+    if (valid(lerp(mid))) lo = mid;
     else hi = mid;
   }
   return lerp(lo);

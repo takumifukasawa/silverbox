@@ -2,8 +2,17 @@ import { useRef } from 'react';
 import { useAppStore } from '../store/appStore';
 import { defaultMaskParams, defaultLinearMaskShape, defaultRadialMaskShape, type MaskShape } from '../engine/graph/maskNode';
 import type { GeometryParams, GraphNode } from '../engine/graph/graphDoc';
-import { anchorToOutput, maskShapeAnchorToOutput, outputRadiusToAnchor, outputToAnchor } from '../engine/graph/anchorSpace';
-import { MaskShapePreview, type PreviewShape } from './MaskShapePreview';
+import {
+  anchorInReach,
+  anchorPointBeside,
+  anchorRadiusThrough,
+  anchorToOutput,
+  hasPerspective,
+  maskShapeAnchorToOutput,
+  outputPointerToAnchor,
+  outputRadiusToAnchor,
+} from '../engine/graph/anchorSpace';
+import { MaskShapePerspectivePreview, MaskShapePreview, type PreviewShape } from './MaskShapePreview';
 import type { ViewportState } from './useCanvasViewport';
 
 interface Props {
@@ -18,6 +27,9 @@ interface Props {
   orientedHeight: number;
 }
 
+/** Smallest radius a rim drag leaves, normalized by the output frame's longer side. */
+const MIN_RADIUS = 0.01;
+
 const clamp01 = (v: number) => Math.min(1, Math.max(0, v));
 
 /**
@@ -30,7 +42,8 @@ const clamp01 = (v: number) => Math.min(1, Math.max(0, v));
  * OUTPUT frame here for rendering, and every drag converts the dragged OUTPUT
  * position back to anchor before committing — so handles track image content
  * across crop/straighten. When geometry is identity both conversions are the
- * identity, exactly reproducing the pre-anchor behavior.
+ * identity, exactly reproducing the pre-anchor behavior. With perspective the
+ * area preview and the rim handle come from the stored shape's true outline.
  */
 export function MaskOverlay({ node, view, canvasWidth, canvasHeight, geometry, orientedWidth, orientedHeight }: Props) {
   const setMaskShape = useAppStore((s) => s.setMaskShape);
@@ -44,6 +57,16 @@ export function MaskOverlay({ node, view, canvasWidth, canvasHeight, geometry, o
   // OUTPUT-frame view of the anchor-space shape — drives every handle position
   // and the area preview below.
   const outShape = maskShapeAnchorToOutput(shape, geometry, ow, oh);
+  const perspective = hasPerspective(geometry);
+  // The rim handle, canvas px: level with the centre, on the outline's right.
+  const rim = ((): { x: number; y: number } | null => {
+    if (shape.type !== 'radial' || outShape.type !== 'radial') return null;
+    if (!perspective) return { x: outShape.cx * canvasWidth + outShape.radius * maxDim, y: outShape.cy * canvasHeight };
+    const beside = anchorPointBeside(shape.cx, shape.cy, shape.radius, geometry, ow, oh);
+    const out = beside && anchorToOutput(beside.x, beside.y, geometry, ow, oh);
+    return out && { x: out.x * canvasWidth, y: out.y * canvasHeight };
+  })();
+  const inReach = (x: number, y: number) => anchorInReach(x, y, geometry, ow, oh);
 
   const commit = (next: MaskShape) => {
     sessionRef.current ??= Date.now();
@@ -65,7 +88,7 @@ export function MaskOverlay({ node, view, canvasWidth, canvasHeight, geometry, o
     const onMove = (e: PointerEvent) => {
       const dx = (e.clientX - startX) / view.scale / canvasWidth;
       const dy = (e.clientY - startY) / view.scale / canvasHeight;
-      const a = outputToAnchor(startOut.x + dx, startOut.y + dy, geometry, ow, oh);
+      const a = outputPointerToAnchor(startOut.x + dx, startOut.y + dy, geometry, ow, oh);
       commit({ ...start, cx: clamp01(a.x), cy: clamp01(a.y) });
     };
     const onUp = () => {
@@ -78,10 +101,11 @@ export function MaskOverlay({ node, view, canvasWidth, canvasHeight, geometry, o
   };
 
   const beginRimDrag = (ev: React.PointerEvent) => {
-    if (shape.type !== 'radial') return;
+    if (shape.type !== 'radial' || !rim) return;
     ev.stopPropagation();
     ev.preventDefault();
     const start = shape;
+    const startRim = rim;
     const centerPxX = outShape.type === 'radial' ? outShape.cx * canvasWidth : 0;
     const centerPxY = outShape.type === 'radial' ? outShape.cy * canvasHeight : 0;
     const startRadiusPx = (outShape.type === 'radial' ? outShape.radius : 0) * maxDim;
@@ -90,8 +114,15 @@ export function MaskOverlay({ node, view, canvasWidth, canvasHeight, geometry, o
     const onMove = (e: PointerEvent) => {
       const dx = (e.clientX - startX) / view.scale;
       const dy = (e.clientY - startY) / view.scale;
+      if (perspective) {
+        // the circle on the photo whose outline passes under the pointer
+        const p = outputPointerToAnchor((startRim.x + dx) / canvasWidth, (startRim.y + dy) / canvasHeight, geometry, ow, oh);
+        const radius = anchorRadiusThrough({ x: start.cx, y: start.cy }, p, ow, oh);
+        commit({ ...start, radius: Math.max(outputRadiusToAnchor(MIN_RADIUS, geometry, ow, oh), radius) });
+        return;
+      }
       const radiusPx = Math.hypot(centerPxX + startRadiusPx + dx - centerPxX, centerPxY + dy - centerPxY);
-      const outRadius = Math.max(0.01, radiusPx / maxDim);
+      const outRadius = Math.max(MIN_RADIUS, radiusPx / maxDim);
       commit({ ...start, radius: outputRadiusToAnchor(outRadius, geometry, ow, oh) });
     };
     const onUp = () => {
@@ -114,7 +145,7 @@ export function MaskOverlay({ node, view, canvasWidth, canvasHeight, geometry, o
     const onMove = (e: PointerEvent) => {
       const dx = (e.clientX - startX) / view.scale / canvasWidth;
       const dy = (e.clientY - startY) / view.scale / canvasHeight;
-      const a = outputToAnchor(startOut.x + dx, startOut.y + dy, geometry, ow, oh);
+      const a = outputPointerToAnchor(startOut.x + dx, startOut.y + dy, geometry, ow, oh);
       if (which === 'p0') commit({ ...start, x0: a.x, y0: a.y });
       else commit({ ...start, x1: a.x, y1: a.y });
     };
@@ -148,41 +179,58 @@ export function MaskOverlay({ node, view, canvasWidth, canvasHeight, geometry, o
     >
       {preview && (
         <svg className="mask-overlay-area" width={canvasWidth} height={canvasHeight}>
-          <MaskShapePreview shape={preview} canvasWidth={canvasWidth} canvasHeight={canvasHeight} />
+          {perspective ? (
+            <MaskShapePerspectivePreview
+              shape={shape}
+              geometry={geometry}
+              orientedWidth={ow}
+              orientedHeight={oh}
+              canvasWidth={canvasWidth}
+              canvasHeight={canvasHeight}
+              zoom={view.scale}
+            />
+          ) : (
+            <MaskShapePreview shape={preview} canvasWidth={canvasWidth} canvasHeight={canvasHeight} />
+          )}
         </svg>
       )}
-      {outShape.type === 'radial' ? (
+      {shape.type === 'radial' && outShape.type === 'radial' ? (
         <>
-          <div
-            className="mask-handle mask-handle-center"
-            data-testid="mask-handle-center"
-            style={{ left: pct(outShape.cx), top: pct(outShape.cy) }}
-            onPointerDown={beginCenterDrag}
-          />
-          <div
-            className="mask-handle mask-handle-rim"
-            data-testid="mask-handle-rim"
-            style={{
-              left: outShape.cx * canvasWidth + outShape.radius * maxDim,
-              top: outShape.cy * canvasHeight,
-            }}
-            onPointerDown={beginRimDrag}
-          />
+          {inReach(shape.cx, shape.cy) && (
+            <div
+              className="mask-handle mask-handle-center"
+              data-testid="mask-handle-center"
+              style={{ left: pct(outShape.cx), top: pct(outShape.cy) }}
+              onPointerDown={beginCenterDrag}
+            />
+          )}
+          {rim && (
+            <div
+              className="mask-handle mask-handle-rim"
+              data-testid="mask-handle-rim"
+              style={{ left: rim.x, top: rim.y }}
+              onPointerDown={beginRimDrag}
+            />
+          )}
         </>
-      ) : outShape.type === 'linear' ? (
+      ) : shape.type === 'linear' && outShape.type === 'linear' ? (
         <>
-          <div
-            className="mask-handle mask-handle-endpoint"
-            data-testid="mask-handle-p0"
-            style={{ left: pct(outShape.x0), top: pct(outShape.y0) }}
-            onPointerDown={beginEndpointDrag('p0')}
-          />
-          <div
-            className="mask-handle mask-handle-endpoint"
-            data-testid="mask-handle-p1"
-            style={{ left: pct(outShape.x1), top: pct(outShape.y1) }}
-            onPointerDown={beginEndpointDrag('p1')}
-          />
+          {inReach(shape.x0, shape.y0) && (
+            <div
+              className="mask-handle mask-handle-endpoint"
+              data-testid="mask-handle-p0"
+              style={{ left: pct(outShape.x0), top: pct(outShape.y0) }}
+              onPointerDown={beginEndpointDrag('p0')}
+            />
+          )}
+          {inReach(shape.x1, shape.y1) && (
+            <div
+              className="mask-handle mask-handle-endpoint"
+              data-testid="mask-handle-p1"
+              style={{ left: pct(outShape.x1), top: pct(outShape.y1) }}
+              onPointerDown={beginEndpointDrag('p1')}
+            />
+          )}
         </>
       ) : null /* colorKey has no on-canvas spatial handles — see the eyedropper in InspectorPanel */}
     </div>

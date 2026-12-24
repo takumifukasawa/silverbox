@@ -102,7 +102,7 @@ try {
         const s = window.__debug?.imageState();
         return s?.status === 'ready' || s?.status === 'error';
       },
-      { timeout: 120_000 }
+      null, { timeout: 120_000 }
     );
   const openImage = async (path) => {
     await page.evaluate((p) => void window.__openImageByPath(p, { keepFolderContext: true }), path);
@@ -137,8 +137,8 @@ try {
 
   // === Setup: open the folder (populates the playlist for filmstrip selection) ===
   await openFolder(workDir);
-  await page.waitForFunction(() => window.__debug.imageState().status === 'ready', { timeout: 120_000 });
-  await page.waitForFunction(() => document.querySelectorAll('[data-testid="filmstrip-cell"]').length === 7, { timeout: 15_000 });
+  await page.waitForFunction(() => window.__debug.imageState().status === 'ready', null, { timeout: 120_000 });
+  await page.waitForFunction(() => document.querySelectorAll('[data-testid="filmstrip-cell"]').length === 7, null, { timeout: 30_000 });
   await page.evaluate(() => window.__debug.updateSettings({ autosaveSidecar: false }));
 
   // ---------------------------------------------------------------------
@@ -229,7 +229,7 @@ try {
   check('P4 refused: its look file is byte-identical (31 spots untouched, never truncated)', readFileSync(lookPathFor(P4), 'utf8') === p4SnapshotBefore, null);
   check('P4 still has 31 spots on disk (SPOTS_CAP never silently trimmed the apply)', spotsOf(readLook(P4)).length === 31, spotsOf(readLook(P4)).length);
   const capNotice = await projectNotice();
-  check('a loud notice names P4 and the cap refusal', !!capNotice && capNotice.message.includes('d_cap.ARW') && capNotice.message.includes('拒否'), capNotice);
+  check('a loud notice names P4 and the cap refusal', !!capNotice && capNotice.message.includes('d_cap.ARW') && capNotice.message.includes('refused'), capNotice);
 
   // ---------------------------------------------------------------------
   console.log('verify-repairsheet (4. JPEG target: skipped with a loud notice, never written):');

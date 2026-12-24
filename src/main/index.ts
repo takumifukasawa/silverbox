@@ -22,6 +22,7 @@ import {
   type DenoiseRunRequest,
   type DenoiseRunResult,
   type ExportColorSpace,
+  type ExportSharpen,
   type ExportMetadataPolicy,
   type FolderImageEntry,
   type FolderImageOutputMeta,
@@ -37,12 +38,15 @@ import { diffRenderImages } from './diffRender';
 import { denoiseRunCount, runDenoise } from './denoise';
 import { externalToolSpawnCount, runExternalTool } from './externalTool';
 import { checkGoldenImage } from './goldenRender';
-import { encodeExport } from './imageExport';
+import { BatchWriteGate } from './batchWriteGate';
+import { encodeExport, type EncodeHooks } from './imageExport';
+import { checkDirWritable, isExportTempName } from './noOverwrite';
 import { encodeLutExport } from './lutExport';
 import { deletePreset, listPresets, migrateLegacyPresetsIfNeeded, readPreset, writePreset } from './presets';
 import { deleteSharedLook, listSharedLooks, readSharedLook, writeSharedLook } from './sharedLooks';
 import { deleteRepairSheet, listRepairSheets, readRepairSheet, writeRepairSheet } from './repairSheets';
 import { readSettings, updateSettings } from './settings';
+import { mainText } from './texts';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -114,7 +118,11 @@ function extractWrapperMeta(raw: string): {
               ...(typeof exp.quality === 'number' ? { quality: exp.quality } : {}),
               ...('maxDim' in exp ? { maxDim: exp.maxDim as number | null } : {}),
               ...(typeof exp.metadata === 'string' ? { metadata: exp.metadata as ExportMetadataPolicy } : {}),
-              ...(typeof exp.colorSpace === 'string' ? { colorSpace: exp.colorSpace as ExportColorSpace } : {}),
+              // colorSpaceExt: the on-disk form of 'adobergb' (graphDoc.ts's serializeExportOverrides)
+              ...(typeof (exp.colorSpace ?? exp.colorSpaceExt) === 'string'
+                ? { colorSpace: (exp.colorSpace ?? exp.colorSpaceExt) as ExportColorSpace }
+                : {}),
+              ...(typeof exp.sharpen === 'string' ? { sharpen: exp.sharpen as ExportSharpen } : {}),
             };
           })
         : undefined;
@@ -227,6 +235,61 @@ function assertSidecarPath(path: unknown, mode: 'read' | 'write'): string {
 // currently open, nothing else." Reference held at module scope (not inside
 // registerIpc) so app-quit/window-close teardown can reach it too.
 let mainWindow: BrowserWindow | null = null;
+
+/**
+ * Batch export close gate (docs/spec/features-next.md A13): a window close or
+ * quit that arrives while a batch file is being written waits for that file,
+ * then goes through (see createWindow's `close` handler).
+ */
+const batchWriteGate = new BatchWriteGate();
+/**
+ * Set by `before-quit` (⌘Q): lets a held close know it was part of a quit —
+ * cancelling the close cancels the quit too, so it has to be re-issued.
+ */
+let quitRequested = false;
+app.on('before-quit', () => {
+  quitRequested = true;
+});
+/** Verify-harness lever (test mode only): hold each batch write this long before its final rename — see encodeExport's `hooks`. */
+const testBatchWriteDelayMs =
+  process.env['SILVERBOX_TEST'] === '1' ? Number.parseInt(process.env['SILVERBOX_TEST_BATCH_WRITE_DELAY_MS'] ?? '', 10) || 0 : 0;
+const delay = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+/**
+ * Verify-harness lever (test mode only): SILVERBOX_TEST_SLOW_READ =
+ * "<suffix>:<ms>[,<suffix>:<ms>…]" holds every readFile of a path ending in
+ * <suffix> that long — a slow disk for the files a look refers to (.cube,
+ * image-node sources), so a check can tell "waited for the load" from
+ * "won the race".
+ */
+const testSlowReads: { suffix: string; ms: number }[] =
+  process.env['SILVERBOX_TEST'] === '1'
+    ? (process.env['SILVERBOX_TEST_SLOW_READ'] ?? '')
+        .split(',')
+        .map((entry) => {
+          const at = entry.lastIndexOf(':');
+          return { suffix: entry.slice(0, at), ms: Number.parseInt(entry.slice(at + 1), 10) || 0 };
+        })
+        .filter((e) => e.suffix !== '' && e.ms > 0)
+    : [];
+/**
+ * Verify-harness lever (test mode only): SILVERBOX_TEST_EXPORT_FAULT =
+ * 'encoded' | 'icc-attached' fails every TIFF write right after that stage
+ * (encodeExport's `hooks.onStage`); 'reproduction' makes every encode
+ * attempt that carries the reproduction info throw (`hooks.failReproduction`,
+ * spec H6). Read per export, not at startup, so a verify script can set and
+ * clear it from the main process mid-run.
+ */
+function testExportFaultHooks(): EncodeHooks | undefined {
+  if (process.env['SILVERBOX_TEST'] !== '1') return undefined;
+  const fault = process.env['SILVERBOX_TEST_EXPORT_FAULT'];
+  if (fault === 'reproduction') return { failReproduction: true };
+  if (fault !== 'encoded' && fault !== 'icc-attached') return undefined;
+  return {
+    onStage: (stage) => {
+      if (stage === fault) throw new Error(`injected export failure after the '${stage}' stage`);
+    },
+  };
+}
 let sidecarWatcher: FSWatcher | null = null;
 let sidecarWatchDebounce: ReturnType<typeof setTimeout> | null = null;
 
@@ -412,11 +475,15 @@ function registerIpc(): void {
     // no argument at all, the main "Open…" toolbar action's call shape)
     // keeps the original RAW/JPEG-only filter untouched.
     const imageNodeScope = scope === 'imageNode';
+    const t = await mainText();
     const result = await dialog.showOpenDialog({
+      title: t.openImageTitle,
+      message: t.openImageTitle, // macOS shows this one, not the title
+      buttonLabel: t.open,
       properties: ['openFile'],
       filters: [
         {
-          name: imageNodeScope ? 'Images (RAW / JPEG / PNG)' : 'Images (RAW / JPEG)',
+          name: imageNodeScope ? t.imagesWithPng : t.images,
           extensions: imageNodeScope ? IMAGE_NODE_EXTENSIONS : IMAGE_EXTENSIONS,
         },
       ],
@@ -427,14 +494,28 @@ function registerIpc(): void {
   });
 
   ipcMain.handle(IPC.openDcpDialog, async (): Promise<OpenImageDialogResult> => {
-    const result = await dialog.showOpenDialog({ properties: ['openFile'], filters: [{ name: 'DNG Camera Profile', extensions: ['dcp'] }] });
+    const t = await mainText();
+    const result = await dialog.showOpenDialog({
+      title: t.openDcpTitle,
+      message: t.openDcpTitle,
+      buttonLabel: t.open,
+      properties: ['openFile'],
+      filters: [{ name: t.dcp, extensions: ['dcp'] }],
+    });
     const path = result.filePaths[0];
     if (result.canceled || !path) return { canceled: true };
     return { canceled: false, path, fileName: basename(path) };
   });
 
   ipcMain.handle(IPC.openLutDialog, async (): Promise<OpenImageDialogResult> => {
-    const result = await dialog.showOpenDialog({ properties: ['openFile'], filters: [{ name: 'Cube LUT', extensions: ['cube'] }] });
+    const t = await mainText();
+    const result = await dialog.showOpenDialog({
+      title: t.openLutTitle,
+      message: t.openLutTitle,
+      buttonLabel: t.open,
+      properties: ['openFile'],
+      filters: [{ name: t.cubeLut, extensions: ['cube'] }],
+    });
     const path = result.filePaths[0];
     if (result.canceled || !path) return { canceled: true };
     return { canceled: false, path, fileName: basename(path) };
@@ -445,7 +526,14 @@ function registerIpc(): void {
     // library holds presets AND shared-look templates, one file format
     // (semantic 7). The picked path is read + written by the renderer
     // (readFile + presetWrite), same as every other preset save path.
-    const result = await dialog.showOpenDialog({ properties: ['openFile'], filters: [{ name: 'Preset / Look', extensions: ['json'] }] });
+    const t = await mainText();
+    const result = await dialog.showOpenDialog({
+      title: t.importTitle,
+      message: t.importTitle,
+      buttonLabel: t.open,
+      properties: ['openFile'],
+      filters: [{ name: t.presetOrLook, extensions: ['json'] }],
+    });
     const path = result.filePaths[0];
     if (result.canceled || !path) return { canceled: true };
     return { canceled: false, path, fileName: basename(path) };
@@ -457,7 +545,13 @@ function registerIpc(): void {
     // dialog — harmless for every other caller of this same dialog (Open
     // Folder…, Import sidecars from folder…, Scan folder for candidates),
     // which only ever browse to an existing folder anyway.
-    const result = await dialog.showOpenDialog({ properties: ['openDirectory', 'createDirectory'] });
+    const t = await mainText();
+    const result = await dialog.showOpenDialog({
+      title: t.folderTitle,
+      message: t.folderTitle,
+      buttonLabel: t.open,
+      properties: ['openDirectory', 'createDirectory'],
+    });
     const path = result.filePaths[0];
     if (result.canceled || !path) return { canceled: true };
     return { canceled: false, path, fileName: basename(path) };
@@ -483,6 +577,8 @@ function registerIpc(): void {
       if (!dirent.isFile()) continue;
       const ext = extname(dirent.name).slice(1).toLowerCase();
       if (!IMAGE_EXTENSIONS.includes(ext)) continue;
+      // An export's temp file a killed process left behind (noOverwrite.ts) is not a photo.
+      if (isExportTempName(dirent.name)) continue;
       const path = join(dir, dirent.name);
       const st = await stat(path);
       // outputCount: 1 — same "no look yet" implicit-single-output default
@@ -500,6 +596,8 @@ function registerIpc(): void {
 
   ipcMain.handle(IPC.readFile, async (_ev, path: unknown): Promise<ArrayBuffer> => {
     if (typeof path !== 'string') throw new Error('readFile: path must be a string');
+    const slow = testSlowReads.find((e) => path.endsWith(e.suffix));
+    if (slow) await delay(slow.ms);
     const buf = await readFile(path);
     return buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength) as ArrayBuffer;
   });
@@ -688,6 +786,7 @@ function registerIpc(): void {
         if (!dirent.isFile()) continue;
         const ext = extname(dirent.name).slice(1).toLowerCase();
         if (!IMAGE_EXTENSIONS.includes(ext)) continue;
+        if (isExportTempName(dirent.name)) continue; // same as listImages
         candidates.push(join(dir, dirent.name));
       }
       // Basename-matching candidates first, then the rest in filename order
@@ -826,11 +925,17 @@ function registerIpc(): void {
   );
 
   ipcMain.handle(IPC.exportImageDialog, async (_ev, defaultPath: unknown): Promise<OpenImageDialogResult> => {
+    const t = await mainText();
     const result = await dialog.showSaveDialog({
+      title: t.exportImageTitle,
+      buttonLabel: t.save,
       defaultPath: typeof defaultPath === 'string' ? defaultPath : undefined,
       filters: [
         { name: 'JPEG', extensions: ['jpg', 'jpeg'] },
         { name: 'PNG', extensions: ['png'] },
+        // 16-bit TIFF (docs/spec/features-next-2.md G9): the chosen file
+        // type sets the extension, and the extension picks the format.
+        { name: t.tiff16, extensions: ['tif', 'tiff'] },
       ],
     });
     if (result.canceled || !result.filePath) return { canceled: true };
@@ -838,13 +943,34 @@ function registerIpc(): void {
   });
 
   ipcMain.handle(IPC.exportEncode, async (_ev, req: ExportEncodeRequest): Promise<ExportEncodeResult> => {
-    return encodeExport(req);
+    // Only batch writes (noOverwrite) hold a window close — see batchWriteGate.
+    const fault = testExportFaultHooks();
+    const appVersion = app.getVersion();
+    if (!req.noOverwrite) return encodeExport(req, fault, appVersion);
+    batchWriteGate.begin();
+    try {
+      return await encodeExport(
+        req,
+        testBatchWriteDelayMs > 0 ? { ...fault, beforeClaim: () => delay(testBatchWriteDelayMs) } : fault,
+        appVersion
+      );
+    } finally {
+      batchWriteGate.end();
+    }
+  });
+
+  ipcMain.handle(IPC.exportCheckWritable, async (_ev, dirs: unknown): Promise<{ dir: string; error: string | null }[]> => {
+    if (!Array.isArray(dirs) || !dirs.every((d) => typeof d === 'string')) throw new Error('exportCheckWritable: dirs must be strings');
+    return Promise.all((dirs as string[]).map(async (dir) => ({ dir, error: await checkDirWritable(dir) })));
   });
 
   ipcMain.handle(IPC.exportLutDialog, async (_ev, defaultPath: unknown): Promise<OpenImageDialogResult> => {
+    const t = await mainText();
     const result = await dialog.showSaveDialog({
+      title: t.exportLutTitle,
+      buttonLabel: t.save,
       defaultPath: typeof defaultPath === 'string' ? defaultPath : undefined,
-      filters: [{ name: 'Adobe Cube LUT', extensions: ['cube'] }],
+      filters: [{ name: t.adobeCubeLut, extensions: ['cube'] }],
     });
     if (result.canceled || !result.filePath) return { canceled: true };
     return { canceled: false, path: result.filePath, fileName: basename(result.filePath) };
@@ -1042,6 +1168,23 @@ function createWindow(): BrowserWindow {
     },
   });
   mainWindow = win;
+  // Whether the close being held came from a quit: preventing the close
+  // cancels the quit too, so closeWhenIdle re-issues the quit itself.
+  let quitHeld = false;
+  const closeWhenIdle = (): void => {
+    if (quitHeld) {
+      quitHeld = false;
+      app.quit();
+    } else if (!win.isDestroyed()) {
+      win.close();
+    }
+  };
+  win.on('close', (event) => {
+    if (batchWriteGate.requestClose(closeWhenIdle)) return;
+    event.preventDefault();
+    quitHeld = quitHeld || quitRequested;
+    quitRequested = false;
+  });
   win.on('closed', () => {
     teardownSidecarWatch();
     teardownSharedLooksWatch();

@@ -10,6 +10,7 @@
  * §9 ("documents outlive versions") applies to this document too.
  */
 import { app } from 'electron';
+import { sanitizeLanguage } from '../../shared/language';
 import { sanitizePanelLayout } from '../../shared/panelLayout';
 import { mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
@@ -18,11 +19,16 @@ import {
   DEFAULT_SETTINGS,
   SETTINGS_VERSION,
   type ExportColorSpace,
+  type ExportFormat,
   type ExportMetadataPolicy,
   type ExportPreset,
   type ExportSettingsShape,
+  type ExportSharpen,
   type Settings,
+  isExportColorSpace,
+  isExportSharpen,
 } from '../../shared/ipc';
+import { isExportFormat } from '../../shared/exportFormat';
 
 function settingsPath(): string {
   return join(app.getPath('userData'), 'settings.json');
@@ -39,6 +45,13 @@ async function atomicWriteFile(target: string, content: string): Promise<void> {
   }
 }
 
+/**
+ * Known export fields are validated with a default fallback; any OTHER key
+ * rides through unchanged (spec F4 — a newer build's export field survives
+ * this build's read→save round-trip, the same promise sanitizeSettings makes
+ * for top-level keys). The renderer only ever reads the known fields off
+ * this shape, so an unknown key never reaches the encoder.
+ */
 function sanitizeExportSettings(raw: unknown): ExportSettingsShape {
   const src = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
   const defaults = DEFAULT_SETTINGS.export;
@@ -53,16 +66,29 @@ function sanitizeExportSettings(raw: unknown): ExportSettingsShape {
   const metadata: ExportMetadataPolicy =
     src.metadata === 'all' || src.metadata === 'minimal' || src.metadata === 'none' ? src.metadata : defaults.metadata;
   const colorSpace: ExportColorSpace =
-    src.colorSpace === 'srgb' || src.colorSpace === 'p3' ? src.colorSpace : defaults.colorSpace;
-  return { quality, maxDim, metadata, colorSpace };
+    isExportColorSpace(src.colorSpace) ? src.colorSpace : defaults.colorSpace;
+  // Absent (a settings.json or preset from before output sharpening) or
+  // invalid → 'none', which exports byte-identically to before.
+  const sharpen: ExportSharpen = isExportSharpen(src.sharpen) ? src.sharpen : 'none';
+  // Batch export file format (spec G9). Absent (a settings.json from before
+  // TIFF export) or invalid → 'jpeg', the batch's `.jpg` output until now.
+  const format: ExportFormat = isExportFormat(src.format) ? src.format : 'jpeg';
+  return { ...src, quality, maxDim, metadata, colorSpace, sharpen, format };
 }
 
+/**
+ * Export presets share sanitizeExportSettings' validation and unknown-key
+ * passthrough, minus `format`: the file format is not part of a preset (spec
+ * G9), so neither the filled-in default nor a stored value rides through —
+ * applying a preset can never switch the batch's format.
+ */
 function sanitizeExportPresets(raw: unknown): ExportPreset[] {
   if (!Array.isArray(raw)) return [];
   const presets: ExportPreset[] = [];
   for (const p of raw) {
     if (!p || typeof p !== 'object' || typeof (p as Record<string, unknown>).name !== 'string') continue;
-    presets.push({ name: (p as Record<string, unknown>).name as string, ...sanitizeExportSettings(p) });
+    const { format: _format, ...rest } = sanitizeExportSettings(p);
+    presets.push({ ...rest, name: (p as Record<string, unknown>).name as string });
   }
   return presets;
 }
@@ -77,6 +103,7 @@ export function sanitizeSettings(raw: unknown): Settings {
   const src = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
   const result: Record<string, unknown> = { ...src };
   result.settingsVersion = SETTINGS_VERSION;
+  result.language = sanitizeLanguage(src.language);
   result.autosaveSidecar =
     typeof src.autosaveSidecar === 'boolean' ? src.autosaveSidecar : DEFAULT_SETTINGS.autosaveSidecar;
   result.previewLongEdge =

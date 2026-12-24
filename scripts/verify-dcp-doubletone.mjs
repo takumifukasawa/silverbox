@@ -25,7 +25,7 @@
  *
  * Checks:
  *  1. Tone-carrying DCP → the seeded base curve in toneCurve.rgb becomes
- *     identity, graphDirty goes true, a Japanese projectNotice explains it.
+ *     identity, graphDirty goes true, a projectNotice explains it.
  *     Proven for BOTH trigger paths: (A) dcpPath set FIRST, then source→dcp;
  *     (B) source→dcp FIRST (no path — a no-op bake), then dcpPath chosen.
  *  2. Tone-LESS DCP → toneCurve.rgb is UNCHANGED (base curve kept — a
@@ -113,7 +113,7 @@ try {
     await page.evaluate((path) => {
       void window.__openImageByPath(path);
     }, p);
-    await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', { timeout: 120_000 });
+    await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', null, { timeout: 120_000 });
   };
   const devId = () => page.evaluate(() => window.__debug.graphState().nodes.find((n) => n.kind === 'Develop')?.id ?? null);
   /** A restored pre-0002 doc: its toneCurve.rgb still holds the old fresh-open seed. */
@@ -121,7 +121,7 @@ try {
     await openImage(p);
     await page.evaluate(([id, pts]) => window.__debug.setToneCurvePoints(id, 'rgb', pts), [await devId(), SEED_POINTS]);
     await page.keyboard.press('Meta+s');
-    await page.waitForFunction(() => !window.__debug.graphDirty(), { timeout: 10_000 });
+    await page.waitForFunction(() => !window.__debug.graphDirty(), null, { timeout: 30_000 });
     await openImage(p);
   };
   const devCurve = () =>
@@ -167,7 +167,7 @@ try {
   check('path A: toneCurve.rgb is now identity (single tone — DCP only)', pointsEqual(await devCurve(), IDENTITY), await devCurve());
   check('path A: the flatten made the graph dirty', (await graphDirty()) === true, await graphDirty());
   const noticeA = await notice();
-  check('path A: a Japanese projectNotice explains the flatten', !!noticeA && /フラット/.test(noticeA.message), noticeA);
+  check('path A: a projectNotice explains the flatten', !!noticeA && /flattened/.test(noticeA.message), noticeA);
   check('path A: the flatten is its OWN, distinctly-labeled undo entry (top of stack)', (await topUndoLabel()) === FLATTEN_LABEL, await topUndoLabel());
 
   // === 1B. tone-carrying DCP, trigger path B (source first, then dcpPath) ====

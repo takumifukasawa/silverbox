@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useState } from 'react';
 import { Toolbar } from './Toolbar';
 import { CanvasView } from './CanvasView';
 import { Filmstrip } from './Filmstrip';
@@ -9,8 +9,10 @@ import { ExportDialog } from './ExportDialog';
 import { SettingsDialog } from './SettingsDialog';
 import { SidecarDiffDialog } from './SidecarDiffDialog';
 import { useAppStore } from '../store/appStore';
-import { isBypassableNodeKind } from '../engine/graph/graphDoc';
+import { useNodeSelection } from './nodeSelectionStore';
 import { isTextEntry } from './textEntry';
+import { useText } from '../i18n';
+import { controlOwnsKey, installModalKeys, modalBlocksShortcut } from './kit';
 import { PROJECT_MANIFEST_NAME } from '../../../shared/ipc';
 
 // Re-exported for back-compat — isTextEntry used to be defined here; it moved
@@ -60,12 +62,22 @@ async function openPathSmart(path: string): Promise<void> {
 export function App() {
   const [dropActive, setDropActive] = useState(false);
 
+  // a layout effect: before every other keydown listener on window (kit/modal.ts)
+  useLayoutEffect(installModalKeys, []);
+
   useEffect(() => {
     window.__openImageByPath = (path, opts) => useAppStore.getState().openImageByPath(path, opts);
     window.__openFolderByPath = (path: string) => useAppStore.getState().openFolder(path).then(() => undefined);
     window.__openProjectByPath = (dir: string) => useAppStore.getState().openProjectByPath(dir).then(() => undefined);
     window.__newProject = () => useAppStore.getState().newProject();
     const onKeyDown = (ev: KeyboardEvent) => {
+      // a key the focused control uses (a number field's arrows, a checkbox's letters, …) acts
+      // once, there; kit/keys.ts lists which
+      if (controlOwnsKey(ev)) return;
+      // the focus is in an open dialog: the photo and the graph behind it stay as they are
+      if (modalBlocksShortcut(ev)) return;
+      // an Escape that ends an input-method composition belongs to the text field
+      if (ev.key === 'Escape' && ev.isComposing) return;
       const cmd = ev.metaKey || ev.ctrlKey;
       if (cmd && !ev.altKey && !ev.shiftKey && ev.key === 'o') {
         ev.preventDefault();
@@ -188,9 +200,9 @@ export function App() {
         // other plain-key shortcut in this handler) is enough.
         if (isTextEntry(ev.target)) return;
         ev.preventDefault();
-        const s = useAppStore.getState();
-        const node = s.graph.nodes.find((n) => n.id === s.selectedNodeId);
-        if (node && isBypassableNodeKind(node.kind)) s.toggleNodeDisabled(node.id);
+        // The whole node-editor selection, one undo entry; the store skips
+        // the kinds that cannot be bypassed.
+        useAppStore.getState().toggleNodesDisabled([...useNodeSelection.getState().nodeIds]);
       }
       if (cmd && ev.shiftKey && !ev.altKey && (ev.key === 'c' || ev.key === 'C')) {
         if (isTextEntry(ev.target)) return;
@@ -208,15 +220,6 @@ export function App() {
         if (isTextEntry(ev.target)) return;
         ev.preventDefault();
         useAppStore.getState().resetAllEdits();
-      }
-      if (ev.key === 'Escape' && useAppStore.getState().exportDialogOpen) {
-        useAppStore.getState().setExportDialogOpen(false);
-      }
-      if (ev.key === 'Escape' && useAppStore.getState().settingsDialogOpen) {
-        useAppStore.getState().setSettingsDialogOpen(false);
-      }
-      if (ev.key === 'Escape' && useAppStore.getState().sidecarDiffDialog) {
-        useAppStore.getState().closeSidecarDiff();
       }
       if (ev.key === 'Escape' && useAppStore.getState().maskDrawMode !== null) {
         // draw-to-create masks (UX pack B §1): Escape cancels cleanly — no
@@ -280,22 +283,15 @@ export function App() {
         // "Remove from project" (UX pack round 2, item C; single-photo case
         // widened same day after the user's hand-test — ⌫ on a lone photo
         // did nothing and only the context menu worked: 「deleteで消え
-        // なかった。右クリックでは消えた」). Fires when there's a real
-        // multi-select (⌘/⇧-click), OR for the current photo alone when NO
-        // graph node is selected — a selected node keeps owning ⌫ for React
-        // Flow's node deletion / the spot-removal branch above, so graph
-        // editing never loses its delete key.
+        // なかった。右クリックでは消えた」). A selected node or edge owns
+        // ⌫, for React Flow's deletion or the spot-removal branch above,
+        // also when several photos are selected (docs/spec/features-next.md
+        // D2): removing photos must never be the surprise.
         const s = useAppStore.getState();
-        const multi = s.filmstripSelection.length > 0;
-        // React Flow selections don't all reach our store: an EDGE (or a
-        // rubber-band multi) selection leaves selectedNodeId null but must
-        // still own ⌫ for its own deletion (verify-editing's broken-path
-        // test caught exactly this) — sniff React Flow's own .selected
-        // class as the source of truth for "the graph owns the key".
-        const graphOwnsKey =
-          s.selectedNodeId !== null ||
-          document.querySelector('.react-flow__node.selected, .react-flow__edge.selected') !== null;
-        const solo = s.imagePath !== null && !graphOwnsKey;
+        const { nodeIds, edgeIds } = useNodeSelection.getState();
+        const graphOwnsKey = nodeIds.length > 0 || edgeIds.length > 0;
+        const multi = !graphOwnsKey && s.filmstripSelection.length > 0;
+        const solo = !graphOwnsKey && s.imagePath !== null;
         if ((multi || solo) && !isTextEntry(ev.target)) {
           ev.preventDefault();
           ev.stopPropagation();
@@ -333,15 +329,9 @@ export function App() {
         // open doesn't even preventDefault — nothing to lose focus/scroll to).
         if (isTextEntry(ev.target)) return;
         // Arrows are ALSO meaningful on non-text controls (a range slider
-        // steps, a select navigates its options) — unlike ⌘Z/O-style
-        // shortcuts, this handler must yield to ANY focused input/select,
-        // not just text entry. Before the always-visible filmstrip (per-
-        // launch project pack) folderDir was null on a single-file open and
-        // masked this; now it's always set, and without this guard arrow
-        // keys on a focused slider stepped the filmstrip instead
-        // (verify-ms4's arrow-on-slider check caught it).
-        const tag = (ev.target as HTMLElement | null)?.tagName;
-        if (tag === 'INPUT' || tag === 'SELECT') return;
+        // steps, a select navigates its options): controlOwnsKey at the top
+        // of this handler yields them to any focused input/select (verify-
+        // ms4's arrow-on-slider check caught the filmstrip stepping instead).
         const s = useAppStore.getState();
         if (!s.folderDir) return;
         ev.preventDefault();
@@ -362,7 +352,12 @@ export function App() {
         // the outer '.canvas-view' wrapper, which also contains the
         // Fit/100%/crop-controls BUTTONS (a focused button must keep
         // Space's native "activate" behavior, not have it hijacked here).
-        const canvasish = target === document.body || target === document.documentElement || !!target?.closest?.('.canvas-viewport');
+        // React Flow focuses the frame of a box selection as it appears; the
+        // press before it was on empty space, which does not focus anything.
+        const canvasish =
+          target === document.body ||
+          target === document.documentElement ||
+          !!target?.closest?.('.canvas-viewport, .react-flow__nodesselection-rect');
         if (!canvasish) return;
         const s = useAppStore.getState();
         if (s.imageStatus !== 'ready') return;
@@ -440,17 +435,19 @@ export function App() {
   useEffect(() => {
     let depth = 0;
     const hasFiles = (ev: DragEvent) => [...(ev.dataTransfer?.types ?? [])].includes('Files');
+    // the store opens nothing during a batch export: do not offer the drop either
+    const batchRunning = () => useAppStore.getState().batchExport?.running === true;
 
     const onDragEnter = (ev: DragEvent) => {
       if (!hasFiles(ev)) return;
       ev.preventDefault();
       depth++;
-      setDropActive(true);
+      setDropActive(!batchRunning());
     };
     const onDragOver = (ev: DragEvent) => {
       if (!hasFiles(ev)) return;
       ev.preventDefault();
-      if (ev.dataTransfer) ev.dataTransfer.dropEffect = 'copy';
+      if (ev.dataTransfer) ev.dataTransfer.dropEffect = batchRunning() ? 'none' : 'copy';
     };
     const onDragLeave = (ev: DragEvent) => {
       if (!hasFiles(ev)) return;
@@ -501,6 +498,7 @@ export function App() {
   const folderDir = useAppStore((s) => s.folderDir);
 
   const [panels, setPanels] = usePanelLayout();
+  const t = useText('shell');
 
   return (
     <div
@@ -536,7 +534,7 @@ export function App() {
       <SidecarDiffDialog />
       {dropActive && (
         <div className="drop-overlay" data-testid="drop-overlay">
-          <div className="drop-overlay-inner">Drop a RAW / JPEG file to open</div>
+          <div className="drop-overlay-inner">{t.dropToOpen}</div>
         </div>
       )}
     </div>

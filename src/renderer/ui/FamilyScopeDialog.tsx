@@ -7,6 +7,8 @@ import {
   type PresetFamilyId,
 } from '../engine/graph/presetFamilies';
 import type { Settings } from '../../../shared/ipc';
+import { useText } from '../i18n';
+import { Button, Checkbox, Dialog } from './kit';
 
 /**
  * Shared "which param families does this touch" checkbox dialog
@@ -74,10 +76,12 @@ export function FamilyScopeDialog({
   families = PRESET_FAMILY_DEFS,
   initialChecked,
   settingsKey,
-  confirmLabel = 'Save',
+  confirmLabel,
   onCancel,
   onConfirm,
 }: FamilyScopeDialogProps) {
+  const t = useText('dialogs');
+  const familyNames = useText('labels').families;
   const settings = useAppStore((s) => s.settings);
   const updateSettings = useAppStore((s) => s.updateSettings);
 
@@ -120,10 +124,14 @@ export function FamilyScopeDialog({
   const structuralFamilies = families.filter((f) => f.group === 'structural');
 
   const renderRow = (f: PresetFamilyDef) => (
-    <label key={f.id} className="family-scope-row" data-testid={`family-scope-checkbox-${f.id}`}>
-      <input type="checkbox" checked={checked.has(f.id)} onChange={() => toggle(f.id)} />
-      {f.label}
-    </label>
+    <Checkbox
+      key={f.id}
+      checked={checked.has(f.id)}
+      data-testid={`family-scope-checkbox-${f.id}`}
+      onChange={() => toggle(f.id)}
+    >
+      {familyNames[f.id]}
+    </Checkbox>
   );
 
   const handleConfirm = () => {
@@ -136,40 +144,39 @@ export function FamilyScopeDialog({
   };
 
   return (
-    <div className="export-dialog-backdrop" data-testid="family-scope-dialog-backdrop" onClick={onCancel}>
-      <div className="export-dialog family-scope-dialog" data-testid="family-scope-dialog" onClick={(ev) => ev.stopPropagation()}>
-        <div className="export-dialog-header">
-          <h3>{title}</h3>
-          <div className="family-scope-target" data-testid="family-scope-target">
-            {targetDescription}
+    <Dialog
+      title={title}
+      testId="family-scope-dialog"
+      onBackdropClick={onCancel}
+      subtitle={
+        <div className="family-scope-target" data-testid="family-scope-target">
+          {targetDescription}
+        </div>
+      }
+      footer={
+        <>
+          <Button data-testid="family-scope-cancel" onClick={onCancel}>
+            {t.cancel}
+          </Button>
+          <Button variant="primary" data-testid="family-scope-confirm" onClick={handleConfirm}>
+            {confirmLabel ?? t.save}
+          </Button>
+        </>
+      }
+    >
+      <div className="family-scope-list">{developFamilies.map(renderRow)}</div>
+      {structuralFamilies.length > 0 && (
+        <>
+          <div
+            className="dialog-group-label family-scope-divider"
+            data-testid="family-scope-structural-divider"
+            title={t.structuralTip}
+          >
+            {t.structural}
           </div>
-        </div>
-        <div className="export-dialog-body family-scope-list">
-          {developFamilies.map(renderRow)}
-          {structuralFamilies.length > 0 && (
-            <>
-              <div
-                className="family-scope-divider"
-                data-testid="family-scope-structural-divider"
-                title="Graph-shaped structure — rarely what you want to carry along, so these default off"
-              >
-                structural (rarely what you want)
-              </div>
-              {structuralFamilies.map(renderRow)}
-            </>
-          )}
-        </div>
-        <div className="export-dialog-footer">
-          <button type="button" data-testid="family-scope-cancel" onClick={onCancel}>
-            Cancel
-          </button>
-          <div className="export-dialog-footer-buttons">
-            <button type="button" data-testid="family-scope-confirm" onClick={handleConfirm}>
-              {confirmLabel}
-            </button>
-          </div>
-        </div>
-      </div>
-    </div>
+          <div className="family-scope-list">{structuralFamilies.map(renderRow)}</div>
+        </>
+      )}
+    </Dialog>
   );
 }

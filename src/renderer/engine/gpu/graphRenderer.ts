@@ -21,6 +21,7 @@
  */
 import type { PreparedImage } from '../decoder/decodeWorker';
 import { isIdentityLens, orientedDims, type RenderPlan } from '../graph/graphDoc';
+import { perspectiveK, PERSPECTIVE_W_MIN } from '../graph/perspective';
 import {
   distortionNormalizer,
   DISTORTION_KNOT_SCALE,
@@ -28,11 +29,15 @@ import {
   LENS_PROFILE_MAX_KNOTS,
   type LensProfile,
 } from '../lens/sonyLensProfile';
-import { WGSL_SRGB_TO_WORK, WGSL_WORK_TO_P3, WGSL_WORK_TO_SRGB, WGSL_WORKING_LUMA, WORKING_LUMA } from '../color/workingSpace';
+import { WGSL_ADOBERGB_ENCODE } from '../color/adobeRgb';
+import { WGSL_SRGB_TO_WORK, WGSL_WORK_TO_ADOBERGB, WGSL_WORK_TO_P3, WGSL_WORK_TO_SRGB, WGSL_WORKING_LUMA, WORKING_LUMA } from '../color/workingSpace';
 import { buildLutStripPixels, type CubeLut3D } from '../color/lutCube';
+import { softProofShader, type ProofSpace, type ProofView } from '../color/softProof';
 import { WGSL_SRGB_DECODE, WGSL_SRGB_ENCODE } from '../graph/wgslCommon';
+import { WGSL_BLEND_MODES } from '../graph/blendModes';
 import type { DenoiseRunResult, ExportColorSpace, ExternalToolResult } from '../../../../shared/ipc';
 import { DENOISE_MODEL_SHA256 } from '../../../../shared/denoiseModel';
+import { convertHalfRowsToRgb16, planBands } from './readback16';
 import {
   LOCALTONE_AMP_FLOOR,
   LOCALTONE_AMP_HI_A,
@@ -100,28 +105,28 @@ fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
 `;
 
 // The EXIT: convert the linear Rec.2020 working color to linear display
-// primaries (WORK_TO_SRGB or, for the export-only P3 variant, WORK_TO_P3),
-// then apply the exact sRGB transfer curve — Display P3 shares sRGB's curve,
-// only the primaries matrix differs, so `matrixWgsl` is the sole parameter.
-// srgbEncode clamps to [0,1] first — that clamp IS the gamut clip (colors
+// primaries (WORK_TO_SRGB or, for the export-only variants, WORK_TO_P3 /
+// WORK_TO_ADOBERGB), then apply the transfer curve: the exact sRGB one, which
+// Display P3 shares, unless `curve` says otherwise (AdobeRGB's pure power).
+// The shader clamps to [0,1] first — that clamp IS the gamut clip (colors
 // outside the target gamut go negative after the matrix), and it belongs
 // here at the exit, not in the working chain. The sRGB instantiation below
 // (ENCODE_SHADER) is shared verbatim by the canvas present, the grayscale
 // view and the rgba8unorm readback used by stats/scopes/export, so all of
-// those exits stay in lockstep; the P3 instantiation (ENCODE_SHADER_P3) is
-// used ONLY by the export path (renderToPixels), never by the preview.
+// those exits stay in lockstep; the P3 and AdobeRGB instantiations are used
+// ONLY by the export path (renderToPixels), never by the preview.
 // All targets match the image size, so pos.xy maps 1:1 in every pass.
-function buildEncodeShader(matrixWgsl: string): string {
+function buildEncodeShader(matrixWgsl: string, curve = { wgsl: WGSL_SRGB_ENCODE, fn: 'srgbEncode' }): string {
   return /* wgsl */ `
 @group(0) @binding(0) var src: texture_2d<f32>;
 ${FULLSCREEN_VS}
-${WGSL_SRGB_ENCODE}
+${curve.wgsl}
 
 @fragment
 fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {
   let t = textureLoad(src, vec2i(pos.xy), 0);
   let s = clamp(${matrixWgsl} * t.rgb, vec3f(0.0), vec3f(1.0));
-  return vec4f(srgbEncode(s), 1.0);
+  return vec4f(${curve.fn}(s), 1.0);
 }
 `;
 }
@@ -129,6 +134,20 @@ fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {
 const ENCODE_SHADER = buildEncodeShader(WGSL_WORK_TO_SRGB);
 /** Export-only color-space variant (registered under shader id 'encode/p3'); the preview never uses this. */
 const ENCODE_SHADER_P3 = buildEncodeShader(WGSL_WORK_TO_P3);
+/** Export-only, like the P3 variant ('encode/adobergb'); main tags the file with assets/AdobeCompat-v2.icc. */
+const ENCODE_SHADER_ADOBERGB = buildEncodeShader(WGSL_WORK_TO_ADOBERGB, { wgsl: WGSL_ADOBERGB_ENCODE, fn: 'adobeRgbEncode' });
+
+/** The encode shader an export in `colorSpace` ends with, 8- and 16-bit alike. */
+export function exportEncodeShader(colorSpace: ExportColorSpace): string {
+  switch (colorSpace) {
+    case 'srgb':
+      return ENCODE_SHADER;
+    case 'p3':
+      return ENCODE_SHADER_P3;
+    case 'adobergb':
+      return ENCODE_SHADER_ADOBERGB;
+  }
+}
 
 // --- External-tool hook node (denoise v1, task #41) --------------------------
 //
@@ -676,23 +695,36 @@ fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {
 }
 `;
 
+/**
+ * Blend pass: out = mix(a, r, t) with r = b for normal (params.y == 0 — the
+ * exact same mix(a.rgb, b.rgb, params.x) the pass always computed, so a
+ * normal blend stays bit-exact) or r = blendModeRgb(a, b, mode) for any
+ * other mode (blendModes.ts, shared with the masked variant below and
+ * mirrored by cpuEvalPlan).
+ */
 const BLEND_SHADER = /* wgsl */ `
 @group(0) @binding(0) var srcA: texture_2d<f32>;
 @group(0) @binding(1) var srcB: texture_2d<f32>;
 @group(0) @binding(2) var<uniform> params: vec4f;
 ${FULLSCREEN_VS}
+${WGSL_BLEND_MODES}
 @fragment
 fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {
   let a = textureLoad(srcA, vec2i(pos.xy), 0);
   let b = textureLoad(srcB, vec2i(pos.xy), 0);
-  return vec4f(mix(a.rgb, b.rgb, params.x), 1.0);
+  var r = b.rgb;
+  if (params.y > 0.5) {
+    r = blendModeRgb(a.rgb, b.rgb, u32(params.y + 0.5));
+  }
+  return vec4f(mix(a.rgb, r, params.x), 1.0);
 }
 `;
 
 /**
- * Blend with an optional mask input (masks milestone): out = mix(a, b,
+ * Blend with an optional mask input (masks milestone): out = mix(a, r,
  * maskValue.r * factor), where `factor` is the blend's own uniform (params.x
- * — now acting as an adjustment strength when a mask is connected). A
+ * — now acting as an adjustment strength when a mask is connected) and `r`
+ * is b or the blend-mode result, exactly as in BLEND_SHADER. A
  * separate pipeline (rather than an always-3-texture BLEND_SHADER) keeps the
  * unmasked path's bind group layout — and every existing masked-blend-free
  * render — completely unchanged.
@@ -703,13 +735,18 @@ const BLEND_MASK_SHADER = /* wgsl */ `
 @group(0) @binding(2) var srcMask: texture_2d<f32>;
 @group(0) @binding(3) var<uniform> params: vec4f;
 ${FULLSCREEN_VS}
+${WGSL_BLEND_MODES}
 @fragment
 fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {
   let a = textureLoad(srcA, vec2i(pos.xy), 0);
   let b = textureLoad(srcB, vec2i(pos.xy), 0);
   let m = textureLoad(srcMask, vec2i(pos.xy), 0);
   let t = clamp(m.r * params.x, 0.0, 1.0);
-  return vec4f(mix(a.rgb, b.rgb, t), 1.0);
+  var r = b.rgb;
+  if (params.y > 0.5) {
+    r = blendModeRgb(a.rgb, b.rgb, u32(params.y + 0.5));
+  }
+  return vec4f(mix(a.rgb, r, t), 1.0);
 }
 `;
 
@@ -867,8 +904,19 @@ fn cs(@builtin(global_invocation_id) gid: vec3u) {
  *   4. vignetting recovery in LINEAR space on the sampled color, using rn of
  *      q' (the DISTORTION-CORRECTED position, before the CA offset):
  *      gain = 1 + vignette * (LENS_VIG_R2 * rn² + LENS_VIG_R4 * rn⁴)
+ *
+ * Two variants from this one function (docs/brief-bank/perspective.md):
+ * `false` is the shader as it was before perspective existed, byte for byte
+ * (pinned by a hash in graphRenderer.resample.test.ts), with a 48-byte
+ * uniform; `true` adds `p3` (perspective k, 64-byte uniform) and replaces
+ * step 1's inverse map with perspective.ts's inverse: v = p − O,
+ * d = 1 − k·v, q = O + rot(v/d, −a). Lens correction then runs on q
+ * unchanged, and it is still ONE resample pass. A zero-perspective plan
+ * never carries `plan.geometry.perspective`, so it keeps the `false`
+ * pipeline (see resampleUniformData / resamplePass).
  */
-const RESAMPLE_SHADER = /* wgsl */ `
+export function resampleShader(perspective: boolean): string {
+  return /* wgsl */ `
 @group(0) @binding(0) var src: texture_2d<f32>;
 @group(0) @binding(1) var geomSampler: sampler;
 struct ResampleParams {
@@ -877,7 +925,13 @@ struct ResampleParams {
   // x = angleRad, y = distortion k, z = CA red k, w = CA blue k
   p1: vec4f,
   // x = vignette amount (vignette/100, 0..1), y = quarterTurns (0..3), z = flipH (0.0/1.0), w unused
-  p2: vec4f,
+  p2: vec4f,${
+    perspective
+      ? `
+  // xy = perspective k (1/px of the ORIENTED frame, perspective.ts's perspectiveK), zw unused
+  p3: vec4f,`
+      : ''
+  }
 }
 @group(0) @binding(2) var<uniform> u: ResampleParams;
 
@@ -965,8 +1019,21 @@ fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {
   let cropOrigin = u.p0.xy * orientedDims;
   let orientedCenter = orientedDims * 0.5;
   let cornerRadius = length(orientedCenter);
-  let p = cropOrigin + pos.xy;
-  let q = rotate(p - orientedCenter, -u.p1.x) + orientedCenter;
+  let p = cropOrigin + pos.xy;${
+    perspective
+      ? `
+  // 1b. perspective inverse (perspective.ts): v = p − O, d = 1 − k·v,
+  // q = O + rot(v/d, −a). d ≤ PERSPECTIVE_W_MIN is behind the horizon —
+  // unreachable inside [0,1] crops (d ≥ 0.293), guarded anyway.
+  let v = p - orientedCenter;
+  let pd = 1.0 - dot(u.p3.xy, v);
+  if (pd <= ${PERSPECTIVE_W_MIN}) {
+    return vec4f(0.0, 0.0, 0.0, 1.0);
+  }
+  let q = rotate(v / pd, -u.p1.x) + orientedCenter;`
+      : `
+  let q = rotate(p - orientedCenter, -u.p1.x) + orientedCenter;`
+  }
 
   // 2. lens distortion (oriented frame). Manual polynomial × embedded-profile
   // spline (hdr.x, normalized by the edge-max s = cfg.x): both are radial
@@ -1030,6 +1097,50 @@ fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {
   return vec4f(r * gain, g * gain, b * gain, 1.0);
 }
 `;
+}
+
+/**
+ * Packs geometry (or its identity default) + lens (or its identity default)
+ * into the resample pass's uniform: 12 floats (48 bytes, resampleShader
+ * `false`) without perspective, 16 floats (64 bytes, the `true` variant,
+ * `p3.xy` = k) when `geometry.perspective` is present. The length IS the
+ * variant: resamplePass picks the pipeline from it. k comes only from
+ * perspective.ts's perspectiveK, against the ORIENTED dims of `srcWidth` ×
+ * `srcHeight` (k is in 1/px, so a preview-scale source and the full-res
+ * export get the same normalized mapping).
+ */
+export function resampleUniformData(
+  geometry: PlanGeometry | undefined,
+  lens: PlanLens | undefined,
+  srcWidth: number,
+  srcHeight: number
+): Float32Array {
+  const perspective = geometry?.perspective;
+  const data = new Float32Array(perspective ? 16 : 12);
+  data[0] = geometry?.crop.x ?? 0;
+  data[1] = geometry?.crop.y ?? 0;
+  data[2] = srcWidth;
+  data[3] = srcHeight;
+  data[4] = geometry?.angleRad ?? 0;
+  data[5] = lens ? LENS_DISTORTION_STRENGTH * (lens.distortion / 100) : 0;
+  data[6] = lens ? LENS_CA_STRENGTH * (lens.caRed / 100) : 0;
+  data[7] = lens ? LENS_CA_STRENGTH * (lens.caBlue / 100) : 0;
+  data[8] = lens ? lens.vignette / 100 : 0;
+  data[9] = geometry?.orientation.quarterTurns ?? 0;
+  data[10] = geometry?.orientation.flipH ? 1 : 0;
+  if (geometry && perspective) {
+    const od = orientedDims(srcWidth, srcHeight, geometry.orientation);
+    const [kx, ky] = perspectiveK(perspective, od.width, od.height);
+    data[12] = kx;
+    data[13] = ky;
+  }
+  return data;
+}
+
+/** Whether a packed resample uniform selects the perspective variant (see resampleUniformData). */
+export function isPerspectiveResampleUniform(data: Float32Array): boolean {
+  return data.length === 16;
+}
 
 /**
  * SHA-256 hex digest via the Web Crypto API (available in both the render
@@ -1202,6 +1313,12 @@ export interface RendererStats {
   execStepCount: number;
   /** rgba16float step output textures currently held. */
   stepTextureCount: number;
+  /** Whether the perspective resample pipeline (resampleShader(true)) has been created — false for as long as no plan carried perspective. */
+  resamplePerspectivePipelineCreated: boolean;
+  /** Resample (geometry+lens) passes recorded so far, both variants, every consumer (preview, export, cut-point capture, thumbnails). */
+  resamplePassesRecorded: number;
+  /** The most resample passes any single command encoder has recorded — 1 while every chain re-reads the decoded image exactly once (docs/spec/perspective.md item 6). */
+  resamplePassesMaxPerEncoder: number;
 }
 
 export class GraphRenderer {
@@ -1209,6 +1326,9 @@ export class GraphRenderer {
   // --- live-resource counters (diagnostics only, see RendererStats above) ---
   private buffersCreated = 0;
   private buffersDestroyed = 0;
+  private resamplePassesRecorded = 0;
+  private resamplePassesMaxPerEncoder = 0;
+  private resamplePassesByEncoder = new WeakMap<GPUCommandEncoder, number>();
   private texturesCreated = 0;
   private texturesDestroyed = 0;
   private stepTextures: GPUTexture[] = [];
@@ -1288,10 +1408,16 @@ export class GraphRenderer {
   private resampleUniform: GPUBuffer | null = null;
   /** Profile knot tables uniform (binding 3 of the resample pass); present whenever the resample pass runs. */
   private resampleProfileUniform: GPUBuffer | null = null;
+  /** The pipeline the preview's resample pass uses this plan (set with resampleUniform by applyGraph via resamplePass). */
+  private resampleActivePipeline: GPURenderPipeline | null = null;
   private resamplePipelineCache: GPURenderPipeline | null = null;
+  /** Perspective variant (resampleShader(true)) — created lazily, only when a plan carries perspective. */
+  private resamplePerspectivePipelineCache: GPURenderPipeline | null = null;
   private resampleSamplerCache: GPUSampler | null = null;
   /** Export-only encode pipelines, keyed by shader id ('encode/srgb' | 'encode/p3'); the preview's own pipelines are separate fixed fields above. */
   private exportEncodePipelines = new Map<string, GPURenderPipeline>();
+  /** 16-bit export twin of exportEncodePipelines: SAME shader strings, rgba16float target ('encode16/srgb' | 'encode16/p3'). */
+  private exportEncode16Pipelines = new Map<string, GPURenderPipeline>();
   /** Compiled once, shared by stats() and statsCrop() (verify-only). */
   private histogramPipelineCache: GPUComputePipeline | null = null;
   /** Compiled once, shared by scopeSamples(). */
@@ -1305,6 +1431,10 @@ export class GraphRenderer {
 
   /** Viewer-only display mode; readbacks/export always use the color encode. */
   viewMode: 'color' | 'grayscale' = 'color';
+  /** Viewer-only soft proof (softProof.ts), canvas only like viewMode; null leaves the canvas pipelines above untouched. */
+  proof: ProofView | null = null;
+  /** Soft proof pipelines, compiled on first use, keyed by shader id. */
+  private proofPipelines = new Map<string, GPURenderPipeline>();
 
   private constructor(
     private readonly device: GPUDevice,
@@ -1383,6 +1513,9 @@ export class GraphRenderer {
       exportEncodePipelineCacheSize: this.exportEncodePipelines.size,
       execStepCount: this.steps.length,
       stepTextureCount: this.stepTextures.length,
+      resamplePerspectivePipelineCreated: this.resamplePerspectivePipelineCache !== null,
+      resamplePassesRecorded: this.resamplePassesRecorded,
+      resamplePassesMaxPerEncoder: this.resamplePassesMaxPerEncoder,
     };
   }
 
@@ -2137,32 +2270,58 @@ export class GraphRenderer {
     }
   }
 
-  /** Pipeline for the resample (geometry+lens) pass — compiled once, shared by every consumer. */
-  private resamplePipeline(): GPURenderPipeline {
-    if (!this.resamplePipelineCache) {
-      const module = this.device.createShaderModule({ code: RESAMPLE_SHADER });
-      void assertShaderCompiles(module, 'resample');
-      this.resamplePipelineCache = this.device.createRenderPipeline({
-        layout: 'auto',
-        vertex: { module, entryPoint: 'vs' },
-        fragment: { module, entryPoint: 'fs', targets: [{ format: 'rgba16float' }] },
-      });
-    }
-    return this.resamplePipelineCache;
+  /**
+   * Pipeline for the resample (geometry+lens) pass, per variant — each
+   * compiled once on first use and shared by every consumer. The
+   * perspective variant is only ever created when a plan carries
+   * `geometry.perspective` (see rendererStats().resamplePerspectivePipelineCreated).
+   */
+  private resamplePipeline(perspective: boolean): GPURenderPipeline {
+    const cached = perspective ? this.resamplePerspectivePipelineCache : this.resamplePipelineCache;
+    if (cached) return cached;
+    const module = this.device.createShaderModule({ code: resampleShader(perspective) });
+    void assertShaderCompiles(module, perspective ? 'resample/perspective' : 'resample');
+    const pipeline = this.device.createRenderPipeline({
+      layout: 'auto',
+      vertex: { module, entryPoint: 'vs' },
+      fragment: { module, entryPoint: 'fs', targets: [{ format: 'rgba16float' }] },
+    });
+    if (perspective) this.resamplePerspectivePipelineCache = pipeline;
+    else this.resamplePipelineCache = pipeline;
+    return pipeline;
+  }
+
+  /**
+   * The ONE place that selects a resample pass's variant: packs the uniform
+   * (resampleUniformData — 48 bytes, or 64 with perspective), creates and
+   * fills its buffer, and picks the matching pipeline. Used by every
+   * resample call site (preview applyGraph, recordExportChain,
+   * captureCutPointPixels); the caller owns (and destroys) the buffer.
+   */
+  private resamplePass(
+    geometry: PlanGeometry | undefined,
+    lens: PlanLens | undefined,
+    srcWidth: number,
+    srcHeight: number
+  ): { pipeline: GPURenderPipeline; uniform: GPUBuffer } {
+    const data = resampleUniformData(geometry, lens, srcWidth, srcHeight);
+    const uniform = this.createBuffer({ size: data.byteLength, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+    this.device.queue.writeBuffer(uniform, 0, data);
+    return { pipeline: this.resamplePipeline(isPerspectiveResampleUniform(data)), uniform };
   }
 
   /**
    * Export-only encode pipeline for `colorSpace`, compiled once per id and
-   * cached under it ('encode/srgb' | 'encode/p3') — used ONLY by
+   * cached under it ('encode/srgb' | 'encode/p3' | 'encode/adobergb') — used ONLY by
    * renderToPixels. The preview/readback paths (render, withEncodedPixels and
    * everything built on it) keep using the fixed `readbackEncodePipeline` /
    * canvas pipelines untouched, so this cache can never affect their output.
    */
   private exportEncodePipeline(colorSpace: ExportColorSpace): GPURenderPipeline {
-    const shaderId = colorSpace === 'p3' ? 'encode/p3' : 'encode/srgb';
+    const shaderId = `encode/${colorSpace}`;
     let pipeline = this.exportEncodePipelines.get(shaderId);
     if (!pipeline) {
-      const module = this.device.createShaderModule({ code: colorSpace === 'p3' ? ENCODE_SHADER_P3 : ENCODE_SHADER });
+      const module = this.device.createShaderModule({ code: exportEncodeShader(colorSpace) });
       void assertShaderCompiles(module, shaderId);
       pipeline = this.device.createRenderPipeline({
         layout: 'auto',
@@ -2170,6 +2329,46 @@ export class GraphRenderer {
         fragment: { module, entryPoint: 'fs', targets: [{ format: 'rgba8unorm' }] },
       });
       this.exportEncodePipelines.set(shaderId, pipeline);
+    }
+    return pipeline;
+  }
+
+  /**
+   * 16-bit export encode pipeline (renderToPixels16): the very same
+   * exportEncodeShader strings as exportEncodePipeline — same matrix, same
+   * clamp (the gamut clip), same exact curve — compiled for
+   * an rgba16float target instead of rgba8unorm, so the 16-bit exit never
+   * passes through 8 bits. Separate cache so exportEncodePipelineCacheSize and
+   * the 8-bit pipelines stay exactly as they were.
+   */
+  private exportEncode16Pipeline(colorSpace: ExportColorSpace): GPURenderPipeline {
+    const shaderId = `encode16/${colorSpace}`;
+    let pipeline = this.exportEncode16Pipelines.get(shaderId);
+    if (!pipeline) {
+      const module = this.device.createShaderModule({ code: exportEncodeShader(colorSpace) });
+      void assertShaderCompiles(module, shaderId);
+      pipeline = this.device.createRenderPipeline({
+        layout: 'auto',
+        vertex: { module, entryPoint: 'vs' },
+        fragment: { module, entryPoint: 'fs', targets: [{ format: 'rgba16float' }] },
+      });
+      this.exportEncode16Pipelines.set(shaderId, pipeline);
+    }
+    return pipeline;
+  }
+
+  private proofPipeline(proof: ProofView, entryPoint: 'fs' | 'fsReadback', format: GPUTextureFormat): GPURenderPipeline {
+    const shaderId = `proof/${proof.space}/${proof.gamutWarning ? 'warn' : 'plain'}/${entryPoint}`;
+    let pipeline = this.proofPipelines.get(shaderId);
+    if (!pipeline) {
+      const module = this.device.createShaderModule({ code: FULLSCREEN_VS + softProofShader(proof) });
+      void assertShaderCompiles(module, shaderId);
+      pipeline = this.device.createRenderPipeline({
+        layout: 'auto',
+        vertex: { module, entryPoint: 'vs' },
+        fragment: { module, entryPoint, targets: [{ format }] },
+      });
+      this.proofPipelines.set(shaderId, pipeline);
     }
     return pipeline;
   }
@@ -2185,28 +2384,6 @@ export class GraphRenderer {
     return this.resampleSamplerCache;
   }
 
-  /** Packs geometry (or its identity default) + lens (or its identity default) into one uniform. */
-  private resampleUniformData(
-    geometry: PlanGeometry | undefined,
-    lens: PlanLens | undefined,
-    srcWidth: number,
-    srcHeight: number
-  ): Float32Array {
-    const data = new Float32Array(12);
-    data[0] = geometry?.crop.x ?? 0;
-    data[1] = geometry?.crop.y ?? 0;
-    data[2] = srcWidth;
-    data[3] = srcHeight;
-    data[4] = geometry?.angleRad ?? 0;
-    data[5] = lens ? LENS_DISTORTION_STRENGTH * (lens.distortion / 100) : 0;
-    data[6] = lens ? LENS_CA_STRENGTH * (lens.caRed / 100) : 0;
-    data[7] = lens ? LENS_CA_STRENGTH * (lens.caBlue / 100) : 0;
-    data[8] = lens ? lens.vignette / 100 : 0;
-    data[9] = geometry?.orientation.quarterTurns ?? 0;
-    data[10] = geometry?.orientation.flipH ? 1 : 0;
-    return data;
-  }
-
   /** True when the embedded profile should actually run for this plan (toggle on AND image carries splines). */
   private static profileActive(lens: PlanLens | undefined, profile: LensProfile | undefined): boolean {
     return !!(lens?.profile?.enabled && profile);
@@ -2219,7 +2396,7 @@ export class GraphRenderer {
   }
 
   /**
-   * Pack the LensProfile uniform (see the RESAMPLE_SHADER struct): 72 floats =
+   * Pack the LensProfile uniform (see resampleShader's struct): 72 floats =
    * hdr(4) + cfg(4) + 4 knot tables × 16. All-zero (the profile-inactive case)
    * means hdr.x/z/w = 0, so every spline factor collapses to 1 — the pass runs
    * only for geometry/manual and stays bit-exact. `orientW/H` are the ORIENTED
@@ -2556,15 +2733,9 @@ export class GraphRenderer {
         });
       }
       this.destroyBuffer(this.resampleUniform);
-      this.resampleUniform = this.createBuffer({
-        size: 48,
-        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-      });
-      this.device.queue.writeBuffer(
-        this.resampleUniform,
-        0,
-        this.resampleUniformData(plan.geometry, plan.lens, this.srcWidth, this.srcHeight)
-      );
+      const resample = this.resamplePass(plan.geometry, plan.lens, this.srcWidth, this.srcHeight);
+      this.resampleUniform = resample.uniform;
+      this.resampleActivePipeline = resample.pipeline;
       const orient = plan.geometry?.orientation ?? { quarterTurns: 0 as const, flipH: false };
       const od = orientedDims(this.srcWidth, this.srcHeight, orient);
       this.destroyBuffer(this.resampleProfileUniform);
@@ -2582,6 +2753,7 @@ export class GraphRenderer {
       this.baseTexture = null;
       this.destroyBuffer(this.resampleUniform);
       this.resampleUniform = null;
+      this.resampleActivePipeline = null;
       this.destroyBuffer(this.resampleProfileUniform);
       this.resampleProfileUniform = null;
     }
@@ -2617,6 +2789,12 @@ export class GraphRenderer {
     pass.setBindGroup(0, this.device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries }));
     pass.draw(3);
     pass.end();
+    if (pipeline === this.resamplePipelineCache || pipeline === this.resamplePerspectivePipelineCache) {
+      const n = (this.resamplePassesByEncoder.get(encoder) ?? 0) + 1;
+      this.resamplePassesByEncoder.set(encoder, n);
+      this.resamplePassesRecorded++;
+      this.resamplePassesMaxPerEncoder = Math.max(this.resamplePassesMaxPerEncoder, n);
+    }
   }
 
   /**
@@ -2782,7 +2960,7 @@ export class GraphRenderer {
   private effectiveSourceView(encoder: GPUCommandEncoder): GPUTextureView {
     if (!this.planGeometry && !this.lensActive) return this.source!.createView();
     const target = this.baseTexture!.createView();
-    this.addPass(encoder, target, this.resamplePipeline(), [
+    this.addPass(encoder, target, this.resampleActivePipeline!, [
       { binding: 0, resource: this.source!.createView() },
       { binding: 1, resource: this.resampleSampler() },
       { binding: 2, resource: { buffer: this.resampleUniform! } },
@@ -2817,7 +2995,8 @@ export class GraphRenderer {
    * MASK_OVERLAY_ENCODE_SHADER's doc comment): when a valid step index, the
    * canvas shows that step's own mask value composited as a red overlay
    * instead of the plain color/grayscale exit; null/undefined/out-of-range
-   * falls back to the normal exit. Never affects readbacks, stats, scopes,
+   * falls back to the normal exit. The overlay and the grayscale view win over
+   * a soft proof (`proof`): each answers another question. Never affects readbacks, stats, scopes,
    * or export — those all call addChainPasses/withEncodedPixels directly.
    */
   render(overlayMaskStepIndex?: number | null): void {
@@ -2837,24 +3016,22 @@ export class GraphRenderer {
         { binding: 1, resource: maskView },
       ]);
     } else {
-      const pipeline = this.viewMode === 'grayscale' ? this.canvasGrayscalePipeline : this.canvasEncodePipeline;
+      const pipeline =
+        this.viewMode === 'grayscale'
+          ? this.canvasGrayscalePipeline
+          : this.proof
+            ? this.proofPipeline(this.proof, 'fs', this.canvasFormat)
+            : this.canvasEncodePipeline;
       this.addPass(encoder, canvasView, pipeline, [{ binding: 0, resource: linear }]);
     }
     this.device.queue.submit([encoder.finish()]);
   }
 
   /**
-   * Run the chain over an arbitrary image (e.g. the full-resolution decode
-   * for export) and return tightly-packed RGBA8 pixels display-encoded in
-   * `colorSpace` (default 'srgb'; the canvas preview always stays sRGB —
-   * only this export path selects the P3 variant). Independent of the
-   * preview state; all GPU resources are transient.
+   * Export source upload shared by renderToPixels and renderToPixels16: the
+   * full-resolution decode as an rgba16float texture (caller owns/destroys it).
    */
-  async renderToPixels(
-    image: PreparedImage,
-    plan: RenderPlan,
-    colorSpace: ExportColorSpace = 'srgb'
-  ): Promise<{ data: Uint8ClampedArray<ArrayBuffer>; width: number; height: number }> {
+  private uploadExportSource(image: PreparedImage): GPUTexture {
     const { device } = this;
     const { data, width: srcWidth, height: srcHeight } = image;
     const source = this.createTexture({
@@ -2868,6 +3045,91 @@ export class GraphRenderer {
       srcWidth,
       srcHeight,
     ]);
+    return source;
+  }
+
+  /**
+   * Record the export chain (resample when geometry/lens is active, then the
+   * plan's steps) over `source` into `encoder`; returns the view holding the
+   * final LINEAR result. Shared verbatim by renderToPixels and
+   * renderToPixels16 so both exits encode the very same pixels; every
+   * texture/buffer it allocates goes through `makeTarget`/`tempBuffers`, so
+   * the caller's finally frees them.
+   */
+  private recordExportChain(
+    encoder: GPUCommandEncoder,
+    image: PreparedImage,
+    plan: RenderPlan,
+    source: GPUTexture,
+    steps: ExecStep[],
+    makeTarget: (format: GPUTextureFormat, usage: number) => GPUTexture,
+    tempBuffers: GPUBuffer[]
+  ): GPUTextureView {
+    const { device } = this;
+    const { width: srcWidth, height: srcHeight } = image;
+    let baseView = source.createView();
+    // Export uses the PASSED image's profile (this is a stateless render over
+    // `image`, independent of the preview's setImage()).
+    const lensActive = GraphRenderer.lensActiveFor(plan.lens, image.profile);
+    if (plan.geometry || lensActive) {
+      const base = makeTarget('rgba16float', GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT);
+      const { pipeline: resamplePipeline, uniform } = this.resamplePass(plan.geometry, plan.lens, srcWidth, srcHeight);
+      tempBuffers.push(uniform);
+      const orient = plan.geometry?.orientation ?? { quarterTurns: 0 as const, flipH: false };
+      const od = orientedDims(srcWidth, srcHeight, orient);
+      const profileUniform = this.createBuffer({
+        size: (8 + 4 * LENS_PROFILE_KNOT_CAP) * 4,
+        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+      });
+      tempBuffers.push(profileUniform);
+      device.queue.writeBuffer(
+        profileUniform,
+        0,
+        GraphRenderer.profileUniformData(plan.lens, image.profile, od.width, od.height)
+      );
+      this.addPass(encoder, base.createView(), resamplePipeline, [
+        { binding: 0, resource: source.createView() },
+        { binding: 1, resource: this.resampleSampler() },
+        { binding: 2, resource: { buffer: uniform } },
+        { binding: 3, resource: { buffer: profileUniform } },
+      ]);
+      baseView = base.createView();
+    }
+    const stepTextures = plan.steps.map(() =>
+      makeTarget('rgba16float', GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT)
+    );
+    const scratch = steps.some((s) => s.phases.length > 1)
+      ? makeTarget('rgba16float', GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT)
+      : null;
+    const linear = GraphRenderer.recordSteps(
+      this.addPass.bind(this),
+      this.addComputePass.bind(this),
+      steps,
+      plan.output,
+      baseView,
+      stepTextures,
+      scratch,
+      encoder,
+      this.resampleSampler()
+    );
+    return linear;
+  }
+
+  /**
+   * Run the chain over an arbitrary image (e.g. the full-resolution decode
+   * for export) and return tightly-packed RGBA8 pixels display-encoded in
+   * `colorSpace` (default 'srgb'; the canvas preview always stays sRGB —
+   * only this export path selects the P3 or AdobeRGB variant). Independent of the
+   * preview state; all GPU resources are transient.
+   */
+  async renderToPixels(
+    image: PreparedImage,
+    plan: RenderPlan,
+    colorSpace: ExportColorSpace = 'srgb'
+  ): Promise<{ data: Uint8ClampedArray<ArrayBuffer>; width: number; height: number }> {
+    const { device } = this;
+    const { width: srcWidth, height: srcHeight } = image;
+    const source = this.uploadExportSource(image);
     // Output dims: the crop rectangle at THIS image's resolution when
     // geometry is active (so a full-res export crops at full-res dims, same
     // normalized fraction as the preview) — else the source dims, unchanged.
@@ -2888,52 +3150,7 @@ export class GraphRenderer {
     const steps = this.resolveSteps(plan, width, height);
     try {
       const encoder = device.createCommandEncoder();
-      let baseView = source.createView();
-      // Export uses the PASSED image's profile (this is a stateless render over
-      // `image`, independent of the preview's setImage()).
-      const lensActive = GraphRenderer.lensActiveFor(plan.lens, image.profile);
-      if (plan.geometry || lensActive) {
-        const base = makeTarget('rgba16float', GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT);
-        const uniform = this.createBuffer({ size: 48, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
-        tempBuffers.push(uniform);
-        device.queue.writeBuffer(uniform, 0, this.resampleUniformData(plan.geometry, plan.lens, srcWidth, srcHeight));
-        const orient = plan.geometry?.orientation ?? { quarterTurns: 0 as const, flipH: false };
-        const od = orientedDims(srcWidth, srcHeight, orient);
-        const profileUniform = this.createBuffer({
-          size: (8 + 4 * LENS_PROFILE_KNOT_CAP) * 4,
-          usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-        });
-        tempBuffers.push(profileUniform);
-        device.queue.writeBuffer(
-          profileUniform,
-          0,
-          GraphRenderer.profileUniformData(plan.lens, image.profile, od.width, od.height)
-        );
-        this.addPass(encoder, base.createView(), this.resamplePipeline(), [
-          { binding: 0, resource: source.createView() },
-          { binding: 1, resource: this.resampleSampler() },
-          { binding: 2, resource: { buffer: uniform } },
-          { binding: 3, resource: { buffer: profileUniform } },
-        ]);
-        baseView = base.createView();
-      }
-      const stepTextures = plan.steps.map(() =>
-        makeTarget('rgba16float', GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT)
-      );
-      const scratch = steps.some((s) => s.phases.length > 1)
-        ? makeTarget('rgba16float', GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT)
-        : null;
-      const linear = GraphRenderer.recordSteps(
-        this.addPass.bind(this),
-        this.addComputePass.bind(this),
-        steps,
-        plan.output,
-        baseView,
-        stepTextures,
-        scratch,
-        encoder,
-        this.resampleSampler()
-      );
+      const linear = this.recordExportChain(encoder, image, plan, source, steps, makeTarget, tempBuffers);
       const target = makeTarget('rgba8unorm', GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC);
       const bytesPerRow = Math.ceil((width * 4) / 256) * 256;
       const buffer = this.createBuffer({
@@ -2956,6 +3173,129 @@ export class GraphRenderer {
         out.set(padded.subarray(y * bytesPerRow, y * bytesPerRow + width * 4), y * width * 4);
       }
       buffer.unmap();
+      return { data: out, width, height };
+    } finally {
+      for (const t of temps) this.destroyTexture(t);
+      for (const b of tempBuffers) this.destroyBuffer(b);
+      this.destroySteps(steps);
+    }
+  }
+
+  /**
+   * 16-bit export readback (docs/spec/features-next-2.md §G 2–5): the same
+   * plan at the same size with the same output encode as renderToPixels
+   * (same upload, recordExportChain, and the same encode shader strings for
+   * `colorSpace`), but the encode pass writes rgba16float and the result is
+   * read back as half floats and quantized to round(clamp(x, 0, 1) × 65535)
+   * — never through 8 bits. renderToPixels adds no dithering at its exit
+   * (rgba8unorm's own round-to-nearest is the only quantization), so this
+   * path adds none either: the half-float encode already carries ~11 bits
+   * near white, and dithering would break the "round to 8-bit equals the
+   * 8-bit export" property.
+   *
+   * Returns tightly packed RGB (3 channels, no alpha). The readback runs in
+   * bands of whole rows through ONE reused MAP_READ buffer of at most
+   * `maxBandBytes` (default READBACK16_MAX_BAND_BYTES; 256-aligned rows), each
+   * band converted straight into the result, so peak CPU memory is about one
+   * band plus the result. The chain's own textures are freed right after the
+   * encode is submitted (destroy() waits for submitted work), leaving only
+   * the encoded target alive during the readback. Every stage — allocation
+   * (out-of-memory / validation error scopes), mapping, conversion — rejects
+   * on failure, and the finally frees every temporary texture and buffer.
+   *
+   * `faultAtBand` is verify-only fault injection: throw after mapping that
+   * band, to prove the cleanup path (scripts/verify-readback16.mjs).
+   */
+  async renderToPixels16(
+    image: PreparedImage,
+    plan: RenderPlan,
+    colorSpace: ExportColorSpace = 'srgb',
+    opts: { maxBandBytes?: number; faultAtBand?: number } = {}
+  ): Promise<{ data: Uint16Array<ArrayBuffer>; width: number; height: number }> {
+    const { device } = this;
+    const { width, height } = GraphRenderer.baseDims(plan, image.width, image.height);
+    // validates the size and the band cap BEFORE anything is allocated
+    const bands = planBands(width, height, opts.maxBandBytes);
+    let temps: GPUTexture[] = [];
+    const tempBuffers: GPUBuffer[] = [];
+    let steps: ExecStep[] = [];
+    const makeTarget = (format: GPUTextureFormat, usage: number) => {
+      const t = this.createTexture({ size: [width, height], format, usage });
+      temps.push(t);
+      return t;
+    };
+    // Synchronous GPU work inside one pair of error scopes, popped right
+    // away: no await happens between push and pop, so no other request's
+    // calls can land in these scopes.
+    const guarded = async (stage: string, work: () => void) => {
+      device.pushErrorScope('out-of-memory');
+      device.pushErrorScope('validation');
+      let failure: { error: unknown } | null = null;
+      try {
+        work();
+      } catch (error) {
+        failure = { error };
+      }
+      // always pop both scopes, even when `work` threw
+      const [validation, oom] = await Promise.all([device.popErrorScope(), device.popErrorScope()]);
+      if (failure) throw failure.error;
+      const err = oom ?? validation;
+      if (err) throw new Error(`renderToPixels16 (${stage}): ${err.message}`);
+    };
+    try {
+      let target!: GPUTexture;
+      await guarded('render', () => {
+        const source = this.uploadExportSource(image);
+        temps.push(source);
+        steps = this.resolveSteps(plan, width, height);
+        const encoder = device.createCommandEncoder();
+        const linear = this.recordExportChain(encoder, image, plan, source, steps, makeTarget, tempBuffers);
+        target = makeTarget('rgba16float', GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC);
+        this.addPass(encoder, target.createView(), this.exportEncode16Pipeline(colorSpace), [
+          { binding: 0, resource: linear },
+        ]);
+        device.queue.submit([encoder.finish()]);
+      });
+      // Only the encoded target is needed from here on.
+      for (const t of temps) if (t !== target) this.destroyTexture(t);
+      temps = [target];
+      for (const b of tempBuffers.splice(0)) this.destroyBuffer(b);
+      this.destroySteps(steps);
+      steps = [];
+
+      let buffer!: GPUBuffer;
+      await guarded('readback buffer', () => {
+        buffer = this.createBuffer({ size: bands.bufferSize, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+        tempBuffers.push(buffer);
+      });
+      const out = new Uint16Array(width * height * 3);
+      const rowHalves = bands.bytesPerRow / 2;
+      for (const [index, band] of bands.bands.entries()) {
+        const size = bands.bytesPerRow * band.rows;
+        await guarded('band copy', () => {
+          const encoder = device.createCommandEncoder();
+          encoder.copyTextureToBuffer(
+            { texture: target, origin: [0, band.y, 0] },
+            { buffer, bytesPerRow: bands.bytesPerRow, rowsPerImage: band.rows },
+            [width, band.rows]
+          );
+          device.queue.submit([encoder.finish()]);
+        });
+        await buffer.mapAsync(GPUMapMode.READ, 0, size);
+        try {
+          if (index === opts.faultAtBand) throw new Error(`renderToPixels16: injected fault at band ${index}`);
+          convertHalfRowsToRgb16(
+            new Uint16Array(buffer.getMappedRange(0, size)),
+            rowHalves,
+            width,
+            band.rows,
+            out,
+            band.y * width * 3
+          );
+        } finally {
+          buffer.unmap();
+        }
+      }
       return { data: out, width, height };
     } finally {
       for (const t of temps) this.destroyTexture(t);
@@ -3010,9 +3350,8 @@ export class GraphRenderer {
       const lensActive = GraphRenderer.lensActiveFor(plan.lens, image.profile);
       if (plan.geometry || lensActive) {
         const base = makeTarget('rgba16float', GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT);
-        const uniform = this.createBuffer({ size: 48, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+        const { pipeline: resamplePipeline, uniform } = this.resamplePass(plan.geometry, plan.lens, srcWidth, srcHeight);
         tempBuffers.push(uniform);
-        device.queue.writeBuffer(uniform, 0, this.resampleUniformData(plan.geometry, plan.lens, srcWidth, srcHeight));
         const orient = plan.geometry?.orientation ?? { quarterTurns: 0 as const, flipH: false };
         const od = orientedDims(srcWidth, srcHeight, orient);
         const profileUniform = this.createBuffer({
@@ -3025,7 +3364,7 @@ export class GraphRenderer {
           0,
           GraphRenderer.profileUniformData(plan.lens, image.profile, od.width, od.height)
         );
-        this.addPass(encoder, base.createView(), this.resamplePipeline(), [
+        this.addPass(encoder, base.createView(), resamplePipeline, [
           { binding: 0, resource: source.createView() },
           { binding: 1, resource: this.resampleSampler() },
           { binding: 2, resource: { buffer: uniform } },
@@ -3086,7 +3425,8 @@ export class GraphRenderer {
    * that always frees both, success or failure.
    */
   private async withEncodedPixels<T>(
-    use: (px: Uint8Array, bytesPerRow: number, width: number, height: number) => T
+    use: (px: Uint8Array, bytesPerRow: number, width: number, height: number) => T,
+    encodePipeline = this.readbackEncodePipeline
   ): Promise<T | null> {
     await this.graphReady;
     if (!this.source) return null;
@@ -3104,7 +3444,7 @@ export class GraphRenderer {
     try {
       const encoder = this.device.createCommandEncoder();
       const linear = this.addChainPasses(encoder);
-      this.addPass(encoder, target.createView(), this.readbackEncodePipeline, [{ binding: 0, resource: linear }]);
+      this.addPass(encoder, target.createView(), encodePipeline, [{ binding: 0, resource: linear }]);
       encoder.copyTextureToBuffer({ texture: target }, { buffer, bytesPerRow, rowsPerImage: height }, [width, height]);
       this.device.queue.submit([encoder.finish()]);
       await buffer.mapAsync(GPUMapMode.READ);
@@ -3384,6 +3724,23 @@ export class GraphRenderer {
       }
       return out;
     });
+  }
+
+  /**
+   * Verify-only (scripts/verify-softproof.mjs): the whole output through the
+   * soft proof's `fsReadback` — RGB as an export in `space` stores it, alpha
+   * 255 where the warning paints the pixel. Same matrix, clip and out-of-gamut
+   * test as the canvas proof (one shader module), before its second clip to sRGB.
+   */
+  proofPixelsForVerify(space: ProofSpace): Promise<{ data: Uint8Array; width: number; height: number } | null> {
+    return this.withEncodedPixels(
+      (px, bytesPerRow, width, height) => {
+        const data = new Uint8Array(width * height * 4);
+        for (let y = 0; y < height; y++) data.set(px.subarray(y * bytesPerRow, y * bytesPerRow + width * 4), y * width * 4);
+        return { data, width, height };
+      },
+      this.proofPipeline({ space, gamutWarning: true }, 'fsReadback', 'rgba8unorm')
+    );
   }
 
   /**

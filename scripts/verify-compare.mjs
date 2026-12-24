@@ -59,12 +59,12 @@ try {
   await page.evaluate((p) => {
     void window.__openImageByPath(p);
   }, ARW_PATH);
-  await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', { timeout: 120_000 });
+  await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', null, { timeout: 120_000 });
 
   const compareState = () => page.evaluate(() => window.__debug.compareState());
   const mainMean = () => page.evaluate(() => window.__debug.readbackMean());
   const compareMean = () => page.evaluate(() => window.__debug.compareReadbackMean());
-  const isActive = (testid) => page.locator(`[data-testid="${testid}"]`).evaluate((el) => el.classList.contains('active'));
+  const isActive = (testid) => page.locator(`[data-testid="${testid}"]`).evaluate((el) => el.getAttribute('aria-pressed') === 'true');
 
   // -------------------------------------------------------------------
   console.log('verify-compare (1. toolbar toggle shows the compare pane, synced view transforms):');
@@ -72,7 +72,7 @@ try {
   check('compare pane is hidden (display:none) before toggling on', paneDisplayBefore === 'none', paneDisplayBefore);
 
   await page.locator('[data-testid="compare-toggle"]').click();
-  await page.waitForFunction(() => window.__debug.compareState().mode === true, { timeout: 5_000 });
+  await page.waitForFunction(() => window.__debug.compareState().mode === true, null, { timeout: 30_000 });
   check('toggle button sets compareMode', (await compareState()).mode, await compareState());
   check('the toolbar button shows active', await isActive('compare-toggle'), await isActive('compare-toggle'));
   const paneDisplayAfter = await page.locator('[data-testid="compare-pane"]').evaluate((el) => getComputedStyle(el).display);
@@ -223,12 +223,12 @@ try {
   // (LRC's own before/after key) — 'c' is now a crop alias instead (see
   // verify-crop.mjs), so this section drives 'y', not 'c'.
   await page.locator('[data-testid="compare-toggle"]').click(); // off (from Mode B testing above)
-  await page.waitForFunction(() => window.__debug.compareState().mode === false, { timeout: 5_000 });
+  await page.waitForFunction(() => window.__debug.compareState().mode === false, null, { timeout: 30_000 });
   await page.keyboard.press('y');
-  await page.waitForFunction(() => window.__debug.compareState().mode === true, { timeout: 5_000 });
+  await page.waitForFunction(() => window.__debug.compareState().mode === true, null, { timeout: 30_000 });
   check("'y' toggles compare mode ON", (await compareState()).mode, await compareState());
   await page.keyboard.press('y');
-  await page.waitForFunction(() => window.__debug.compareState().mode === false, { timeout: 5_000 });
+  await page.waitForFunction(() => window.__debug.compareState().mode === false, null, { timeout: 30_000 });
   check("'y' toggles compare mode OFF again", !(await compareState()).mode, await compareState());
 
   // isTextEntry guard: typing 'y' into a genuine text field must not toggle
@@ -241,9 +241,9 @@ try {
   await page.evaluate(() => window.__debug.selectNode(null));
 
   await page.locator('[data-testid="compare-toggle"]').click();
-  await page.waitForFunction(() => window.__debug.compareState().mode === true, { timeout: 5_000 });
+  await page.waitForFunction(() => window.__debug.compareState().mode === true, null, { timeout: 30_000 });
   await page.keyboard.press('Escape');
-  await page.waitForFunction(() => window.__debug.compareState().mode === false, { timeout: 5_000 });
+  await page.waitForFunction(() => window.__debug.compareState().mode === false, null, { timeout: 30_000 });
   check('Escape exits compare mode', !(await compareState()).mode, await compareState());
   const paneDisplayAfterEscape = await page.locator('[data-testid="compare-pane"]').evaluate((el) => getComputedStyle(el).display);
   check('the compare pane hides again after Escape', paneDisplayAfterEscape === 'none', paneDisplayAfterEscape);
@@ -251,7 +251,7 @@ try {
   // -------------------------------------------------------------------
   console.log('verify-compare (6. modal tools are mutually exclusive — one canvas tool at a time):');
   await page.locator('[data-testid="compare-toggle"]').click();
-  await page.waitForFunction(() => window.__debug.compareState().mode === true, { timeout: 5_000 });
+  await page.waitForFunction(() => window.__debug.compareState().mode === true, null, { timeout: 30_000 });
   await page.locator('[data-testid="crop-toggle"]').click();
   check('activating crop deactivates compare', !(await compareState()).mode && (await isActive('crop-toggle')), {
     compareMode: (await compareState()).mode,
@@ -263,7 +263,7 @@ try {
     crop: await isActive('crop-toggle'),
   });
   await page.locator('[data-testid="spots-toggle"]').click();
-  check('activating spots deactivates compare', (await page.locator('[data-testid="spots-toggle"]').evaluate((el) => el.classList.contains('active'))) && !(await compareState()).mode, {
+  check('activating spots deactivates compare', (await page.locator('[data-testid="spots-toggle"]').evaluate((el) => el.getAttribute('aria-pressed') === 'true')) && !(await compareState()).mode, {
     spots: await isActive('spots-toggle'),
     compareMode: (await compareState()).mode,
   });
@@ -273,7 +273,7 @@ try {
     spots: await isActive('spots-toggle'),
   });
   await page.keyboard.press('Escape');
-  await page.waitForFunction(() => window.__debug.compareState().mode === false, { timeout: 5_000 });
+  await page.waitForFunction(() => window.__debug.compareState().mode === false, null, { timeout: 30_000 });
 
   check('no page errors across the compare verify checks', pageErrors.length === 0, pageErrors);
 } finally {

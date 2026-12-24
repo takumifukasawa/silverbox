@@ -154,6 +154,33 @@ describe('computeLookConsensus', () => {
     expect(result.params.bw.enabled).toBe(true);
   });
 
+  it('effects.grainRoughness is a consensus field (medianed with the rest of effects)', () => {
+    const looks = [20, 22, 24, 26].map((grainRoughness) => makeLook({ effects: { grain: 30, grainRoughness } }));
+    const result = computeLookConsensus(looks);
+    const effects = result.reports.find((r) => r.family === 'effects')!;
+    expect(effects.fields.some((f) => f.label === 'effects.grainRoughness')).toBe(true);
+    expect(result.includes).toContain('effects');
+    expect(result.params.effects.grainRoughness).toBeCloseTo(23, 6);
+  });
+
+  it('parametric tone-curve sliders and splits are medianed with the curves family', () => {
+    const parametric = (darks: number, midtoneSplit: number) => ({ ...defaultDevelopParams().toneCurve.parametric, darks, midtoneSplit });
+    const looks = [parametric(20, 50), parametric(24, 52), parametric(30, 54)].map((p) => makeLook({ toneCurve: { parametric: p } }));
+    const result = computeLookConsensus(looks);
+    expect(result.includes).toContain('curves');
+    expect(result.params.toneCurve.parametric).toEqual(parametric(24, 52));
+    expect(formatConsensusReport(result.reports).some((l) => l.includes('toneCurve.parametric.darks') && l.includes('median +24'))).toBe(true);
+    // the untouched ones stay out of the printed report
+    expect(formatConsensusReport(result.reports).some((l) => l.includes('toneCurve.parametric.lights'))).toBe(false);
+  });
+
+  it('parametric sliders that disagree exclude the curves family, however well the point curves agree', () => {
+    const parametric = (v: number) => ({ ...defaultDevelopParams().toneCurve.parametric, highlights: v, lights: v, darks: v, shadows: v });
+    const result = computeLookConsensus([-100, 0, 100].map((v) => makeLook({ toneCurve: { parametric: parametric(v) } })));
+    expect(result.includes).not.toContain('curves');
+    expect(result.params.toneCurve).toEqual(defaultDevelopParams().toneCurve);
+  });
+
   it('throws on an empty input list', () => {
     expect(() => computeLookConsensus([])).toThrow();
   });

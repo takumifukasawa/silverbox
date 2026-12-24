@@ -14,6 +14,8 @@ import {
   type PanelLayout,
 } from '../../../shared/panelLayout';
 import { useAppStore } from '../store/appStore';
+import { useText } from '../i18n';
+import { Button } from './kit';
 
 /** Below this many px of pointer travel a press is a click, not a drag. */
 const DRAG_THRESHOLD = 3;
@@ -112,14 +114,15 @@ export function InspectorSplitter({
   width: number;
   onChange: PanelLayoutChange;
 }) {
+  const t = useText('shell');
   return (
     <div
-      className="panel-splitter panel-splitter--vertical"
+      className="panel-splitter--vertical"
       data-testid="inspector-splitter"
       role="separator"
       aria-orientation="vertical"
       aria-valuenow={width}
-      title="Drag to resize the Inspector (double-click to reset)"
+      title={t.resizeInspector}
       onPointerDown={(ev) => {
         const w0 = width;
         let last = w0;
@@ -148,6 +151,7 @@ export function NodeEditorBar({
   collapsed: boolean;
   onChange: PanelLayoutChange;
 }) {
+  const t = useText('shell');
   return (
     <div
       className="node-editor-bar"
@@ -155,7 +159,7 @@ export function NodeEditorBar({
       data-collapsed={collapsed ? 'true' : 'false'}
       role="separator"
       aria-orientation="horizontal"
-      title="Drag to resize the node graph (double-click to reset)"
+      title={t.resizeNodeEditor}
       onPointerDown={(ev) => {
         if ((ev.target as HTMLElement).closest('button')) return;
         // dragging a collapsed editor opens it from zero height
@@ -176,16 +180,14 @@ export function NodeEditorBar({
       }}
       onDoubleClick={() => onChange({ nodeEditorCollapsed: false, nodeEditorHeight: DEFAULT_PANEL_LAYOUT.nodeEditorHeight }, true)}
     >
-      <button
-        type="button"
-        className="node-editor-bar-toggle"
+      <Button
         data-testid="node-editor-toggle"
         aria-expanded={!collapsed}
-        title={collapsed ? 'Show the node graph' : 'Hide the node graph'}
+        tip={collapsed ? t.showNodesTip : t.hideNodesTip}
         onClick={() => onChange({ nodeEditorCollapsed: !collapsed }, true)}
       >
-        {collapsed ? '▸ Show nodes' : '▾ Hide nodes'}
-      </button>
+        {collapsed ? `▸ ${t.showNodes}` : `▾ ${t.hideNodes}`}
+      </Button>
       <span className="node-editor-bar-grip" aria-hidden="true" />
     </div>
   );

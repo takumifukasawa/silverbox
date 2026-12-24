@@ -1,14 +1,30 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useAppStore } from '../store/appStore';
 import {
   clampGeometry,
   defaultGeometryOrientation,
   defaultGeometryParams,
+  defaultGeometryPerspective,
+  isIdentityPerspective,
   GEOMETRY_MIN_CROP_SIZE,
   type GeometryCrop,
   type GeometryOrientation,
+  type GeometryParams,
+  type GeometryPerspective,
 } from '../engine/graph/graphDoc';
 import { clampMoveToRotatedFrame, constrainRectAlongPath, fitRotatedCrop } from '../engine/graph/cropFit';
+import {
+  clampMovePerspective,
+  constrainPerspectiveRectAlongPath,
+  fitPerspectiveCrop,
+  fitPerspectiveRatio,
+  flipPerspective,
+  refitPerspectiveCrop,
+  rotatePerspective90,
+  type PerspectiveGeometry,
+} from '../engine/graph/perspective';
+import { Button, IconButton, ParamRow, Select, type NumberChange, type ParamDef } from './kit';
+import { useText } from '../i18n';
 import type { ViewportState } from './useCanvasViewport';
 
 /** Corners + edges, clockwise from north-west (drag target ids double as CSS class suffixes). */
@@ -18,16 +34,43 @@ type HandleId = (typeof HANDLES)[number];
 /** The 4 corners get a rotate zone (LR-style: drag OUTSIDE the corner to straighten). */
 const ROTATE_CORNERS = ['nw', 'ne', 'se', 'sw'] as const;
 
-/** Aspect-ratio lock options (UI spec §item4): output-px width/height; 'free'/'original' are resolved dynamically. */
-const RATIO_OPTIONS: { key: string; label: string; ar: number | null }[] = [
-  { key: 'free', label: 'Free', ar: null },
-  { key: 'original', label: 'Original', ar: null },
-  { key: '1:1', label: '1:1', ar: 1 },
-  { key: '3:2', label: '3:2', ar: 3 / 2 },
-  { key: '2:3', label: '2:3', ar: 2 / 3 },
-  { key: '4:3', label: '4:3', ar: 4 / 3 },
-  { key: '16:9', label: '16:9', ar: 16 / 9 },
+/** Aspect-ratio lock options (UI spec §item4): output-px width/height; 'free'/'original' are resolved dynamically. A ratio's key is also its label. */
+const RATIO_OPTIONS: { key: string; ar: number | null }[] = [
+  { key: 'free', ar: null },
+  { key: 'original', ar: null },
+  { key: '1:1', ar: 1 },
+  { key: '3:2', ar: 3 / 2 },
+  { key: '2:3', ar: 2 / 3 },
+  { key: '4:3', ar: 4 / 3 },
+  { key: '16:9', ar: 16 / 9 },
 ];
+
+/** The straighten row, in the displayed (Lightroom) sign: + is clockwise. */
+const ANGLE_DEF: Omit<ParamDef, 'label'> = { min: -45, max: 45, step: 0.1, default: 0, unit: '°' };
+
+/** The keystone rows; the signs are the document's (docs/spec/perspective.md item 1). */
+const PERSPECTIVE_AXES: (keyof GeometryPerspective)[] = ['vertical', 'horizontal'];
+const PERSPECTIVE_DEF: Omit<ParamDef, 'label'> = { min: -100, max: 100, step: 1, default: 0 };
+
+/** A quarter turn: counter-clockwise, or its mirror image. */
+function RotateIcon({ clockwise = false }: { clockwise?: boolean }) {
+  return (
+    <svg
+      viewBox="0 0 10 10"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <g transform={clockwise ? 'matrix(-1 0 0 1 10 0)' : undefined}>
+        <path d="M2 3.2A3.8 3.8 0 1 1 1.3 6" />
+        <path d="M1.7 0.9v2.5h2.5" />
+      </g>
+    </svg>
+  );
+}
 
 /**
  * Caps a resize handle's driving axis/axes at the FIXED anchor edge(s)
@@ -190,6 +233,8 @@ interface Props {
   canvasHeight: number;
   /** Programmatic view setter (also flips to 'free'); drives the rotate-gesture auto-zoom. */
   setViewFree: (tx: number, ty: number, scale: number) => void;
+  /** Reports the control bar's height (px) — it changes when a narrow canvas wraps the bar's rows. */
+  onBarHeight: (height: number) => void;
 }
 
 /**
@@ -201,7 +246,8 @@ interface Props {
  * `canvasWidth`/`canvasHeight` here are the whole rotated frame, matching the
  * "crop is normalized against the rotated frame" contract in graphDoc.ts.
  */
-export function CropOverlay({ view, canvasWidth, canvasHeight, setViewFree }: Props) {
+export function CropOverlay({ view, canvasWidth, canvasHeight, setViewFree, onBarHeight }: Props) {
+  const t = useText('canvas');
   const graph = useAppStore((s) => s.graph);
   const setGeometry = useAppStore((s) => s.setGeometry);
   const toggleCropMode = useAppStore((s) => s.toggleCropMode);
@@ -209,6 +255,18 @@ export function CropOverlay({ view, canvasWidth, canvasHeight, setViewFree }: Pr
   const geometry = inputNode?.geometry ?? defaultGeometryParams();
   const { crop, angle } = geometry;
   const orientation = geometry.orientation ?? defaultGeometryOrientation();
+  const perspective = geometry.perspective ?? defaultGeometryPerspective();
+  // Every edit below keeps two paths: at zero perspective the angle-only math
+  // of cropFit.ts, unchanged; otherwise perspective.ts, which tests the crop
+  // against the keystoned photo outline.
+  const hasPerspective = !isIdentityPerspective(perspective);
+  const frameAt = (a: number, p: GeometryPerspective): PerspectiveGeometry => ({
+    W: canvasWidth,
+    H: canvasHeight,
+    angle: a,
+    vertical: p.vertical,
+    horizontal: p.horizontal,
+  });
 
   const [dragging, setDragging] = useState(false);
   /** True while a rotate-zone drag is in flight — swaps the thirds grid for the fine straighten grid (LR behavior). */
@@ -217,7 +275,33 @@ export function CropOverlay({ view, canvasWidth, canvasHeight, setViewFree }: Pr
   const dragRef = useRef<{ crop: GeometryCrop; startX: number; startY: number } | null>(null);
   const sessionRef = useRef<number | null>(null);
   const angleSessionRef = useRef<number | null>(null);
+  /** The geometry the current angle-field drag started from, for Escape (endAngleDrag), and whether the drag wrote one. */
+  const angleDragRef = useRef<{ start: GeometryParams; wrote: boolean } | null>(null);
+  /**
+   * The Vertical / Horizontal edit in progress: one drag, or a run of key
+   * steps on one row. The crop is always computed from `start`, so coming
+   * back to the start value brings the start crop back. `last` is the
+   * geometry the edit wrote (null = none yet), to notice an undo or another
+   * edit in the middle of a run of steps.
+   */
+  const perspectiveEditRef = useRef<{
+    axis: keyof GeometryPerspective;
+    start: GeometryParams;
+    key: string;
+    last: GeometryParams | null;
+  } | null>(null);
   const cropRectRef = useRef<HTMLDivElement>(null);
+  const barRef = useRef<HTMLDivElement>(null);
+
+  useLayoutEffect(() => {
+    const bar = barRef.current;
+    if (!bar) return;
+    const report = () => onBarHeight(bar.offsetHeight);
+    report();
+    const observer = new ResizeObserver(report);
+    observer.observe(bar);
+    return () => observer.disconnect();
+  }, [onBarHeight]);
 
   // Alt/center-resize UI legibility (round-7 UX pack G §1): the center dot
   // must show up BOTH while a resize drag with Alt held is in flight and
@@ -255,7 +339,7 @@ export function CropOverlay({ view, canvasWidth, canvasHeight, setViewFree }: Pr
 
   const commitCrop = (next: GeometryCrop) => {
     sessionRef.current ??= Date.now();
-    setGeometry({ crop: next, angle, orientation }, `geometry:${sessionRef.current}`);
+    setGeometry({ crop: next, angle, orientation, perspective }, `geometry:${sessionRef.current}`);
   };
 
   const beginDrag = (kind: 'move' | HandleId) => (ev: React.PointerEvent) => {
@@ -264,7 +348,11 @@ export function CropOverlay({ view, canvasWidth, canvasHeight, setViewFree }: Pr
     sessionRef.current = Date.now();
     setDragging(true);
     if (kind !== 'move') setResizeAltActive(ev.altKey);
-    dragRef.current = { crop, startX: ev.clientX, startY: ev.clientY };
+    // A crop that already shows void (a hand-written sidecar, a preset made on
+    // a photo of another shape) has no valid path to constrain: with
+    // perspective the drag starts from its re-fitted rect instead.
+    const crop0 = hasPerspective ? refitPerspectiveCrop(frameAt(angle, perspective), crop).crop : crop;
+    dragRef.current = { crop: crop0, startX: ev.clientX, startY: ev.clientY };
     const ar = arFor(ratioKey);
 
     const onMove = (e: PointerEvent) => {
@@ -352,6 +440,12 @@ export function CropOverlay({ view, canvasWidth, canvasHeight, setViewFree }: Pr
           }
         }
       }
+      if (hasPerspective && kind === 'move') {
+        // the nearest valid centre to the pointer's own proposal, so not
+        // clamped to [0,1] first (that would pick another point)
+        commitCrop(clampMovePerspective(frameAt(angle, perspective), { x, y, w, h }));
+        return;
+      }
       w = Math.min(1, Math.max(GEOMETRY_MIN_CROP_SIZE, w));
       h = Math.min(1, Math.max(GEOMETRY_MIN_CROP_SIZE, h));
       x = Math.min(Math.max(0, x), 1 - w);
@@ -362,7 +456,9 @@ export function CropOverlay({ view, canvasWidth, canvasHeight, setViewFree }: Pr
       // the tilted boundary (closed-form center clamp); resizes stop at it
       // (binary search along the drag path — exact, the valid set is convex).
       // See cropFit.ts. At angle 0 the clamps above are already exact.
-      if (angle !== 0) {
+      if (hasPerspective) {
+        ({ x, y, w, h } = constrainPerspectiveRectAlongPath(frameAt(angle, perspective), start.crop, { x, y, w, h }));
+      } else if (angle !== 0) {
         const constrained =
           kind === 'move'
             ? clampMoveToRotatedFrame({ W: canvasWidth, H: canvasHeight, crop: { x, y, w, h }, angle })
@@ -393,25 +489,74 @@ export function CropOverlay({ view, canvasWidth, canvasHeight, setViewFree }: Pr
   };
 
   /**
-   * Angle slider: keeps the SAME no-void invariant as the rotate gesture, so a
+   * Angle field: keeps the SAME no-void invariant as the rotate gesture, so a
    * cropped/straightened image can't develop void corners when you drag the
    * slider. Runs the shared anchor+fit (cropFit.ts) seeded from the CURRENT
    * rect+angle and writes crop+angle together — but with NO view compensation
    * (this isn't a screen-anchored gesture, so the viewport is left alone). The
-   * shrink is capped at scale 1, so the slider never GROWS the rect back;
+   * shrink is capped at scale 1, so the field never GROWS the rect back;
    * that's fine — reversibility is only promised for the drag gesture, which
-   * reseeds from a fixed drag-start rect.
+   * reseeds from a fixed drag-start rect. With perspective the seed is the
+   * same (the current rect); only the fit differs.
+   *
+   * Undo: a drag or a run of key steps is one entry; a typed value and a
+   * reset are each their own.
    */
-  const onAngleChange = (value: number) => {
-    angleSessionRef.current ??= Date.now();
-    const { crop: nextCrop } = fitRotatedCrop({
-      W: canvasWidth,
-      H: canvasHeight,
-      crop0: crop,
-      angle0: angle,
-      angle: value,
+  const onAngleChange = (value: number, how: NumberChange) => {
+    if (how === 'type' || how === 'reset') angleSessionRef.current = null;
+    else angleSessionRef.current ??= Date.now();
+    if (angleDragRef.current) angleDragRef.current.wrote = true;
+    const { crop: nextCrop } = hasPerspective
+      ? fitPerspectiveCrop({ start: frameAt(angle, perspective), crop0: crop, next: frameAt(value, perspective) })
+      : fitRotatedCrop({
+          W: canvasWidth,
+          H: canvasHeight,
+          crop0: crop,
+          angle0: angle,
+          angle: value,
+        });
+    const key = angleSessionRef.current === null ? null : `geometry:${angleSessionRef.current}`;
+    setGeometry({ crop: nextCrop, angle: value, orientation, perspective }, key);
+  };
+
+  // Escape puts the angle back by itself, but each step of the drag may have
+  // shrunk the crop (onAngleChange above): restore the whole geometry, in the
+  // drag's own undo entry.
+  const endAngleDrag = (end: 'commit' | 'cancel' | 'lost') => {
+    const drag = angleDragRef.current;
+    if (end === 'cancel' && drag?.wrote) setGeometry(drag.start, `geometry:${angleSessionRef.current}`);
+    angleDragRef.current = null;
+    angleSessionRef.current = null;
+  };
+
+  const currentGeometry = () => useAppStore.getState().graph.nodes.find((n) => n.kind === 'input')?.geometry ?? null;
+
+  /** Vertical / Horizontal: keep the subject under the crop's centre and shrink to the largest void-free size (perspective.ts). */
+  const onPerspectiveChange = (axis: keyof GeometryPerspective, value: number, how: NumberChange) => {
+    let edit = perspectiveEditRef.current;
+    if (how === 'type' || how === 'reset') {
+      edit = null;
+    } else if (!edit || edit.axis !== axis || (how === 'step' && edit.last !== geometry)) {
+      edit = { axis, start: geometry, key: `perspective:${Date.now()}`, last: null };
+    }
+    perspectiveEditRef.current = edit;
+    const start = edit?.start ?? geometry;
+    const startPerspective = start.perspective ?? defaultGeometryPerspective();
+    const nextPerspective = { ...startPerspective, [axis]: value };
+    const { crop: nextCrop } = fitPerspectiveCrop({
+      start: frameAt(start.angle, startPerspective),
+      crop0: start.crop,
+      next: frameAt(start.angle, nextPerspective),
     });
-    setGeometry({ crop: nextCrop, angle: value, orientation }, `geometry:${angleSessionRef.current}`);
+    setGeometry({ crop: nextCrop, angle: start.angle, orientation, perspective: nextPerspective }, edit?.key ?? null);
+    if (edit) edit.last = currentGeometry();
+  };
+
+  // As endAngleDrag: Escape restores the whole geometry in the drag's own undo entry.
+  const endPerspectiveDrag = (end: 'commit' | 'cancel' | 'lost') => {
+    const edit = perspectiveEditRef.current;
+    if (end === 'cancel' && edit?.last) setGeometry(edit.start, edit.key);
+    perspectiveEditRef.current = null;
   };
 
   /**
@@ -422,7 +567,7 @@ export function CropOverlay({ view, canvasWidth, canvasHeight, setViewFree }: Pr
    * contains void; dragging back toward the start angle reverses the zoom.
    *
    * Two coupled writes per pointer-move (batched into one undo entry via the
-   * shared `angleSessionRef` session key — same coalescing the slider uses):
+   * shared `angleSessionRef` session key — same coalescing the angle field uses):
    *  1. geometry: crop+angle from fitRotatedCrop (cropFit.ts) — the rect
    *     re-centers on the same source detail (perceived rect-center pivot,
    *     converting the shader's frame-center pivot) and auto-shrinks by the
@@ -467,14 +612,27 @@ export function CropOverlay({ view, canvasWidth, canvasHeight, setViewFree }: Pr
       const curPointerAngle = Math.atan2(e.clientY - centerY, e.clientX - centerX);
       const deltaDeg = -((curPointerAngle - startPointerAngle) * 180) / Math.PI;
       const nextAngle = Math.min(45, Math.max(-45, angle0 + deltaDeg));
-      const { crop: nextCrop, scale: s } = fitRotatedCrop({
-        W: canvasWidth,
-        H: canvasHeight,
-        crop0,
-        angle0,
-        angle: nextAngle,
-      });
-      setGeometry({ crop: nextCrop, angle: nextAngle, orientation }, sessionKey);
+      let nextCrop: GeometryCrop;
+      let s: number;
+      if (hasPerspective) {
+        nextCrop = fitPerspectiveCrop({
+          start: frameAt(angle0, perspective),
+          crop0,
+          next: frameAt(nextAngle, perspective),
+        }).crop;
+        // the two factors differ only where the minimum size changed the
+        // rect's shape; the larger one keeps the box inside its start box
+        s = Math.max(nextCrop.w / crop0.w, nextCrop.h / crop0.h);
+      } else {
+        ({ crop: nextCrop, scale: s } = fitRotatedCrop({
+          W: canvasWidth,
+          H: canvasHeight,
+          crop0,
+          angle0,
+          angle: nextAngle,
+        }));
+      }
+      setGeometry({ crop: nextCrop, angle: nextAngle, orientation, perspective }, sessionKey);
       // pin the rect's screen box: keep its center under screenC0, scale up
       // by 1/s so its screen size is unchanged
       const scaleNew = view0.scale / s;
@@ -497,6 +655,11 @@ export function CropOverlay({ view, canvasWidth, canvasHeight, setViewFree }: Pr
     setRatioKey(key);
     const ar = arFor(key);
     if (ar === null) return;
+    if (hasPerspective) {
+      const { crop: nextCrop } = fitPerspectiveRatio(frameAt(angle, perspective), crop, ar);
+      setGeometry({ crop: nextCrop, angle, orientation, perspective }, null);
+      return;
+    }
     const cx = crop.x + crop.w / 2;
     const cy = crop.y + crop.h / 2;
     const curAr = (crop.w * canvasWidth) / (crop.h * canvasHeight);
@@ -507,20 +670,54 @@ export function CropOverlay({ view, canvasWidth, canvasHeight, setViewFree }: Pr
     } else {
       h = (w * canvasWidth) / (ar * canvasHeight);
     }
-    const next = clampGeometry({ crop: { x: cx - w / 2, y: cy - h / 2, w, h }, angle, orientation });
+    const next = clampGeometry({ crop: { x: cx - w / 2, y: cy - h / 2, w, h }, angle, orientation, perspective });
     setGeometry(next, null);
   };
 
+  // With non-zero perspective a 90° turn or flip also swaps/negates the
+  // values and carries the crop along (perspective.ts); at zero both are
+  // exactly today's orientation-only edit.
   const rotateBy = (delta: 1 | 3) => {
     const next: GeometryOrientation = {
       quarterTurns: (((orientation.quarterTurns + delta) % 4) as 0 | 1 | 2 | 3),
       flipH: orientation.flipH,
     };
-    setGeometry({ crop, angle, orientation: next }, null);
+    if (!hasPerspective) {
+      setGeometry({ crop, angle, orientation: next, perspective }, null);
+      return;
+    }
+    const turned = rotatePerspective90({
+      W: canvasWidth,
+      H: canvasHeight,
+      angle,
+      values: perspective,
+      crop,
+      direction: delta === 1 ? 'left' : 'right',
+    });
+    setGeometry(
+      { crop: turned.crop, angle, orientation: next, perspective: { vertical: turned.vertical, horizontal: turned.horizontal } },
+      null
+    );
   };
 
   const flipH = () => {
-    setGeometry({ crop, angle, orientation: { quarterTurns: orientation.quarterTurns, flipH: !orientation.flipH } }, null);
+    const next: GeometryOrientation = { quarterTurns: orientation.quarterTurns, flipH: !orientation.flipH };
+    if (!hasPerspective) {
+      setGeometry({ crop, angle, orientation: next, perspective }, null);
+      return;
+    }
+    const flipped = flipPerspective({
+      W: canvasWidth,
+      H: canvasHeight,
+      angle,
+      values: perspective,
+      crop,
+      quarterTurns: orientation.quarterTurns,
+    });
+    setGeometry(
+      { crop: flipped.crop, angle, orientation: next, perspective: { vertical: flipped.vertical, horizontal: flipped.horizontal } },
+      null
+    );
   };
 
   const pct = (v: number) => `${v * 100}%`;
@@ -583,7 +780,7 @@ export function CropOverlay({ view, canvasWidth, canvasHeight, setViewFree }: Pr
               key={`rotate-${c}`}
               className={`crop-rotate-zone crop-rotate-zone-${c}`}
               data-testid={`crop-rotate-${c}`}
-              title="Drag to straighten"
+              title={t.straightenTip}
               onPointerDown={beginRotate()}
             >
               {/* Round-6 affordance: the rotate zone is otherwise invisible
@@ -597,7 +794,7 @@ export function CropOverlay({ view, canvasWidth, canvasHeight, setViewFree }: Pr
               {/* Round-10 fix pack item 6a: 26px -> 34px (still hard to see on
                   this user's machine at 26px) plus the item-5 two-tone
                   convention made explicit — #000 stroke pinned to 0.6 opacity
-                  (was 0.55) and the idle GROUP opacity raised in CSS (below)
+                  (was 0.55; now --sb-overlay-edge) and the idle GROUP opacity raised in CSS (below)
                   so the pairing actually reads at rest instead of only on
                   hover. Round-12 fix pack item 4: 34px -> 40px (user:
                   "まだ小さい気がしないでもない") — .crop-rotate-zone in styles.css
@@ -611,10 +808,10 @@ export function CropOverlay({ view, canvasWidth, canvasHeight, setViewFree }: Pr
                 aria-hidden="true"
                 focusable="false"
               >
-                <path d="M11 3a8 8 0 1 1-6.5 3.3" fill="none" stroke="#000" strokeOpacity="0.6" strokeWidth="2.6" strokeLinecap="round" />
-                <path d="M11 3a8 8 0 1 1-6.5 3.3" fill="none" stroke="#fff" strokeWidth="1.3" strokeLinecap="round" />
-                <path d="M2.5 4.5l1.7 2.3 2.3-1" fill="none" stroke="#000" strokeOpacity="0.6" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
-                <path d="M2.5 4.5l1.7 2.3 2.3-1" fill="none" stroke="#fff" strokeWidth="1.1" strokeLinecap="round" strokeLinejoin="round" />
+                <path d="M11 3a8 8 0 1 1-6.5 3.3" fill="none" className="crop-rotate-glyph-under" strokeWidth="2.6" strokeLinecap="round" />
+                <path d="M11 3a8 8 0 1 1-6.5 3.3" fill="none" className="crop-rotate-glyph-line" strokeWidth="1.3" strokeLinecap="round" />
+                <path d="M2.5 4.5l1.7 2.3 2.3-1" fill="none" className="crop-rotate-glyph-under" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
+                <path d="M2.5 4.5l1.7 2.3 2.3-1" fill="none" className="crop-rotate-glyph-line" strokeWidth="1.1" strokeLinecap="round" strokeLinejoin="round" />
               </svg>
             </div>
           ))}
@@ -643,76 +840,92 @@ export function CropOverlay({ view, canvasWidth, canvasHeight, setViewFree }: Pr
       {/* stopPropagation here keeps the viewport's pan handler (which grabs
           pointer capture on ANY pointerdown, see useCanvasViewport) from
           swallowing clicks/drags meant for these controls */}
-      <div className="crop-controls" data-testid="crop-controls" onPointerDown={(ev) => ev.stopPropagation()}>
-        <label>
-          Angle
+      <div ref={barRef} className="crop-controls" data-testid="crop-controls" onPointerDown={(ev) => ev.stopPropagation()}>
+        <div className="crop-controls-row">
           {/* UI sign matches Lightroom (2026-07-12 calibration: LR shows +
               for a CLOCKWISE straighten), which is the OPPOSITE of the
               internal "+angle rotates the image CCW on screen" shader
               convention (RESAMPLE_SHADER — deliberately untouched, verify
               pins it). Negate exactly at this boundary: displayed = −doc,
-              slider writes −value. The corner-rotate gesture already
+              the field writes −value. The corner-rotate gesture already
               produces "clockwise drag ⇒ internal angle decreases", so its
-              readout here goes POSITIVE, matching LR muscle memory. */}
-          <input
-            type="range"
-            min={-45}
-            max={45}
-            step={0.1}
-            value={-angle}
-            data-testid="crop-angle-slider"
-            onPointerDown={() => {
-              angleSessionRef.current = Date.now();
-            }}
-            onPointerUp={() => {
-              angleSessionRef.current = null;
-            }}
-            onChange={(ev) => onAngleChange(-Number(ev.target.value))}
-          />
-          <span className="crop-angle-value" data-testid="crop-angle">
-            {(-angle).toFixed(1)}°
+              readout here goes POSITIVE, matching LR muscle memory.
+              `0 - angle`, not `-angle`: the latter is −0 at rest. */}
+          <div data-testid="crop-angle">
+            <ParamRow
+              def={{ ...ANGLE_DEF, label: t.angle }}
+              value={0 - angle}
+              data-testid="crop-angle-slider"
+              onDragStart={() => {
+                angleSessionRef.current = Date.now();
+                angleDragRef.current = { start: geometry, wrote: false };
+              }}
+              onDragEnd={endAngleDrag}
+              onChange={(v, how) => onAngleChange(0 - v, how)}
+            />
+          </div>
+          <div className="crop-controls-group">
+            <IconButton data-testid="crop-rotate-left" onClick={() => rotateBy(1)} label={t.rotateLeft}>
+              <RotateIcon />
+            </IconButton>
+            <IconButton data-testid="crop-rotate-right" onClick={() => rotateBy(3)} label={t.rotateRight}>
+              <RotateIcon clockwise />
+            </IconButton>
+            <IconButton data-testid="crop-flip" onClick={flipH} label={t.flip}>
+              <svg viewBox="0 0 10 10" fill="currentColor" aria-hidden="true">
+                <path d="M4 1.5v7H0.5zM6 1.5v7h3.5z" />
+              </svg>
+            </IconButton>
+          </div>
+          <label className="crop-controls-group">
+            {t.ratio}
+            <Select
+              data-testid="crop-ratio"
+              value={ratioKey}
+              onChange={(ev) => onRatioChange(ev.target.value)}
+              title={t.ratioTip}
+            >
+              {RATIO_OPTIONS.map((o) => (
+                <option key={o.key} value={o.key}>
+                  {o.key === 'free' ? t.ratioFree : o.key === 'original' ? t.ratioOriginal : o.key}
+                </option>
+              ))}
+            </Select>
+          </label>
+          <div className="crop-controls-group">
+            <Button
+              data-testid="crop-reset"
+              onClick={() => setGeometry(defaultGeometryParams(), null)}
+              tip={t.cropResetTip}
+            >
+              {t.cropReset}
+            </Button>
+            <Button variant="primary" data-testid="crop-done" onClick={toggleCropMode} tip={t.cropDoneTip}>
+              {t.cropDone}
+            </Button>
+          </div>
+          {/* Always-on discoverability half of the alt/center-resize affordance
+              (UX pack G §1) — cheap, and the only part of the affordance
+              visible before the pointer ever reaches a handle. */}
+          <span className="crop-hint" data-testid="crop-alt-hint">
+            {t.cropAltHint}
           </span>
-        </label>
-        <button data-testid="crop-rotate-left" onClick={() => rotateBy(1)} title="Rotate left 90°">
-          ⟲
-        </button>
-        <button data-testid="crop-rotate-right" onClick={() => rotateBy(3)} title="Rotate right 90°">
-          ⟳
-        </button>
-        <button data-testid="crop-flip" onClick={flipH} title="Flip horizontal">
-          ⇋
-        </button>
-        <label>
-          Ratio
-          <select
-            data-testid="crop-ratio"
-            value={ratioKey}
-            onChange={(ev) => onRatioChange(ev.target.value)}
-            title="Lock the crop to an aspect ratio"
-          >
-            {RATIO_OPTIONS.map((o) => (
-              <option key={o.key} value={o.key}>
-                {o.label}
-              </option>
-            ))}
-          </select>
-        </label>
-        <button
-          data-testid="crop-reset"
-          onClick={() => setGeometry(defaultGeometryParams(), null)}
-          title="Reset crop, straighten, rotate and flip"
-        >
-          Reset
-        </button>
-        <button data-testid="crop-done" onClick={toggleCropMode} title="Exit crop mode">
-          Done
-        </button>
-        {/* Always-on discoverability half of the alt/center-resize affordance
-            (UX pack G §1) — cheap, and the only part of the affordance
-            visible before the pointer ever reaches a handle. */}
-        <span className="crop-hint" data-testid="crop-alt-hint">
-          ⌥ = resize from center
-        </span>
+        </div>
+        <div className="crop-controls-row crop-perspective-row">
+          {PERSPECTIVE_AXES.map((axis) => (
+            <ParamRow
+              key={axis}
+              def={{ ...PERSPECTIVE_DEF, label: t[axis] }}
+              value={perspective[axis]}
+              data-testid={`crop-${axis}`}
+              onDragStart={() => {
+                perspectiveEditRef.current = { axis, start: geometry, key: `perspective:${Date.now()}`, last: null };
+              }}
+              onDragEnd={endPerspectiveDrag}
+              onChange={(v, how) => onPerspectiveChange(axis, v, how)}
+            />
+          ))}
+        </div>
       </div>
     </>
   );

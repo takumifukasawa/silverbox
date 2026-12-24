@@ -11,6 +11,7 @@
  * material editor idiom the rest of the node-editor pack follows.
  */
 import * as dagre from 'dagre';
+import { REROUTE_KIND } from '../engine/graph/rerouteNode';
 
 /** One node's layout inputs: id + kind (for the fixed-size fallback below) + optional measured size. */
 export interface LayoutNodeInput {
@@ -35,14 +36,18 @@ const DEFAULT_NODE_HEIGHT = 40;
 // Blend nodes render two stacked target handles + a bottom mask handle
 // (BlendNode in NodeEditorPanel.tsx) — visibly taller than a single-port op node.
 const BLEND_NODE_HEIGHT = 74;
+/** Side of a reroute's box, the round dot itself; .reroute-node in node-editor.css has the same size. */
+export const REROUTE_NODE_SIZE = 22;
 const RANK_SEP = 64;
 const NODE_SEP = 32;
 
 function estimateWidth(kind: string): number {
+  if (kind === REROUTE_KIND) return REROUTE_NODE_SIZE;
   return kind === 'blend' ? DEFAULT_NODE_WIDTH + 20 : DEFAULT_NODE_WIDTH;
 }
 
 function estimateHeight(kind: string): number {
+  if (kind === REROUTE_KIND) return REROUTE_NODE_SIZE;
   return kind === 'blend' ? BLEND_NODE_HEIGHT : DEFAULT_NODE_HEIGHT;
 }
 

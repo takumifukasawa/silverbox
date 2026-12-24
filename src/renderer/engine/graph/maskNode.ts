@@ -38,9 +38,23 @@
  * (the exact CPU mirror, same (px, x, y, w, h) signature every other
  * position-aware CPU mirror in this codebase uses) MUST stay in lockstep —
  * they encode literally the same formula.
+ *
+ * Perspective (docs/brief-bank/perspective.md, "マスクとスポット"): with a
+ * non-zero keystone a radial/linear shape is no longer a circle/line pair in
+ * the output frame, so it is NOT converted there. MASK_PERSP_WGSL
+ * (`mask/analytic-persp`) instead maps each output pixel centre back to
+ * anchor space with the uv→anchor matrix (anchorSpace.ts's
+ * anchorPerspectiveMap, built in double precision on the CPU) and evaluates
+ * the STORED shape there with the same falloff formulas, in oriented-frame
+ * px (centre × W/H, radius × max(W, H)). `cpuMaskShape` takes the same path
+ * when given a MaskPerspective. ColorKey has no geometry and keeps
+ * MASK_WGSL. A pixel whose map denominator is at or below
+ * PERSPECTIVE_W_MIN (behind the horizon — unreachable inside the frame, see
+ * perspective.ts) gets weight 0, invert included.
  */
 import { srgbEncode } from '../color/srgb';
 import { cpuRgb2hsl, WGSL_HSL_HELPERS } from './developOps';
+import { mat3RowMajorToWgslColumns, PERSPECTIVE_W_MIN, type Mat3 } from './perspective';
 import { nodePassWgsl, smoothstepCpu, WGSL_SRGB_ENCODE } from './wgslCommon';
 
 export const MASK_KIND = 'mask';
@@ -318,11 +332,101 @@ struct MaskParams {
 });
 
 /**
+ * Perspective anchor-space evaluation context for one mask pass (buildPlan
+ * builds it from anchorSpace.ts's AnchorPerspectiveMap): `uvToAnchor` takes
+ * an output pixel centre ((x + 0.5)/width, (y + 0.5)/height) to homogeneous
+ * anchor px of the oriented `W`×`H` frame.
+ */
+export interface MaskPerspective {
+  uvToAnchor: Mat3;
+  W: number;
+  H: number;
+}
+
+/**
+ * The shape's spatial fields in anchor px (oriented frame), the units both
+ * MASK_PERSP_WGSL (via packMaskPerspUniform) and cpuMaskShape's perspective
+ * path evaluate in: radial (cx·W, cy·H, radius·max(W, H), 0); linear
+ * (x0·W, y0·H, x1·W, y1·H).
+ */
+function maskShapeAnchorPx(shape: RadialMaskShape | LinearMaskShape, persp: MaskPerspective): [number, number, number, number] {
+  const { W, H } = persp;
+  if (shape.type === 'radial') return [shape.cx * W, shape.cy * H, shape.radius * Math.max(W, H), 0];
+  return [shape.x0 * W, shape.y0 * H, shape.x1 * W, shape.y1 * H];
+}
+
+/**
+ * Pack a radial/linear shape + its perspective map into the 80-byte uniform
+ * MASK_PERSP_WGSL consumes: the uv→anchor matrix as WGSL's padded
+ * column-major mat3x3f (12 floats), p0 = (type, invert, feather, 0),
+ * p1 = maskShapeAnchorPx. ColorKey has no perspective variant.
+ */
+export function packMaskPerspUniform(shape: RadialMaskShape | LinearMaskShape, persp: MaskPerspective): Float32Array {
+  const f = new Float32Array(20);
+  f.set(mat3RowMajorToWgslColumns(persp.uvToAnchor), 0);
+  f[12] = shape.type === 'radial' ? 0 : 1;
+  f[13] = shape.invert ? 1 : 0;
+  f[14] = shape.feather;
+  f.set(maskShapeAnchorPx(shape, persp), 16);
+  return f;
+}
+
+/**
+ * Radial/linear mask evaluated in anchor space under perspective (see the
+ * file doc comment). Same falloff formulas as MASK_WGSL's radial/linear
+ * branches, with the pixel position replaced by its anchor-space point.
+ */
+export const MASK_PERSP_WGSL = nodePassWgsl({
+  uniformDecl: /* wgsl */ `
+struct MaskPerspParams {
+  // output uv (pixel centre / frame dims) -> homogeneous anchor px
+  m: mat3x3f,
+  // x = shape type (0 radial / 1 linear), y = invert (0/1), z = feather, w unused
+  p0: vec4f,
+  // anchor px of the oriented frame: radial x=cx, y=cy, z=radius; linear x=x0,y=y0,z=x1,w=y1
+  p1: vec4f,
+}
+@group(0) @binding(1) var<uniform> u: MaskPerspParams;
+const PERSPECTIVE_W_MIN: f32 = ${PERSPECTIVE_W_MIN};
+`,
+  body: /* wgsl */ `
+  {
+    let dims = vec2f(textureDimensions(src));
+    let h = u.m * vec3f(in.pos.xy / dims, 1.0);
+    var v = 0.0;
+    if (h.z > PERSPECTIVE_W_MIN) {
+      let a = h.xy / h.z;
+      if (u.p0.x < 0.5) {
+        let dist = length(a - u.p1.xy);
+        let radius = u.p1.z;
+        let e0 = radius * (1.0 - u.p0.z);
+        let e1 = max(radius, e0 + 0.0001);
+        v = 1.0 - smoothstep(e0, e1, dist);
+      } else {
+        let d = u.p1.zw - u.p1.xy;
+        let lenSq = max(dot(d, d), 0.0001);
+        let t = dot(a - u.p1.xy, d) / lenSq;
+        let band0 = 0.5 - u.p0.z * 0.5;
+        let band1 = max(band0 + 0.0001, 0.5 + u.p0.z * 0.5);
+        v = 1.0 - smoothstep(band0, band1, t);
+      }
+      if (u.p0.y > 0.5) {
+        v = 1.0 - v;
+      }
+    }
+    c = vec3f(v, v, v);
+  }
+`,
+});
+
+/**
  * Exact CPU mirror of MASK_WGSL. `x`/`y` are the render-target's integer
  * texel coords, `width`/`height` its dims — same convention as
  * cpuFxPixel/cpuDevelopTone's position-aware mirrors. `srcColor` (the
  * chain's input color at this pixel) is ignored by radial/linear, matching
- * the WGSL pass, but IS used by colorKey.
+ * the WGSL pass, but IS used by colorKey. With `persp` a radial/linear shape
+ * is the STORED anchor-space shape and the result mirrors MASK_PERSP_WGSL
+ * instead (colorKey ignores `persp`).
  */
 export function cpuMaskShape(
   shape: MaskShape,
@@ -330,8 +434,13 @@ export function cpuMaskShape(
   x: number,
   y: number,
   width: number,
-  height: number
+  height: number,
+  persp?: MaskPerspective
 ): Rgb {
+  if (persp && shape.type !== 'colorKey') {
+    const v = cpuMaskPerspWeight(shape, persp, x, y, width, height);
+    return [v, v, v];
+  }
   const maxDim = Math.max(width, height);
   const px = x + 0.5;
   const py = y + 0.5;
@@ -378,4 +487,41 @@ export function cpuMaskShape(
   }
   if (shape.invert) v = 1 - v;
   return [v, v, v];
+}
+
+/** CPU mirror of MASK_PERSP_WGSL (double precision; the GPU runs the same steps in f32). */
+function cpuMaskPerspWeight(
+  shape: RadialMaskShape | LinearMaskShape,
+  persp: MaskPerspective,
+  x: number,
+  y: number,
+  width: number,
+  height: number
+): number {
+  const m = persp.uvToAnchor;
+  const u = (x + 0.5) / width;
+  const w = (y + 0.5) / height;
+  const hz = m[6] * u + m[7] * w + m[8];
+  if (!(hz > PERSPECTIVE_W_MIN)) return 0;
+  const ax = (m[0] * u + m[1] * w + m[2]) / hz;
+  const ay = (m[3] * u + m[4] * w + m[5]) / hz;
+  const [p0, p1, p2, p3] = maskShapeAnchorPx(shape, persp);
+  let v: number;
+  if (shape.type === 'radial') {
+    const dist = Math.hypot(ax - p0, ay - p1);
+    const radius = p2;
+    const e0 = radius * (1 - shape.feather);
+    const e1 = Math.max(radius, e0 + 0.0001);
+    v = 1 - smoothstepCpu(e0, e1, dist);
+  } else {
+    const dx = p2 - p0;
+    const dy = p3 - p1;
+    const lenSq = Math.max(dx * dx + dy * dy, 0.0001);
+    const t = ((ax - p0) * dx + (ay - p1) * dy) / lenSq;
+    const band0 = 0.5 - shape.feather * 0.5;
+    const band1 = Math.max(band0 + 0.0001, 0.5 + shape.feather * 0.5);
+    v = 1 - smoothstepCpu(band0, band1, t);
+  }
+  if (shape.invert) v = 1 - v;
+  return v;
 }

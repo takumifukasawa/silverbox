@@ -42,7 +42,10 @@ export function PixelLoupe({
     if (!out || !ctx || !source) return;
     const half = (LOUPE_CELLS - 1) / 2;
     ctx.imageSmoothingEnabled = false;
-    ctx.fillStyle = '#111';
+    // canvas 2D takes no var(), so the overlay tokens are read here
+    const css = getComputedStyle(out);
+    const token = (name: string) => css.getPropertyValue(name).trim();
+    ctx.fillStyle = token('--sb-loupe-bg');
     ctx.fillRect(0, 0, LOUPE_PX, LOUPE_PX);
     // drawImage clips a source rect that runs off the image, so clip it here
     // and offset the destination to keep cells aligned at the edges.
@@ -72,7 +75,7 @@ export function PixelLoupe({
     }
     // faint cell grid, then a black+white outline on the sampled cell so it
     // reads on any color
-    ctx.strokeStyle = 'rgba(0,0,0,0.25)';
+    ctx.strokeStyle = token('--sb-loupe-grid');
     ctx.lineWidth = 1;
     ctx.beginPath();
     for (let i = 1; i < LOUPE_CELLS; i++) {
@@ -83,9 +86,9 @@ export function PixelLoupe({
       ctx.lineTo(LOUPE_PX, p);
     }
     ctx.stroke();
-    ctx.strokeStyle = '#000';
+    ctx.strokeStyle = token('--sb-loupe-border');
     ctx.strokeRect(c - 0.5, c - 0.5, LOUPE_CELL_PX + 1, LOUPE_CELL_PX + 1);
-    ctx.strokeStyle = '#fff';
+    ctx.strokeStyle = token('--sb-overlay-line');
     ctx.strokeRect(c + 0.5, c + 0.5, LOUPE_CELL_PX - 1, LOUPE_CELL_PX - 1);
   }, [source, point.ix, point.iy, inImage]);
 

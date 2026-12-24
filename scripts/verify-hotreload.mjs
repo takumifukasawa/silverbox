@@ -39,15 +39,22 @@
  */
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { existsSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { existsSync, mkdtempSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { _electron as electron } from 'playwright';
-import { ensureTestProjectEnv, lookPathFor } from './lib/testProject.mjs';
+import { ensureTestProjectEnv, lookPathFor, seedLibraryDir } from './lib/testProject.mjs';
 
 process.env.SILVERBOX_TEST = '1';
 
 const projectRoot = fileURLToPath(new URL('..', import.meta.url));
 const ARW_PATH = process.env.SILVERBOX_TEST_ARW ?? 'test-assets/test.ARW';
 ensureTestProjectEnv();
+// This script writes settings.json (autosave off): never the user's own.
+if (!process.env.SILVERBOX_USER_DATA) {
+  process.env.SILVERBOX_USER_DATA = mkdtempSync(join(tmpdir(), 'silverbox-hotreload-userdata-'));
+  seedLibraryDir(process.env.SILVERBOX_USER_DATA);
+}
 const SIDECAR = lookPathFor(ARW_PATH);
 
 if (process.env.SILVERBOX_SKIP_BUILD !== '1') {
@@ -117,8 +124,12 @@ try {
   await page.evaluate((p) => {
     void window.__openImageByPath(p);
   }, ARW_PATH);
-  await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', { timeout: 120_000 });
-  await page.waitForFunction(() => window.__debug.histogramState() !== null, { timeout: 15_000 });
+  await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', null, { timeout: 120_000 });
+  await page.waitForFunction(() => window.__debug.histogramState() !== null, null, { timeout: 30_000 });
+
+  // The unsaved edits below must stay unsaved until the external write is noticed: with autosave
+  // on, a slow machine saves them after 1 s, over that write, and no conflict is ever reported.
+  await page.evaluate(() => window.__debug.updateSettings({ autosaveSidecar: false }));
 
   const setDev = (value) => page.evaluate((v) => window.__debug.updateNodeParam('dev', 'basic.ev', v), value);
   const devEv = () =>
@@ -130,7 +141,7 @@ try {
   const sidecarUnreadable = () => page.evaluate(() => window.__debug.sidecarState().unreadable);
   const save = async () => {
     await page.keyboard.press('Meta+s');
-    await page.waitForFunction(() => !window.__debug.graphDirty(), { timeout: 10_000 });
+    await page.waitForFunction(() => !window.__debug.graphDirty(), null, { timeout: 30_000 });
   };
 
   // === 1. Clean session: external rewrite auto-reloads; ⌘Z restores ===
@@ -141,7 +152,7 @@ try {
   const meanBefore = await gpuMean();
   const histBefore = await historyState();
   externalWriteEv(0.6);
-  await page.waitForFunction(() => window.__debug.hotReloadState()?.kind === 'reloaded', { timeout: 5_000 });
+  await page.waitForFunction(() => window.__debug.hotReloadState()?.kind === 'reloaded', null, { timeout: 30_000 });
   const notice1 = await hotReload();
   check('"reloaded" notice appears', notice1?.kind === 'reloaded' && /reloaded/i.test(notice1.message), notice1);
   check('graph updates to the external value', (await devEv()) === 0.6, await devEv());
@@ -151,8 +162,8 @@ try {
   check('exactly ONE history entry added', histAfter.past === histBefore.past + 1, { histBefore, histAfter });
   check('graphDirty stays false after a clean auto-reload', (await dirty()) === false, await dirty());
   await page.keyboard.press('Meta+z');
-  await page.waitForFunction(() => window.__debug.graphState().nodes.find((n) => n.id === 'dev')?.develop?.basic?.ev === 0.3, {
-    timeout: 5_000,
+  await page.waitForFunction(() => window.__debug.graphState().nodes.find((n) => n.id === 'dev')?.develop?.basic?.ev === 0.3, null, {
+    timeout: 30_000,
   });
   const meanUndo = await gpuMean();
   check('⌘Z restores the pre-reload render (GPU tolerance)', Math.abs(meanUndo.g - meanBefore.g) < 1 / 255, {
@@ -181,7 +192,7 @@ try {
   check('dirty after an unsaved edit', (await dirty()) === true, await dirty());
   const histBeforeDirtyExternal = await historyState();
   externalWriteEv(0.7);
-  await page.waitForFunction(() => window.__debug.hotReloadState()?.kind === 'pending', { timeout: 5_000 });
+  await page.waitForFunction(() => window.__debug.hotReloadState()?.kind === 'pending', null, { timeout: 30_000 });
   const pendingNotice = await hotReload();
   check('"pending" notice offers Reload', /reload/i.test(pendingNotice?.message ?? ''), pendingNotice);
   check('graph is NOT clobbered while dirty', (await devEv()) === 0.45, await devEv());
@@ -189,7 +200,7 @@ try {
   await page.click('[data-testid="hotreload-reload-button"]');
   await page.waitForFunction(
     () => window.__debug.graphState().nodes.find((n) => n.id === 'dev')?.develop?.basic?.ev === 0.7,
-    { timeout: 5_000 }
+    null, { timeout: 30_000 }
   );
   check('Reload applies the external content', (await devEv()) === 0.7, await devEv());
   check('graphDirty false after the Reload click', (await dirty()) === false, await dirty());
@@ -205,7 +216,7 @@ try {
   // baseline on disk is 0.7 (the Reload above); make an unsaved edit
   await setDev(0.55);
   externalWriteEv(0.9);
-  await page.waitForFunction(() => window.__debug.hotReloadState()?.kind === 'pending', { timeout: 5_000 });
+  await page.waitForFunction(() => window.__debug.hotReloadState()?.kind === 'pending', null, { timeout: 30_000 });
   await save();
   check('notice clears on save', (await hotReload()) === null, await hotReload());
   check('disk now holds the in-app doc, not the external one', readDiskEv() === 0.55, readDiskEv());
@@ -214,7 +225,7 @@ try {
   console.log('verify-hotreload (malformed external content):');
   // baseline: dirty false, graph ev 0.55, disk ev 0.55 (section 4's save)
   externalWriteGarbage();
-  await page.waitForFunction(() => window.__debug.hotReloadState()?.kind === 'malformed', { timeout: 5_000 });
+  await page.waitForFunction(() => window.__debug.hotReloadState()?.kind === 'malformed', null, { timeout: 30_000 });
   const malformedNotice = await hotReload();
   check(
     '"malformed" warning keeps the in-app state',
@@ -243,7 +254,7 @@ try {
   externalWriteEv(0.62);
   await new Promise((resolve) => setTimeout(resolve, 20));
   externalWriteEv(0.63);
-  await page.waitForFunction(() => window.__debug.hotReloadState()?.kind === 'reloaded', { timeout: 5_000 });
+  await page.waitForFunction(() => window.__debug.hotReloadState()?.kind === 'reloaded', null, { timeout: 30_000 });
   await page.waitForTimeout(400); // make sure no SECOND reload sneaks in behind the first
   check('burst lands the LAST content', (await devEv()) === 0.63, await devEv());
   const histAfterBurst = await historyState();

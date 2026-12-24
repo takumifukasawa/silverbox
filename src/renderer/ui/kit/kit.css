@@ -1,0 +1,177 @@
+/*
+ * The kit's own rules (ui/kit/*.tsx): the wrappers' layout and the part vernia-ui does not have
+ * yet (the native select). Colours and sizes are the theme's --vn-* variables only. Imported by
+ * styles/index.css after base.css.
+ */
+
+/* NumberField wrapper (NumberField.tsx): the vernia-ui field fills it */
+.sb-num {
+  display: flex;
+  min-width: 0;
+}
+
+/* the value line stays visible at the end of the range: at `left: 100%` it is outside the box,
+   which clips it */
+.sb-num .vn-num-line[style*='left: 100%'] {
+  translate: -100%;
+}
+
+/* Checkbox / Switch wrapper: only there for React Flow's `nokey`, no box of its own */
+.sb-toggle {
+  display: contents;
+}
+
+/* the 12 px glyph, not the 18 px box around it, lines up with the text above and below */
+.sb-toggle .vn-toggle-checkbox {
+  margin-left: calc(-1 * var(--vn-toggle-pad));
+}
+
+/* ---- Row, ParamRow (Row.tsx): label | control ---- */
+
+:root {
+  /* the label column of every row: holds the longest name ("Luminance Contrast") */
+  --sb-label-width: 102px;
+  /* the caret of a field that opens a list, as background layers: two gradients (no image, no
+     colour literal) */
+  --sb-select-caret:
+    linear-gradient(45deg, transparent 50%, var(--vn-text-muted) 50%) right 9px center / 4px 4px no-repeat,
+    linear-gradient(-45deg, transparent 50%, var(--vn-text-muted) 50%) right 5px center / 4px 4px no-repeat;
+}
+
+.param-row {
+  display: grid;
+  grid-template-columns: var(--sb-label-width) minmax(0, 1fr);
+  gap: var(--vn-gap-related);
+  align-items: center;
+  min-height: calc(var(--vn-control-height) + var(--vn-gap-control));
+  padding: calc(var(--vn-gap-control) / 2) 14px;
+}
+
+.param-label {
+  color: var(--vn-text-muted);
+  font-size: var(--vn-font-size);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* a value away from its default: the label is brighter, nothing else is added */
+.param-label.changed {
+  color: var(--vn-text);
+}
+
+/* ---- Select (Select.tsx): the OS select in the value-field look ---- */
+
+.sb-select {
+  appearance: none;
+  height: var(--vn-control-height);
+  min-width: 0;
+  padding: 0 calc(var(--vn-padding) + 10px) 0 var(--vn-padding);
+  border: 0;
+  border-radius: var(--vn-radius);
+  background: var(--sb-select-caret), var(--vn-input);
+  color: var(--vn-text);
+  font: inherit;
+  font-size: var(--vn-font-size);
+  line-height: var(--vn-control-height);
+  cursor: pointer;
+}
+
+.sb-select:hover:not(:disabled) {
+  background-color: var(--vn-input-hover);
+}
+
+.sb-select:disabled {
+  background: none;
+  box-shadow: inset 0 0 0 1px var(--vn-border);
+  color: var(--vn-text-inert);
+  cursor: not-allowed;
+}
+
+/* ---- Dialog (Dialog.tsx): the modal frame and its label | field rows ---- */
+
+.sb-dialog-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--sb-scrim);
+}
+
+/* the panel's own grey, so the fields show their fill; the shadow and the line lift it off the
+   panels behind, which have the same grey */
+.sb-dialog {
+  display: flex;
+  flex-direction: column;
+  width: 360px;
+  max-width: calc(100vw - 40px);
+  max-height: calc(100vh - 40px);
+  overflow-y: auto;
+  background: var(--vn-panel);
+  border: 1px solid var(--vn-border);
+  border-radius: var(--vn-radius-popup);
+  box-shadow: 0 8px 24px var(--sb-overlay-shadow);
+  color: var(--vn-text);
+  font-size: var(--vn-font-size);
+}
+
+.sb-dialog-header {
+  display: flex;
+  flex-direction: column;
+  gap: var(--vn-gap-related);
+  padding: var(--vn-gap-section) var(--vn-gap-section) 0;
+}
+
+.sb-dialog-header h3 {
+  margin: 0;
+  font-size: var(--vn-font-size);
+  font-weight: 600;
+}
+
+/* one label column for every row of the dialog: the rows are subgrids of the body */
+.sb-dialog-body {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: var(--vn-gap-control);
+  padding: var(--vn-gap-section);
+}
+
+.sb-dialog-body > * {
+  grid-column: 1 / -1;
+  min-width: 0;
+}
+
+.sb-dialog-body > button {
+  justify-self: start;
+}
+
+.sb-dialog-row {
+  display: grid;
+  grid-template-columns: subgrid;
+  align-items: center;
+}
+
+.sb-dialog-label {
+  color: var(--vn-text-muted);
+}
+
+.sb-dialog-field {
+  grid-column: 2;
+  display: flex;
+  align-items: center;
+  gap: var(--vn-gap-related);
+  min-width: 0;
+}
+
+.sb-dialog-field > :is(.sb-num, .sb-select, .vn-text) {
+  flex: 1 1 0;
+}
+
+.sb-dialog-footer {
+  display: flex;
+  align-items: center;
+  gap: var(--vn-gap-control);
+  padding: 0 var(--vn-gap-section) var(--vn-gap-section);
+}

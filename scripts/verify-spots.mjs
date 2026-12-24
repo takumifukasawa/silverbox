@@ -18,12 +18,22 @@
  *  7. Cap: programmatically set 32 spots (setSpots debug hook), then a UI
  *     drag for a 33rd shows the toolbar cap notice and leaves the list at 32.
  *  8. Empty-list node present ⇒ still bit-exact identity (pass not emitted).
+ *  9. Perspective (docs/spec/perspective.md item 10): with a non-zero
+ *     keystone, every output pixel of a 16-bit export equals the pass's own
+ *     input (the same graph with the spot list empty) read at the position
+ *     scripts/lib/perspectiveRef.mjs computes — weight from the stored
+ *     anchor-space circle, clone source `anchor + (src − dst)` forward-mapped
+ *     and read at the nearest pixel — within 2/255. Expected values come
+ *     from that baseline readback, not from the image itself, so the check
+ *     holds whether or not the image is perspective-resampled.
  */
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { existsSync, readFileSync, unlinkSync } from 'node:fs';
 import { _electron as electron } from 'playwright';
 import { ensureTestProjectEnv, lookPathFor } from './lib/testProject.mjs';
+import { dragNumberThrough, focusNumber, numberField, setNumber } from './lib/ui.mjs';
+import { anchorToUvRef, perspectiveFrameRef, radialFalloffRef, srgbDecodeRef, uvToAnchorRef } from './lib/perspectiveRef.mjs';
 
 // never steal focus while the suite runs (see testMode in src/main/index.ts)
 process.env.SILVERBOX_TEST = '1';
@@ -64,8 +74,8 @@ try {
     await page.evaluate((p) => {
       void window.__openImageByPath(p);
     }, path);
-    await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', { timeout: 120_000 });
-    await page.waitForFunction(() => window.__debug.histogramState() !== null, { timeout: 15_000 });
+    await page.waitForFunction(() => window.__debug?.imageState().status === 'ready', null, { timeout: 120_000 });
+    await page.waitForFunction(() => window.__debug.histogramState() !== null, null, { timeout: 30_000 });
   };
   const gpuMean = () => page.evaluate(() => window.__debug.readbackMean());
   const historyPast = () => page.evaluate(() => window.__debug.historyState().past);
@@ -88,6 +98,8 @@ try {
       setter.call(el, String(v));
       el.dispatchEvent(new Event('input', { bubbles: true }));
     }, value);
+  // The canvas strip's radius field reads in % of the frame's longer side; `radius` stays 0..1 here.
+  const setSpotRadius = (radius) => setNumber(page.locator('[data-testid="spot-radius-slider"]'), Number((radius * 100).toFixed(3)));
   const edgeList = (g) => g.edges.map((e) => `${e.source}->${e.target}${e.targetHandle ? ':' + e.targetHandle : ''}`).sort();
 
   /** Mean brightness (0..1) of a crop of the CURRENT preview's ENCODED output — a real GPU readback, not a lossy screenshot. */
@@ -322,27 +334,49 @@ try {
   // still identity here (the §1 anchor rotate check runs later in this
   // file), so anchor radius == output radius exactly.
   check('spot 0 is selected heading into the slider check', (await spotState()).selectedIndex === 0, (await spotState()).selectedIndex);
-  const sliderLabelText = await page.locator('[data-testid="spot-controls"] label').innerText();
+  const sliderLabelText = await page.locator('[data-testid="spot-controls"] .param-label').innerText();
   check('slider label reads "Spot radius" while a spot is selected (legible state, not just "Brush radius")', sliderLabelText.includes('Spot radius'), sliderLabelText);
   const brushRadiusBeforeSlider = (await spotState()).brushRadius;
   const anchorRadiusBeforeSlider = (await spotsState(spotsNodeId)).spots[0].radius;
   const pastBeforeSlider = await historyPast();
   const slider = page.locator('[data-testid="spot-radius-slider"]');
   await slider.scrollIntoViewIfNeeded();
-  // Three ticks of ONE slider session (mirrors CropOverlay's angle-slider
-  // coalescing pattern) should land as exactly one undo entry.
-  await setRangeValue('spot-radius-slider', 0.09);
-  await setRangeValue('spot-radius-slider', 0.1);
-  await setRangeValue('spot-radius-slider', 0.11);
+  // One drag through three values lands as exactly one undo entry.
+  await dragNumberThrough(page, slider, [9, 10, 11]);
   const anchorRadiusAfterSlider = (await spotsState(spotsNodeId)).spots[0].radius;
   check('slider tick moved spots[0].radius (anchor space, identity geometry ⇒ equals the output-space slider value)', Math.abs(anchorRadiusAfterSlider - 0.11) < 0.005, {
     before: anchorRadiusBeforeSlider,
     after: anchorRadiusAfterSlider,
   });
-  check('three slider ticks in one session coalesce into ONE undo entry', (await historyPast()) === pastBeforeSlider + 1, {
+  check('one drag through three values is ONE undo entry', (await historyPast()) === pastBeforeSlider + 1, {
     before: pastBeforeSlider,
     after: await historyPast(),
   });
+  {
+    const radius = async () => (await spotsState(spotsNodeId)).spots[0].radius;
+    const near = (a, b) => Math.abs(a - b) < 1e-9;
+    const dragged = await radius();
+    // before the undos: an undo clears the spot selection
+    const past1 = await historyPast();
+    await focusNumber(slider);
+    for (let i = 0; i < 3; i++) await page.keyboard.press('ArrowUp');
+    check('a run of three arrow keys is one undo entry of three steps', (await historyPast()) === past1 + 1 && near(await radius(), Math.round(dragged * 1000 + 3) / 1000), { past1, past: await historyPast(), radius: await radius() });
+    const past0 = await historyPast();
+    await setSpotRadius(0.09);
+    await setSpotRadius(0.1);
+    await page.waitForTimeout(600); // vernia-ui ignores a double-click within 500 ms of the last drag
+    await numberField(slider).dblclick();
+    const reset = await radius();
+    check('two typed values and a reset are three undo entries', (await historyPast()) === past0 + 3 && !near(reset, 0.1), { past0, past: await historyPast(), reset });
+    await page.evaluate(() => window.__debug.undo());
+    const afterOne = await radius();
+    await page.evaluate(() => window.__debug.undo());
+    const afterTwo = await radius();
+    check('undo steps back through them one by one', near(afterOne, 0.1) && near(afterTwo, 0.09), { afterOne, afterTwo });
+    await page.evaluate(() => window.__debug.undo());
+    await page.evaluate(() => window.__debug.undo());
+    check('…and the dragged value is back after undoing them all', near(await radius(), dragged), await radius());
+  }
   const brushRadiusAfterSlider = (await spotState()).brushRadius;
   check('brushRadius (next-spot size) is untouched while the slider edits a selection', brushRadiusAfterSlider === brushRadiusBeforeSlider, {
     brushRadiusBeforeSlider,
@@ -356,10 +390,10 @@ try {
   await setSpotModeUi(false);
   await setSpotModeUi(true);
   check('no selection after the mode toggle', (await spotState()).selectedIndex === null, (await spotState()).selectedIndex);
-  const noSelLabelText = await page.locator('[data-testid="spot-controls"] label').innerText();
+  const noSelLabelText = await page.locator('[data-testid="spot-controls"] .param-label').innerText();
   check('slider label reverts to "Brush radius" with nothing selected', noSelLabelText.includes('Brush radius'), noSelLabelText);
   const anchorRadiusBeforeNoSelSlider = (await spotsState(spotsNodeId)).spots[0].radius;
-  await setRangeValue('spot-radius-slider', 0.05);
+  await setSpotRadius(0.05);
   const brushRadiusAfterNoSelSlider = (await spotState()).brushRadius;
   check('with nothing selected, the slider only moves spotState().brushRadius', Math.abs(brushRadiusAfterNoSelSlider - 0.05) < 0.005, brushRadiusAfterNoSelSlider);
   const anchorRadiusAfterNoSelSlider = (await spotsState(spotsNodeId)).spots[0].radius;
@@ -367,6 +401,16 @@ try {
     anchorRadiusBeforeNoSelSlider,
     anchorRadiusAfterNoSelSlider,
   });
+  // The bar sits inside the canvas viewport, whose own double-click fits the view.
+  await page.locator('[data-testid="view-100"]').click();
+  await page.locator('[data-testid="spot-radius-slider"] [role="slider"], [data-testid="spot-radius-slider"] [role="spinbutton"]').first().dblclick();
+  const viewAfterReset = await page.evaluate(() => window.__debug.canvasView());
+  check('double-clicking the radius field resets it without fitting the zoomed view', viewAfterReset.mode !== 'fit' && Math.abs((await spotState()).brushRadius - 0.015) < 1e-6, {
+    mode: viewAfterReset.mode,
+    brushRadius: (await spotState()).brushRadius,
+  });
+  await page.locator('[data-testid="view-fit"]').click();
+  await setSpotRadius(0.05);
 
   // ---------------------------------------------------------------------
   console.log('verify-spots (round-13 fix pack item 1: wheel ALWAYS resizes the brush, even with a spot selected — LR rule):');
@@ -791,14 +835,11 @@ try {
   check('inspector shows "Spot 1 of 1"', indexLabel.includes('Spot 1 of 1'), indexLabel);
 
   // Feather (never editable before this fix — schema default 0.3, no UI slider
-  // in v1): drive the inspector's slider through several ticks — one undo
-  // entry for the whole session (same ??=-session idiom as the canvas radius
-  // slider, see SpotOverlay.tsx/InspectorPanel.tsx), and the render changes.
+  // in v1): drive the inspector's field through several values in one drag —
+  // one undo entry (InspectorPanel.tsx SessionParamRow), and the render changes.
   const meanBeforeFeather = await gpuMean();
   const pastBeforeFeather = await historyPast();
-  await setRangeValue('spot-inspector-feather', 0.1);
-  await setRangeValue('spot-inspector-feather', 0.5);
-  await setRangeValue('spot-inspector-feather', 0.9);
+  await dragNumberThrough(page, page.locator('[data-testid="spot-inspector-feather"]'), [0.1, 0.5, 0.9]);
   const featherAfter = (await spotsState(spotsNodeId)).spots[0].feather;
   check('inspector feather slider moved spots[0].feather', Math.abs(featherAfter - 0.9) < 0.005, featherAfter);
   check('three feather ticks in one session coalesce into ONE undo entry', (await historyPast()) === pastBeforeFeather + 1, {
@@ -817,16 +858,16 @@ try {
   // outputRadiusToAnchor); identity geometry here, so anchor == output
   // exactly either way, making the equality check exact.
   const pastBeforeRadius = await historyPast();
-  await setRangeValue('spot-inspector-radius', 0.08);
+  await setNumber(page.locator('[data-testid="spot-inspector-radius"]'), 0.08);
   const anchorViaInspector = (await spotsState(spotsNodeId)).spots[0].radius;
   check('inspector radius slider moved spots[0].radius (anchor space)', Math.abs(anchorViaInspector - 0.08) < 0.005, anchorViaInspector);
   check('inspector radius edit is its own undo entry', (await historyPast()) === pastBeforeRadius + 1, {
     before: pastBeforeRadius,
     after: await historyPast(),
   });
-  await setRangeValue('spot-inspector-radius', 0.1);
+  await setNumber(page.locator('[data-testid="spot-inspector-radius"]'), 0.1);
   const anchorA = (await spotsState(spotsNodeId)).spots[0].radius;
-  await setRangeValue('spot-radius-slider', 0.1);
+  await setSpotRadius(0.1);
   const anchorB = (await spotsState(spotsNodeId)).spots[0].radius;
   check(
     'the inspector radius slider and the canvas radius slider write the IDENTICAL anchor value for the identical output value (same conversion path)',
@@ -886,7 +927,7 @@ try {
   await setSpots(spotsNodeId, roundTripSpots);
   const meanBeforeSave = await gpuMean();
   await page.keyboard.press('Meta+s');
-  await page.waitForFunction(() => !window.__debug.graphDirty(), { timeout: 10_000 });
+  await page.waitForFunction(() => !window.__debug.graphDirty(), null, { timeout: 30_000 });
   const savedJson = JSON.parse(readFileSync(SIDECAR, 'utf8'));
   check('saved sidecar is schemaVersion 4', savedJson.schemaVersion === 4, savedJson.schemaVersion);
   const savedSpotsNode = savedJson.graph.nodes.find((n) => n.id === spotsNodeId);
@@ -941,7 +982,7 @@ try {
   console.log('verify-spots (modal tools are mutually exclusive — one canvas tool at a time):');
   // spot mode is currently ON (cap section above); activating crop must turn it off
   const isActive = (testid) =>
-    page.locator(`[data-testid="${testid}"]`).evaluate((el) => el.classList.contains('active'));
+    page.locator(`[data-testid="${testid}"]`).evaluate((el) => el.getAttribute('aria-pressed') === 'true');
   await page.locator('[data-testid="crop-toggle"]').click();
   check('activating crop deactivates spot mode', !(await spotState()).mode && (await isActive('crop-toggle')), {
     spotMode: (await spotState()).mode,
@@ -959,6 +1000,136 @@ try {
     { spotMode: (await spotState()).mode, radial: await isActive('add-local-adjustment-radial') }
   );
   await page.keyboard.press('Escape');
+
+  // ---------------------------------------------------------------------
+  console.log('verify-spots (9. perspective: cloned pixels come from anchor + (src − dst), forward-mapped, within 2/255):');
+  {
+    const PERSP_TOLERANCE = 2 / 255;
+    const IMG = { width: 300, height: 200 };
+    const gPersp = await graphState();
+    const firstOutId = gPersp.nodes.find((n) => n.kind === 'output').id;
+    const inputId = gPersp.nodes.find((n) => n.kind === 'input').id;
+    // input → spots → first output (renderToPixels renders the first output node in doc order)
+    await page.evaluate(([i, sp]) => window.__debug.connectEdge(i, sp), [inputId, spotsNodeId]);
+    await page.evaluate(([sp, o]) => window.__debug.connectEdge(sp, o), [spotsNodeId, firstOutId]);
+    /** 16-bit sRGB export of the current graph over a sawtooth test pattern (16 px period per axis). */
+    const exportPattern = () =>
+      page.evaluate(async ({ width, height }) => {
+        const data = new Float32Array(width * height * 4);
+        for (let y = 0; y < height; y++) {
+          for (let x = 0; x < width; x++) {
+            const i = (y * width + x) * 4;
+            data[i] = 0.35 + 0.3 * ((x % 16) / 16);
+            data[i + 1] = 0.35 + 0.3 * ((y % 16) / 16);
+            data[i + 2] = 0.5;
+            data[i + 3] = 1;
+          }
+        }
+        const r = await window.__debug.exportPixelsForVerify({ bits: 16, colorSpace: 'srgb', image: { data, width, height } });
+        return { data: Array.from(r.data), width: r.width, height: r.height };
+      }, IMG);
+    const cases = [
+      {
+        name: 'vertical + horizontal + angle + crop',
+        geometry: {
+          crop: { x: 0.08, y: 0.1, w: 0.8, h: 0.75 },
+          angle: 5,
+          orientation: { quarterTurns: 0, flipH: false },
+          perspective: { vertical: 50, horizontal: -35 },
+        },
+      },
+      {
+        name: '90° turn + flip + crop',
+        geometry: {
+          crop: { x: 0.1, y: 0.05, w: 0.75, h: 0.85 },
+          angle: -4,
+          orientation: { quarterTurns: 1, flipH: true },
+          perspective: { vertical: -40, horizontal: 60 },
+        },
+      },
+    ];
+    const spots = [
+      { dx: 0.35, dy: 0.4, sx: 0.6, sy: 0.45, radius: 0.06, feather: 0.3 },
+      { dx: 0.55, dy: 0.65, sx: 0.4, sy: 0.6, radius: 0.05, feather: 0.6 },
+      { dx: 0.62, dy: 0.32, sx: 0.5, sy: 0.25, radius: 0.04, feather: 0 },
+    ];
+    for (const c of cases) {
+      await page.evaluate((g) => window.__debug.setGeometry(g), c.geometry);
+      await setSpots(spotsNodeId, []);
+      const base = await exportPattern();
+      await setSpots(spotsNodeId, spots);
+      const got = await exportPattern();
+      const { width: w, height: h } = got;
+      const f = perspectiveFrameRef(c.geometry, IMG.width, IMG.height);
+      const baseLin = (px, py) => {
+        const i = (py * w + px) * 3;
+        return [0, 1, 2].map((k) => srgbDecodeRef(base.data[i + k] / 65535));
+      };
+      let maxErr = 0;
+      let worst = null;
+      let cloned = 0;
+      let skipped = 0;
+      for (let y = 0; y < h; y++) {
+        for (let x = 0; x < w; x++) {
+          const a = uvToAnchorRef(f, (x + 0.5) / w, (y + 0.5) / h);
+          // list-order mix over the pass input; a near-boundary source may round to either neighbour
+          let candidates = [baseLin(x, y)];
+          let anyHard = false;
+          for (const s of spots) {
+            const t = radialFalloffRef(Math.hypot(a[0] - s.dx * f.W, a[1] - s.dy * f.H), s.radius * Math.max(f.W, f.H), s.feather);
+            if (!(t > 0)) continue;
+            if (s.feather === 0 && Math.abs(Math.hypot(a[0] - s.dx * f.W, a[1] - s.dy * f.H) - s.radius * Math.max(f.W, f.H)) < 1.5) anyHard = true;
+            const uv = anchorToUvRef(f, a[0] + (s.sx - s.dx) * f.W, a[1] + (s.sy - s.dy) * f.H);
+            const px = uv[0] * w;
+            const py = uv[1] * h;
+            const reads = [];
+            for (const ox of [-0.01, 0.01])
+              for (const oy of [-0.01, 0.01]) {
+                const sx = Math.min(w - 1, Math.max(0, Math.floor(px + ox)));
+                const sy = Math.min(h - 1, Math.max(0, Math.floor(py + oy)));
+                if (!reads.some(([rx, ry]) => rx === sx && ry === sy)) reads.push([sx, sy]);
+              }
+            const next = [];
+            for (const prev of candidates)
+              for (const [sx, sy] of reads) {
+                const src = baseLin(sx, sy);
+                next.push(prev.map((v, k) => v + (src[k] - v) * t));
+              }
+            candidates = next;
+            if (t > 0.5) cloned++;
+          }
+          if (anyHard) {
+            skipped++; // feather 0: within ~1 px of the circle edge the pixel may fall on either side
+            continue;
+          }
+          const i = (y * w + x) * 3;
+          const actual = [0, 1, 2].map((k) => srgbDecodeRef(got.data[i + k] / 65535));
+          let best = Infinity;
+          for (const e of candidates) best = Math.min(best, Math.max(...e.map((v, k) => Math.abs(v - actual[k]))));
+          if (best > maxErr) {
+            maxErr = best;
+            worst = { x, y, actual, candidates: candidates.slice(0, 2) };
+          }
+        }
+      }
+      check(`perspective spots: ${c.name} — max |GPU − reference| ≤ 2/255 over every pixel`, maxErr <= PERSP_TOLERANCE, {
+        maxErr255: maxErr * 255,
+        worst,
+        skipped,
+      });
+      check(`perspective spots: ${c.name} — the spots land inside the frame`, cloned > 300, { cloned });
+    }
+    const shaderErrs = await page.evaluate(() => window.__debug.shaderErrors());
+    check('no shader compile errors after the perspective spots pass', Object.keys(shaderErrs).length === 0, shaderErrs);
+    await page.evaluate(() =>
+      window.__debug.setGeometry({
+        crop: { x: 0, y: 0, w: 1, h: 1 },
+        angle: 0,
+        orientation: { quarterTurns: 0, flipH: false },
+        perspective: { vertical: 0, horizontal: 0 },
+      })
+    );
+  }
 
   check('no page errors across the spots verify checks', pageErrors.length === 0, pageErrors);
 } finally {

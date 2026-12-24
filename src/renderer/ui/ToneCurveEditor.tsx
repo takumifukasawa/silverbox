@@ -4,19 +4,35 @@ import {
   CURVE_MAX,
   identityCurvePoints,
   isIdentityCurve,
+  isIdentityParametricCurve,
+  PARAMETRIC_SPLITS,
   type CurvePoints,
   type DevelopParams,
 } from '../engine/graph/developNode';
-import { curveEvaluator } from '../engine/color/toneCurve';
+import { curveEvaluator, parametricCurveEvaluator } from '../engine/color/toneCurve';
+import { useText } from '../i18n';
+import { Button, Segmented } from './kit';
 
 const CHANNELS = ['rgb', 'r', 'g', 'b'] as const;
 type Channel = (typeof CHANNELS)[number];
-const CHANNEL_COLOR: Record<Channel, string> = { rgb: '#e6e6e6', r: '#e57373', g: '#7fc97f', b: '#6ea8e5' };
+const CHANNEL_COLOR: Record<Channel, string> = {
+  rgb: 'var(--vn-text)',
+  r: 'var(--sb-channel-r)',
+  g: 'var(--sb-channel-g)',
+  b: 'var(--sb-channel-b)',
+};
 const HIT_PX = 10;
 const MIN_GAP = 1;
 const CURVE_SAMPLES = 128;
 
 let dragSession = 0;
+
+/** SVG polyline points of a curve over the whole axis (y up). */
+const plotPoints = (f: (x: number) => number): string =>
+  Array.from({ length: CURVE_SAMPLES + 1 }, (_, i) => {
+    const x = (i / CURVE_SAMPLES) * CURVE_MAX;
+    return `${x},${CURVE_MAX - f(x)}`;
+  }).join(' ');
 
 /**
  * Point tone-curve editor (UI spec §8): channel tabs, an SVG plot in 0–255
@@ -32,20 +48,25 @@ let dragSession = 0;
  * plot bounds instead — no delete, no jump. Deletion stays double-click only
  * (onDoubleClick below, unchanged), with a dim discoverability hint under the
  * editor now that drag-out no longer doubles as a delete gesture.
+ *
+ * The channel-coloured line is the channel's curve WITH the parametric stage
+ * that runs before it (the Region rows below the plot). The points belong to
+ * the point curve alone, so while the parametric stage is active that curve is
+ * drawn too, dim, under its points. The vertical grid lines are the splits.
  */
 export function ToneCurveEditor({ nodeId, params }: { nodeId: string; params: DevelopParams }) {
+  const t = useText('inspector');
   const setToneCurvePoints = useAppStore((s) => s.setToneCurvePoints);
   const [channel, setChannel] = useState<Channel>('rgb');
   const svgRef = useRef<SVGSVGElement>(null);
   const dragRef = useRef<{ index: number; session: number } | null>(null);
-  const [readout, setReadout] = useState<string | null>(null);
+  const [readout, setReadout] = useState<[number, number] | null>(null);
 
   const points = params.toneCurve[channel];
   const evalCurve = curveEvaluator(points);
-  const path = Array.from({ length: CURVE_SAMPLES + 1 }, (_, i) => {
-    const x = (i / CURVE_SAMPLES) * CURVE_MAX;
-    return `${x},${CURVE_MAX - evalCurve(x)}`;
-  }).join(' ');
+  const { parametric } = params.toneCurve;
+  const parametricActive = !isIdentityParametricCurve(parametric);
+  const evalParametric = parametricCurveEvaluator(parametric);
 
   /** Pointer event → curve coordinates (y up). */
   const toCurve = (ev: React.PointerEvent): { x: number; y: number; pxPerUnitX: number; pxPerUnitY: number } => {
@@ -107,7 +128,7 @@ export function ToneCurveEditor({ nodeId, params }: { nodeId: string; params: De
     const hi = drag.index === next.length - 1 ? CURVE_MAX : next[drag.index + 1]![0] - MIN_GAP;
     p[0] = Math.round(Math.min(hi, Math.max(lo, x)));
     p[1] = Math.round(Math.min(CURVE_MAX, Math.max(0, y)));
-    setReadout(`in ${p[0]} / out ${p[1]}`);
+    setReadout([p[0], p[1]]);
     commit(next, drag.session);
   };
 
@@ -137,25 +158,22 @@ export function ToneCurveEditor({ nodeId, params }: { nodeId: string; params: De
   return (
     <div className="tonecurve">
       <div className="tonecurve-toolbar">
-        {CHANNELS.map((ch) => (
-          <button
-            key={ch}
-            className={`tonecurve-tab${ch === channel ? ' active' : ''}`}
-            style={{ color: CHANNEL_COLOR[ch] }}
-            data-testid={`curve-tab-${ch}`}
-            onClick={() => setChannel(ch)}
-          >
-            {ch.toUpperCase()}
-            {!isIdentityCurve(params.toneCurve[ch]) && <span className="tonecurve-dot">●</span>}
-          </button>
-        ))}
-        <button
-          className="tonecurve-reset"
-          data-testid="curve-reset"
-          onClick={() => commit(identityCurvePoints(), ++dragSession)}
-        >
-          Reset
-        </button>
+        {/* `data-channel` colours the tab, `data-edited` puts a dot on a channel that is not the identity */}
+        <Segmented
+          aria-label={t.curveChannel}
+          items={CHANNELS.map((ch) => ({
+            id: ch,
+            label: ch.toUpperCase(),
+            'data-testid': `curve-tab-${ch}`,
+            'data-channel': ch,
+            'data-edited': isIdentityCurve(params.toneCurve[ch]) ? undefined : 'true',
+          }))}
+          value={channel}
+          onChange={(id) => setChannel(id as Channel)}
+        />
+        <Button data-testid="curve-reset" onClick={() => commit(identityCurvePoints(), ++dragSession)}>
+          {t.curveReset}
+        </Button>
       </div>
       <svg
         ref={svgRef}
@@ -170,13 +188,30 @@ export function ToneCurveEditor({ nodeId, params }: { nodeId: string; params: De
         onDoubleClick={onDoubleClick}
       >
         {[0.25, 0.5, 0.75].map((f) => (
-          <g key={f}>
-            <line x1={f * CURVE_MAX} y1="0" x2={f * CURVE_MAX} y2={CURVE_MAX} stroke="#2e2e2e" />
-            <line x1="0" y1={f * CURVE_MAX} x2={CURVE_MAX} y2={f * CURVE_MAX} stroke="#2e2e2e" />
-          </g>
+          <line key={f} x1="0" y1={f * CURVE_MAX} x2={CURVE_MAX} y2={f * CURVE_MAX} stroke="var(--vn-control)" />
         ))}
-        <line x1="0" y1={CURVE_MAX} x2={CURVE_MAX} y2="0" stroke="#3d3d3d" strokeDasharray="6 6" />
-        <polyline points={path} fill="none" stroke={CHANNEL_COLOR[channel]} strokeWidth="1.6" vectorEffect="non-scaling-stroke" />
+        {PARAMETRIC_SPLITS.map((split) => {
+          const x = (parametric[split] / 100) * CURVE_MAX;
+          return <line key={split} data-testid={`curve-split-${split}`} x1={x} y1="0" x2={x} y2={CURVE_MAX} stroke="var(--vn-control)" />;
+        })}
+        <line x1="0" y1={CURVE_MAX} x2={CURVE_MAX} y2="0" stroke="var(--vn-border)" strokeDasharray="6 6" />
+        {parametricActive && (
+          <polyline
+            data-testid="curve-points-line"
+            points={plotPoints(evalCurve)}
+            fill="none"
+            stroke="var(--vn-text-inert)"
+            vectorEffect="non-scaling-stroke"
+          />
+        )}
+        <polyline
+          data-testid="curve-line"
+          points={plotPoints((x) => evalCurve(evalParametric(x)))}
+          fill="none"
+          stroke={CHANNEL_COLOR[channel]}
+          strokeWidth="1.6"
+          vectorEffect="non-scaling-stroke"
+        />
         {points.map((p, i) => (
           <circle
             key={i}
@@ -184,17 +219,17 @@ export function ToneCurveEditor({ nodeId, params }: { nodeId: string; params: De
             cy={CURVE_MAX - p[1]}
             r="5"
             fill={CHANNEL_COLOR[channel]}
-            stroke="#141414"
+            stroke="var(--vn-panel)"
           />
         ))}
       </svg>
-      <div className="tonecurve-readout">{readout ?? 'click: add point · drag to edit'}</div>
+      <div className="tonecurve-readout">{readout ? t.curveReadout(...readout) : t.curveHint}</div>
       {/* Discoverability hint (round-8 fix pack item 3): drag-out no longer
           deletes a point (it clamps — see onPointerMove), so double-click is
           now the ONLY way to remove one and needs its own callout, same dim
           treatment as the crop strip's ⌥ hint (CropOverlay.tsx). */}
       <div className="tonecurve-hint" data-testid="curve-delete-hint">
-        double-click a point to remove it
+        {t.curveDeleteHint}
       </div>
     </div>
   );

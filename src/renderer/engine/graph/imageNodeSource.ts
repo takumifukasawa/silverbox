@@ -42,8 +42,8 @@ export function imageNodeDecodeCount(): number {
 type PathStatus = 'ok' | 'bad';
 /** Settled outcome per RAW path (as-authored `image.path`) — present once a decode attempt has finished, either way. */
 const pathStatus = new Map<string, PathStatus>();
-/** Paths with a decode currently in flight — prevents a second concurrent attempt for the same path (e.g. two nodes sharing it, or two render-effect runs before the first settles). */
-const inFlight = new Set<string>();
+/** Decodes currently in flight, by path — prevents a second concurrent attempt for the same path (e.g. two nodes sharing it, or two render-effect runs before the first settles), and is what loadImageNodeSources awaits. */
+const inFlight = new Map<string, Promise<void>>();
 
 /** Reset all decode state — called on every main-image switch (see this file's doc comment). */
 export function clearImageNodeSourceCache(): void {
@@ -87,9 +87,24 @@ async function decodeAndPost(
       pathStatus.set(rawPath, 'bad');
       onSettled();
     }
-  } finally {
-    inFlight.delete(rawPath);
   }
+}
+
+/** Start one path's decode and register it as in flight until it settles (a decode from before a cache clear never unregisters a newer one). */
+function startDecode(rawPath: string, sidecarDir: string | null, client: ImageNodeSourceClient, stale: () => boolean, onSettled: () => void): void {
+  const decode: Promise<void> = decodeAndPost(rawPath, sidecarDir, client, stale, onSettled).finally(() => {
+    if (inFlight.get(rawPath) === decode) inFlight.delete(rawPath);
+  });
+  inFlight.set(rawPath, decode);
+}
+
+/** Every distinct non-empty `image.path` in `doc`. */
+function imagePathsOf(doc: GraphDoc): string[] {
+  const paths = new Set<string>();
+  for (const node of doc.nodes) {
+    if (node.kind === IMAGE_KIND && node.image?.path) paths.add(node.image.path);
+  }
+  return [...paths];
 }
 
 /**
@@ -129,11 +144,37 @@ export function syncImageNodeSources(
     }
     if (!seen.has(path)) {
       seen.add(path);
-      if (!pathStatus.has(path) && !inFlight.has(path)) {
-        inFlight.add(path);
-        void decodeAndPost(path, sidecarDir, client, stale, onSettled);
-      }
+      if (!pathStatus.has(path) && !inFlight.has(path)) startDecode(path, sidecarDir, client, stale, onSettled);
     }
     onMissing(node.id, pathStatus.get(path) === 'bad');
   }
+}
+
+/**
+ * The awaitable form of syncImageNodeSources, for a one-shot render (batch
+ * export, CLI) that must not run before its image-node sources are in the
+ * render worker: start any of `doc`'s decodes not yet settled or in flight
+ * (sharing the cache and the in-flight decodes with the preview's
+ * syncImageNodeSources, so nothing decodes twice), wait until every one has
+ * settled, and resolve to the paths that did NOT decode (missing or
+ * unreadable — rendered without them). A source is posted to the worker
+ * before its decode settles, so a render requested after this resolves
+ * sees it. The wait is bounded only by the decodes themselves. Call it only
+ * once the worker has the main image the render is for: a later main-image
+ * switch clears the worker's sources. A decode dropped as stale counts as
+ * not decoded.
+ */
+export async function loadImageNodeSources(
+  doc: GraphDoc,
+  sidecarDir: string | null,
+  client: ImageNodeSourceClient,
+  stale: () => boolean,
+  onSettled: () => void
+): Promise<string[]> {
+  const paths = imagePathsOf(doc);
+  for (const path of paths) {
+    if (!pathStatus.has(path) && !inFlight.has(path)) startDecode(path, sidecarDir, client, stale, onSettled);
+  }
+  await Promise.all(paths.map((path) => inFlight.get(path)));
+  return paths.filter((path) => pathStatus.get(path) !== 'ok');
 }
