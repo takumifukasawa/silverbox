@@ -14,10 +14,10 @@
  *     independently from the sRGB PNG's in-gamut pixels.
  *  3b. Reproduction info (docs/spec/features-next-2.md H, docs/sidecar-spec.md
  *     §11): the 'all' JPEG's XMP carries {appVersion,lookHash,
- *     baselineExposureEV}; lookHash equals an independent recomputation
+ *     baselineExposureEV,outputId}; lookHash equals an independent recomputation
  *     from the app-saved look file with node:crypto alone (the documented
  *     procedure); 'none' carries none; both outputs of an "All outputs"
- *     export (virtual copies) carry the same hash.
+ *     export (virtual copies) carry the same hash and their own outputId.
  *  5. Export presets: saving one via the UI persists to settings.json;
  *     re-selecting it restores the toolbar controls.
  *  7c. Output sharpening (docs/spec/features-next-2.md F): 'none' and an
@@ -33,6 +33,10 @@
  *     Inspector override; warnings of a single export shown in full. An
  *     undo that removes the chosen output leaves a target that exports;
  *     while an export runs, Esc, undo and save do nothing.
+ *  11. The dialog starts from the values of the last export, also after a
+ *     restart; values changed without exporting (closed, save dialog
+ *     cancelled, LUT export) are not kept. An output's overrides are not
+ *     stored as defaults, and keys this build does not know stay.
  *
  * Isolation: points Electron's userData dir at a fresh temp directory via
  * SILVERBOX_USER_DATA (see testUserData handling in src/main/index.ts;
@@ -342,6 +346,7 @@ try {
     const baseline = await page.evaluate(() => window.__debug.settingsState().baselineExposureEV);
     check('baselineExposureEV is the setting the photo was decoded with', allRepro?.baselineExposureEV === baseline, { allRepro, baseline });
     const appVersion = JSON.parse(readFileSync(join(projectRoot, 'package.json'), 'utf8')).version;
+    check('outputId is the output node', allRepro?.outputId === 'out', allRepro);
     check('appVersion is the app version', allRepro?.appVersion === appVersion, allRepro);
   }
 
@@ -679,6 +684,7 @@ try {
     const mainRepro = reproductionOf(metaMain.xmp);
     const webRepro = reproductionOf(metaWeb.xmp);
     check('both outputs carry the same lookHash (one document, spec H2)', !!mainRepro && mainRepro.lookHash === webRepro?.lookHash, { mainRepro, webRepro });
+    check('…and each its own outputId', mainRepro?.outputId === 'out' && webRepro?.outputId === secondOutputId, { mainRepro, webRepro });
   }
   const mainMean = (await rawMeanAndSample(OUT_ALL_MAIN)).mean;
   const webMean = (await rawMeanAndSample(OUT_ALL_WEB)).mean;
@@ -1104,7 +1110,8 @@ try {
     check('the Inspector has a Sharpen override, off while the output inherits', !(await isChecked(sharpenToggle)) && (await ui('export-override-sharpen').count()) === 0, null);
     await setChecked(sharpenToggle, true);
     const pinned = await exportOf(webId);
-    check('turning it on pins the default (none) and keeps the other keys', pinned?.sharpen === 'none' && pinned?.quality === 40 && pinned?.futureKey?.v === 1, pinned);
+    // 'low': what the dialog's last export above used
+    check('turning it on pins the default (low) and keeps the other keys', pinned?.sharpen === 'low' && pinned?.quality === 40 && pinned?.futureKey?.v === 1, pinned);
     await ui('export-override-sharpen').scrollIntoViewIfNeeded();
     await ui('export-override-sharpen').selectOption('standard');
     check("choosing 'standard' lands on the node", (await exportOf(webId))?.sharpen === 'standard' && (await exportOf(webId))?.futureKey?.v === 1, await exportOf(webId));
@@ -1188,9 +1195,129 @@ try {
     await page.evaluate(() => window.__debug.updateSettings({ autosaveSidecar: true }));
   }
 
+  // ---------------------------------------------------------------------
+  console.log('verify-exportsettings (11. the defaults of the last export are kept, unexported changes are not):');
+  {
+    const artifact = (name) => join(projectRoot, 'test-artifacts', `exportsettings-kept-${name}`);
+    for (const f of ['a.jpg', 'b.jpg', 'lut.cube']) if (existsSync(artifact(f))) unlinkSync(artifact(f));
+    const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+    const stored = () => JSON.parse(readFileSync(settingsPath, 'utf8'));
+    /** The dialog of `win`, with the values its rows show. */
+    const dialogOf = (win) => {
+      const ui = (id) => win.locator(`[data-testid="${id}"]`);
+      return {
+        ui,
+        open: async () => {
+          await ui('export-button').click();
+          await ui('export-dialog').waitFor({ timeout: 5_000 });
+        },
+        close: async () => {
+          await ui('export-close-button').click();
+          await ui('export-dialog').waitFor({ state: 'detached', timeout: 5_000 });
+        },
+        set: async ([quality, maxDim, metadata, colorSpace, sharpen]) => {
+          await setNumber(ui('export-quality'), Number(quality));
+          await ui('export-maxdim').fill(maxDim);
+          await chooseSegment(ui('export-metadata'), metadata);
+          await chooseSegment(ui('export-colorspace'), colorSpace);
+          await chooseSegment(ui('export-sharpen'), sharpen);
+        },
+        shown: async () => [
+          await readNumberText(ui('export-quality')),
+          await ui('export-maxdim').inputValue(),
+          await readSegment(ui('export-metadata')),
+          await readSegment(ui('export-colorspace')),
+          await readSegment(ui('export-sharpen')),
+        ],
+      };
+    };
+    const saveDialogAnswers = (filePath) =>
+      app.evaluate(({ dialog }, p) => {
+        dialog.showSaveDialog = async () => (p === null ? { canceled: true, filePath: '' } : { canceled: false, filePath: p });
+      }, filePath);
+    const pressExport = async (path) => {
+      await saveDialogAnswers(path);
+      await page.locator('[data-testid="export-run-button"]').click();
+      await page.waitForFunction(() => window.__debug.exportState().status === 'working', null, { timeout: 30_000 });
+      await page.waitForFunction(() => window.__debug.exportState().status !== 'working', null, { timeout: 300_000 });
+    };
+    const d = dialogOf(page);
+
+    // the chosen output overrides the quality: 33 must never become the default
+    await page.evaluate(() => window.__debug.setExportOverrides('out', { quality: 33 }));
+    const START = ['88', '1200', 'minimal', 'srgb', 'none'];
+    await page.evaluate(() =>
+      window.__debug.updateSettings({ export: { quality: 88, maxDim: 1200, metadata: 'minimal', colorSpace: 'srgb', sharpen: 'none', futureKey: { a: 1 } } })
+    );
+    const before = stored();
+    const OTHER = ['52', '700', 'none', 'p3', 'high'];
+
+    await d.open();
+    check('the dialog starts from the stored defaults', same(await d.shown(), START), await d.shown());
+    await d.set(OTHER);
+    await d.close();
+    await d.open();
+    check('changed and closed without exporting: the next open shows the old values', same(await d.shown(), START) && same(stored(), before), await d.shown());
+
+    await d.set(OTHER);
+    await saveDialogAnswers(null);
+    await d.ui('export-run-button').click();
+    await page.waitForTimeout(500);
+    check('the save dialog cancelled: nothing is stored', same(stored(), before) && (await page.evaluate(() => window.__debug.exportState().status)) === 'idle', stored().export);
+    await saveDialogAnswers(artifact('lut.cube'));
+    await d.ui('export-lut-button').click();
+    await d.ui('export-lut-info').waitFor({ timeout: 60_000 });
+    check('a LUT export stores nothing', same(stored(), before), stored().export);
+    await d.close();
+
+    await d.open();
+    await d.ui('export-output-target').selectOption('out');
+    await d.set(OTHER);
+    await pressExport(artifact('a.jpg'));
+    await d.close();
+    await d.open();
+    check('exported, closed, opened: the values of that export', same(await d.shown(), OTHER), await d.shown());
+    check(
+      "settings.json: the defaults, not the output's own quality; the format, the unknown keys and everything else as before",
+      same(stored(), { ...before, export: { ...before.export, quality: 52, maxDim: 700, metadata: 'none', colorSpace: 'p3', sharpen: 'high' } }),
+      { before: before.export, after: stored().export }
+    );
+
+    await page.evaluate(async () => {
+      const presets = window.__debug.settingsState().exportPresets;
+      await window.__debug.updateSettings({ exportPresets: [...presets, { name: 'kept', quality: 64, maxDim: 800, metadata: 'all', colorSpace: 'adobergb', sharpen: 'low' }] });
+    });
+    const PRESET = ['64', '800', 'all', 'adobergb', 'low'];
+    await d.ui('export-preset').selectOption('kept');
+    await pressExport(artifact('b.jpg'));
+    await d.close();
+    await d.open();
+    check('exported with a preset chosen: its values stay', same(await d.shown(), PRESET), await d.shown());
+    await d.set(OTHER);
+    await d.close();
+
+    await page.waitForFunction(() => !window.__debug.graphDirty(), null, { timeout: 30_000 });
+    await app.close();
+    const app2 = await electron.launch({ args: [projectRoot] });
+    try {
+      const page2 = await app2.firstWindow();
+      page2.on('pageerror', (err) => pageErrors.push(String(err)));
+      await page2.waitForSelector('.app-layout', { timeout: 15_000 });
+      await page2.evaluate((p) => {
+        void window.__openImageByPath(p);
+      }, ARW_PATH);
+      await page2.waitForFunction(() => window.__debug?.imageState().status === 'ready', null, { timeout: 120_000 });
+      const d2 = dialogOf(page2);
+      await d2.open();
+      check('after a restart the dialog starts from the last export', same(await d2.shown(), PRESET), await d2.shown());
+    } finally {
+      await app2.close();
+    }
+  }
+
   check('no page errors across the exportsettings checks', pageErrors.length === 0, pageErrors);
 } finally {
-  await app.close();
+  await app.close().catch(() => {}); // section 11 closes it itself
   if (existsSync(SIDECAR)) unlinkSync(SIDECAR);
   if (ownUserData) rmSync(userDataDir, { recursive: true, force: true });
 }

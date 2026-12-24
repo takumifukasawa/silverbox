@@ -16,10 +16,17 @@
   ignore the key and keep it when they save.
 - "Snapshots" menu in the toolbar: save the current edit under a name, then
   apply (one undo step), rename or delete it. Delete asks first.
+- Exported files with metadata "all" also record which output they were rendered
+  from: `outputId`, the id of the output node, in the reproduction info (XMP)
+  and in the CLI's `--json`.
 - Compare view: a Wipe layout next to the two-pane one, with a draggable divider (Before, or the picked output, on the left; the current edit on the right).
 
 ### Changed
 
+- The export dialog starts from the settings of the last export (quality, long
+  edge, metadata, color space, sharpen, and the format of a multi-photo
+  export), also after a restart. Settings changed without exporting are not
+  kept.
 - When the open photo's edits cannot be written, switching to another project
   or starting a new one is cancelled and a notice says why.
 - The toolbar's star and flag buttons are off while a photo is loading.

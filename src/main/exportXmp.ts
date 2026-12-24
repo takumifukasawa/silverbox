@@ -152,6 +152,14 @@ export function cameraXmpProperties(meta: ExportExifMeta | undefined, policy: Ex
 }
 
 /**
+ * The output node ids that go into a file. The app names output nodes `out`
+ * and `output-<n>`, but a look written by hand may use any string, and this
+ * one ends up in every exported photo: an id that could be a path, an address
+ * or a sentence, or that is long, is left out (the rest of the info stays).
+ */
+const OUTPUT_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
+
+/**
  * The reproduction info (spec H1) from the renderer's request plus the app
  * version, as the object and the exact JSON text to embed — or the reason it
  * cannot be embedded: a malformed hash or baseline (never user data — a
@@ -166,7 +174,12 @@ export function buildReproductionInfo(
   if (typeof req.baselineExposureEV !== 'number' || !Number.isFinite(req.baselineExposureEV)) {
     return { error: 'baselineExposureEV is not a finite number' };
   }
-  const info: ReproductionInfo = { appVersion: String(appVersion), lookHash: req.lookHash, baselineExposureEV: req.baselineExposureEV };
+  const info: ReproductionInfo = {
+    appVersion: String(appVersion),
+    lookHash: req.lookHash,
+    baselineExposureEV: req.baselineExposureEV,
+    ...(typeof req.outputId === 'string' && OUTPUT_ID_PATTERN.test(req.outputId) ? { outputId: req.outputId } : {}),
+  };
   const json = JSON.stringify(info);
   const bytes = new TextEncoder().encode(json).length;
   if (bytes > REPRODUCTION_JSON_MAX_BYTES) return { error: `the JSON is ${bytes} bytes, over the ${REPRODUCTION_JSON_MAX_BYTES}-byte limit` };

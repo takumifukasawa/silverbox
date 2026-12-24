@@ -14,8 +14,8 @@ const W = 96;
 const H = 64;
 const META: ExportExifMeta = { cameraMake: 'SONY', cameraModel: 'ILCE-7M4', isoSpeed: 200, shutter: 1 / 125, aperture: 4, focalLength: 50 };
 const HASH = 'b11ddcc45f7a5a99e13ba016fcb1c0c4b169decd3ac06b094fd72cee57fdafd9';
-const REPRO = { lookHash: HASH, baselineExposureEV: 0.5 };
-const EXPECTED_JSON = `{"appVersion":"9.8.7","lookHash":"${HASH}","baselineExposureEV":0.5}`;
+const REPRO = { lookHash: HASH, baselineExposureEV: 0.5, outputId: 'output-1' };
+const EXPECTED_JSON = `{"appVersion":"9.8.7","lookHash":"${HASH}","baselineExposureEV":0.5,"outputId":"output-1"}`;
 
 function rgba8(): ArrayBuffer {
   const px = new Uint8Array(W * H * 4);
@@ -67,7 +67,7 @@ describe('reproduction info (spec H)', () => {
   for (const ext of ['jpg', 'png', 'tif']) {
     it(`${ext}: 'all' embeds the JSON in the silverbox namespace and reports it`, async () => {
       const res = await encodeExport(request(`all.${ext}`, 'all', { reproduction: REPRO }), undefined, '9.8.7');
-      expect(res.reproduction).toEqual({ appVersion: '9.8.7', lookHash: HASH, baselineExposureEV: 0.5 });
+      expect(res.reproduction).toEqual({ appVersion: '9.8.7', lookHash: HASH, baselineExposureEV: 0.5, outputId: 'output-1' });
       expect(res.warnings).toBeUndefined();
       const xmp = await xmpOf(res.path);
       expect(xmp).toContain('xmlns:silverbox="urn:silverbox:xmp:reproduction:1"');

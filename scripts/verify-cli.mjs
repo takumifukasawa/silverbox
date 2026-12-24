@@ -532,10 +532,10 @@ try {
     const fileJson = {};
     for (const p of [lookA, lookB, lookC]) fileJson[p] = await reproFromFile(results[p]?.output ?? '');
     check(
-      'each JPEG carries the reproduction JSON {appVersion,lookHash,baselineExposureEV}, keys in order',
+      'each JPEG carries the reproduction JSON {appVersion,lookHash,baselineExposureEV,outputId}, keys in order',
       [lookA, lookB, lookC].every((p) => {
         const j = fileJson[p] && JSON.parse(fileJson[p]);
-        return j && Object.keys(j).join(',') === 'appVersion,lookHash,baselineExposureEV' && j.appVersion === appVersion && typeof j.baselineExposureEV === 'number';
+        return j && Object.keys(j).join(',') === 'appVersion,lookHash,baselineExposureEV,outputId' && j.outputId === 'out' && j.appVersion === appVersion && typeof j.baselineExposureEV === 'number';
       }),
       fileJson
     );
@@ -605,7 +605,9 @@ try {
     // --output all (virtual copies): every file carries the photo's one hash.
     const vcMain = await reproFromFile(join(outDir, 'alloutputs-main.jpg'));
     const vcWeb = await reproFromFile(join(outDir, 'alloutputs-web.jpg'));
-    check('--output all: both outputs carry the same lookHash (one document)', vcMain !== null && vcMain === vcWeb, { vcMain, vcWeb });
+    const [infoMain, infoWeb] = [vcMain, vcWeb].map((j) => JSON.parse(j ?? '{}'));
+    check('--output all: both outputs carry the same lookHash (one document)', !!infoMain.lookHash && infoMain.lookHash === infoWeb.lookHash, { vcMain, vcWeb });
+    check('…and each its own outputId, the id in the look file', infoMain.outputId === 'out' && infoWeb.outputId === 'out2', { vcMain, vcWeb });
 
     // Looks whose hash depends on the photo: an error, never a wrong value.
     const oldLook = join(looksDir, 'old.json');

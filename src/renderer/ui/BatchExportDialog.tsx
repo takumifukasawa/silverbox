@@ -54,6 +54,7 @@ function BatchForm({ photoCount, form, choices, onChoices }: BatchFormProps) {
   const t = useText('exportDialogs');
   const setOpen = useAppStore((s) => s.setExportDialogOpen);
   const startBatchExport = useAppStore((s) => s.startBatchExport);
+  const rememberExportDefaults = useAppStore((s) => s.rememberExportDefaults);
   const openPhoto = useAppStore((s) => s.fileName);
   const [phase, setPhase] = useState<Phase>('choosing');
   const [problem, setProblem] = useState<StartProblem | null>(null);
@@ -104,12 +105,14 @@ function BatchForm({ photoCount, form, choices, onChoices }: BatchFormProps) {
     let next: Phase = 'choosing';
     try {
       const { destination, folder, output } = choices;
+      const { defaults, format } = form;
       const r = await startBatchExport({
         output: output === 'name' ? { kind: 'name', name } : { kind: output },
         outDir: destination === 'chosen' ? folder : null,
-        overrides: form.defaults,
-        format: form.format,
+        overrides: defaults,
+        format,
         saveFirst,
+        onStart: () => rememberExportDefaults({ ...defaults, format }),
       });
       if (!r.started && !cancelWanted.current) {
         const p = r.precondition;

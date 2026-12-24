@@ -1401,6 +1401,8 @@ export interface ExportReproductionRequest {
   lookHash: string;
   /** The Settings.baselineExposureEV the photo was decoded with. */
   baselineExposureEV: number;
+  /** The id of the output node rendered. Omitted when unknown. */
+  outputId?: string;
 }
 
 /**
@@ -1413,6 +1415,12 @@ export interface ReproductionInfo {
   appVersion: string;
   lookHash: string;
   baselineExposureEV: number;
+  /**
+   * The id of the output node in the look the file was rendered from. Absent
+   * in files from before this key, and when the id is not a plain one
+   * (exportXmp.ts's OUTPUT_ID_PATTERN).
+   */
+  outputId?: string;
 }
 
 export interface ExportEncodeResult {

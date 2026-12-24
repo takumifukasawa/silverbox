@@ -30,6 +30,8 @@ export interface BatchExportOptions {
    * doc with autosave OFF does not start.
    */
   saveFirst?: boolean;
+  /** Called once when the run starts, after every check; never when it is refused. */
+  onStart?: () => void;
 }
 
 /**

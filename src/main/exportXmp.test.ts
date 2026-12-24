@@ -123,6 +123,22 @@ describe('reproduction info (spec H)', () => {
     expect('json' in r && r.json).toBe(`{"appVersion":"1.2.3","lookHash":"${hash}","baselineExposureEV":-0.25}`);
   });
 
+  it('writes the output node id last, and leaves the key out when there is none to write', () => {
+    const base = { lookHash: hash, baselineExposureEV: 0 };
+    const json = `{"appVersion":"1","lookHash":"${hash}","baselineExposureEV":0`;
+    const jsonOf = (outputId?: string) => {
+      const r = buildReproductionInfo({ outputId, ...base }, '1');
+      return 'json' in r ? r.json : r.error;
+    };
+    expect(jsonOf('out')).toBe(`${json},"outputId":"out"}`);
+    expect(jsonOf('output-12')).toBe(`${json},"outputId":"output-12"}`);
+    expect(jsonOf()).toBe(`${json}}`);
+    // ids come from the look file, which can be written by hand: nothing that could be a path, a
+    // name or an address goes into the photo, and a long one never costs the rest of the info
+    for (const id of ['', '/photos/web', 'a@example.com', 'my web', '家族', 'x'.repeat(65), 'x'.repeat(5000)]) expect(jsonOf(id)).toBe(`${json}}`);
+    expect(jsonOf(7 as unknown as string)).toBe(`${json}}`);
+  });
+
   it('refuses a malformed hash, a non-finite baseline and JSON over the size limit', () => {
     expect('error' in buildReproductionInfo({ lookHash: 'A'.repeat(64), baselineExposureEV: 0 }, '1')).toBe(true);
     expect('error' in buildReproductionInfo({ lookHash: hash, baselineExposureEV: Number.NaN }, '1')).toBe(true);
