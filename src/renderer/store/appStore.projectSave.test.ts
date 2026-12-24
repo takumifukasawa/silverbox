@@ -1,0 +1,299 @@
+/**
+ * The project manifest reaches the disk whatever comes next: another project,
+ * New project, the Quick project's move, a close of the window. Manifest
+ * writes are held and released by hand, so the order is fixed; the 300 ms
+ * debounce is real time.
+ */
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { PreparedImage } from '../engine/decoder/decodeWorker';
+import { DEFAULT_SETTINGS } from '../../../shared/ipc';
+import { defaultGraphDoc, DEVELOP_KIND, parseGraphDoc, serializeGraphDoc } from '../engine/graph/graphDoc';
+import { emptyUndoStackState } from './undoStack';
+
+vi.mock('../engine/decoder/imageLoader', () => ({
+  loadImage: async (): Promise<PreparedImage> =>
+    ({ data: new Float32Array(4), width: 1, height: 1, fullWidth: 1, fullHeight: 1, flip: 0, decodeMs: 0, capture: { cameraModel: 'CAM' } }) as unknown as PreparedImage,
+}));
+
+const files = new Map<string, string>();
+const manifests = new Map<string, string>();
+/** Every manifest write in the order it was asked for. */
+const writes: { dir: string; photos: string[] }[] = [];
+/** Paths and directories that cannot be written. */
+const failWrites = new Set<string>();
+/** `holdFirst(key)`: the first write of `key` waits for `release(key)`, later ones do not. */
+const held = new Map<string, { taken: boolean; go: () => void; wait: Promise<void> }>();
+const holdFirst = (key: string): void => {
+  let go!: () => void;
+  const wait = new Promise<void>((r) => (go = r));
+  held.set(key, { taken: false, go, wait });
+};
+const release = (key: string): void => held.get(key)?.go();
+const gate = async (key: string): Promise<void> => {
+  const h = held.get(key);
+  if (!h || h.taken) return;
+  h.taken = true;
+  await h.wait;
+};
+const names = (text: string): string[] => (JSON.parse(text) as { photos: { path: string }[] }).photos.map((p) => p.path.split('/').pop()!);
+
+let projectDirOverride = '/p1';
+(globalThis as unknown as { window: unknown }).window = {
+  silverbox: new Proxy(
+    {
+      testFlags: {
+        isTest: true,
+        lensProfileAutoDefault: false,
+        baseCurveDefault: false,
+        forceDefaults: false,
+        get projectDirOverride() {
+          return projectDirOverride;
+        },
+      },
+      settingsGet: async () => DEFAULT_SETTINGS,
+      readFile: async () => new ArrayBuffer(8),
+      readSidecar: async (p: string) => files.get(p) ?? null,
+      writeSidecar: async (p: string, content: string) => {
+        await gate(p);
+        if (failWrites.has(p)) throw new Error('disk full');
+        files.set(p, content);
+      },
+      readProjectManifest: async (dir: string) => manifests.get(dir) ?? null,
+      writeProjectManifest: async (dir: string, content: string) => {
+        writes.push({ dir, photos: names(content) });
+        await gate(dir);
+        if (failWrites.has(dir)) throw new Error('no such volume');
+        manifests.set(dir, content);
+      },
+      projectPhotosStatus: async (_dir: string, photos: { path: string }[]) => photos.map((p) => ({ ...p, missing: false })),
+      fingerprintFile: async (p: string) => `fp:${p}`,
+      moveProjectFiles: async (src: string, dest: string, looks: string[]) => {
+        for (const name of looks) {
+          const text = files.get(`${src}/looks/${name}`);
+          files.delete(`${src}/looks/${name}`);
+          if (text !== undefined) files.set(`${dest}/looks/${name}`, text);
+        }
+        return { moved: looks.length, missingLook: 0, failed: [] };
+      },
+      sharedLooksList: async () => [],
+      repairSheetsList: async () => [],
+      presetsList: async () => [],
+    } as Record<string, unknown>,
+    { get: (t, k: string) => (k in t ? t[k] : async () => undefined) }
+  ),
+};
+(globalThis as unknown as { Worker: unknown }).Worker = class {
+  postMessage(): void {}
+};
+
+// imported after the stubs: the module reads window.silverbox when it loads
+const { useAppStore } = await import('./appStore');
+
+const [A, B, C, D] = ['a', 'b', 'c', 'd'].map((n) => `/photos/${n}.jpg`) as [string, string, string, string];
+const row = (p: string) => ({ path: p, look: `${p.split('/').pop()}.json` });
+const look = (p: string, dir = '/p1'): string => `${dir}/looks/${row(p).look}`;
+const manifest = (name: string, photos: string[]): string => JSON.stringify({ schemaVersion: 1, name, photos: photos.map(row) });
+const lookText = (p: string): string =>
+  serializeGraphDoc(defaultGraphDoc(), { fileName: p.split('/').pop()!, cameraModel: 'CAM', kind: 'jpg' }, '2026-12-24T00:00:00.000Z', undefined, 0, p, `fp:${p}`);
+const st = () => useAppStore.getState();
+const onDisk = (dir: string) => names(manifests.get(dir)!);
+const inMemory = () => st().project?.photos.map((p) => p.path.split('/').pop());
+const notice = () => st().projectNotice;
+const setEv = (ev: number) => st().updateNodeParam('dev', 'basic.ev', ev);
+const diskEv = (p: string, dir = '/p1') =>
+  parseGraphDoc(files.get(look(p, dir))!).graph.nodes.find((n) => n.kind === DEVELOP_KIND)?.develop?.basic.ev;
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const settle = async (): Promise<void> => {
+  for (let i = 0; i < 5; i++) await sleep(0);
+};
+/** Longer than the manifest's 300 ms debounce. */
+const debounce = () => sleep(360);
+
+beforeEach(async () => {
+  failWrites.clear();
+  for (const key of held.keys()) release(key);
+  held.clear();
+  projectDirOverride = '/quick';
+  await settle();
+  await st().newProject();
+  await debounce();
+  files.clear();
+  manifests.clear();
+  manifests.set('/p1', manifest('P1', [A, B, C]));
+  manifests.set('/p2', manifest('P2', [D]));
+  for (const p of [A, B, C]) files.set(look(p), lookText(p));
+  files.set(look(D, '/p2'), lookText(D));
+  useAppStore.setState({ settings: { ...DEFAULT_SETTINGS, autosaveSidecar: true }, undoStack: emptyUndoStackState() });
+  await st().openProjectByPath('/p1');
+  await debounce();
+  writes.length = 0;
+  useAppStore.setState({ projectNotice: null });
+});
+
+describe('a playlist change is saved whatever comes within its debounce', () => {
+  it('opening another project', async () => {
+    await st().removeFromProject([B]);
+    await st().openProjectByPath('/p2');
+    expect(onDisk('/p1')).toEqual(['a.jpg', 'c.jpg']);
+    await debounce();
+    expect(onDisk('/p1')).toEqual(['a.jpg', 'c.jpg']);
+    expect(onDisk('/p2')).toEqual(['d.jpg']);
+  });
+
+  it('New project', async () => {
+    await st().removeFromProject([B]);
+    await st().newProject();
+    expect(onDisk('/p1')).toEqual(['a.jpg', 'c.jpg']);
+  });
+
+  it('opening the same project again, also while its write is on the way', async () => {
+    await st().removeFromProject([B]);
+    await st().openProjectByPath('/p1');
+    expect(inMemory()).toEqual(['a.jpg', 'c.jpg']);
+
+    holdFirst('/p1');
+    await st().removeFromProject([C]);
+    await debounce(); // the write is under way
+    const reopening = st().openProjectByPath('/p1');
+    await settle();
+    release('/p1');
+    await reopening;
+    expect(inMemory()).toEqual(['a.jpg']);
+    await debounce();
+    expect(onDisk('/p1')).toEqual(['a.jpg']);
+  });
+});
+
+describe('the writes to one manifest', () => {
+  it('run in order: the newest list is the one that stays', async () => {
+    holdFirst('/p1');
+    await st().removeFromProject([B]);
+    await debounce();
+    await st().removeFromProject([C]);
+    await debounce();
+    release('/p1');
+    await settle();
+    expect(onDisk('/p1')).toEqual(['a.jpg']);
+  });
+
+  it('several changes within the debounce make one write', async () => {
+    await st().removeFromProject([B]);
+    await st().removeFromProject([C]);
+    await debounce();
+    expect(writes).toEqual([{ dir: '/p1', photos: ['a.jpg'] }]);
+  });
+
+  it('an ordinary look save makes none', async () => {
+    setEv(2);
+    await st().saveGraph();
+    await st().openImageByPath(B, { keepFolderContext: true });
+    await debounce();
+    expect(writes).toEqual([]);
+  });
+
+  it('opening a project makes one, after the debounce, and none once it was left', async () => {
+    await st().openProjectByPath('/p2');
+    expect(writes).toEqual([]);
+    await debounce();
+    expect(writes).toEqual([{ dir: '/p2', photos: ['d.jpg'] }]);
+    await st().openProjectByPath('/p1');
+    await st().openProjectByPath('/p2');
+    await st().newProject();
+    await debounce();
+    expect(writes).toHaveLength(1);
+  });
+});
+
+describe('saving the Quick project somewhere else', () => {
+  beforeEach(() => {
+    projectDirOverride = '/p1'; // the open project is the Quick one
+  });
+
+  it("a write already sent to the Quick project's manifest does not bring the photos back", async () => {
+    holdFirst('/p1');
+    await st().removeFromProject([B]);
+    await debounce(); // the write is under way
+    const moving = st().saveQuickProjectAs('/dest');
+    await settle();
+    release('/p1');
+    expect(await moving).toEqual({ ok: true });
+    await debounce();
+    expect(onDisk('/p1')).toEqual([]);
+    expect(onDisk('/dest')).toEqual(['a.jpg', 'c.jpg']);
+  });
+
+  it('says so when a manifest could not be written after the move', async () => {
+    failWrites.add('/dest');
+    await st().saveQuickProjectAs('/dest');
+    expect(notice()).toMatchObject({ kind: 'error', message: expect.stringMatching(/dest.*no such volume/) });
+    failWrites.clear();
+    await st().newProject();
+    expect(onDisk('/dest')).toEqual(['a.jpg', 'b.jpg', 'c.jpg']);
+  });
+});
+
+describe('a manifest that cannot be written', () => {
+  beforeEach(() => {
+    failWrites.add('/p1');
+  });
+
+  it('is reported, and written with the next change', async () => {
+    await st().removeFromProject([B]);
+    await debounce();
+    expect(notice()).toMatchObject({ kind: 'error', message: expect.stringMatching(/P1.*no such volume/) });
+    failWrites.clear();
+    await st().removeFromProject([C]);
+    await debounce();
+    expect(onDisk('/p1')).toEqual(['a.jpg']);
+  });
+
+  it.each([
+    ['New project', () => st().newProject()],
+    ['opening another project', () => st().openProjectByPath('/p2')],
+  ])('%s stays and says why; done again, it leaves', async (_name, act) => {
+    await st().removeFromProject([B]);
+    await act();
+    expect(st().project?.dir).toBe('/p1');
+    expect(inMemory()).toEqual(['a.jpg', 'c.jpg']);
+    expect(st().imageStatus).toBe('ready');
+    expect(notice()).toMatchObject({ kind: 'error', message: expect.stringMatching(/P1.*no such volume/) });
+    await act();
+    expect(st().project?.dir).not.toBe('/p1');
+    // given up for good: nothing writes the list later
+    failWrites.clear();
+    writes.length = 0;
+    await debounce();
+    expect(writes.filter((w) => w.dir === '/p1')).toEqual([]);
+  });
+
+  it('a change made after the refusal is refused once more before it is given up', async () => {
+    await st().removeFromProject([B]);
+    await st().newProject();
+    await st().removeFromProject([C]);
+    await st().newProject();
+    expect(st().project?.dir).toBe('/p1');
+    await st().newProject();
+    expect(st().project).toBeNull();
+  });
+
+  it('with the look of the open photo unwritable too: both are named, and the second try leaves', async () => {
+    await st().removeFromProject([B]);
+    setEv(5);
+    failWrites.add(look(A));
+    await st().newProject();
+    expect(st().project?.dir).toBe('/p1');
+    expect(notice()?.message).toMatch(/a\.jpg.*disk full/);
+    expect(notice()?.message).toMatch(/P1.*no such volume/);
+    await st().newProject();
+    expect(st().project).toBeNull();
+    expect(st().imageStatus).toBe('idle');
+  });
+
+  it('a project that was only opened does not hold anyone back', async () => {
+    await st().openProjectByPath('/p1');
+    await debounce();
+    expect(notice()).toBeNull();
+    await st().openProjectByPath('/p2');
+    expect(st().project?.dir).toBe('/p2');
+  });
+});

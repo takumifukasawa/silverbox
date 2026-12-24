@@ -96,6 +96,9 @@ const en = {
   openFailed: (path: string) => `failed to open ${path}`,
   openInterrupted: 'opening this photo was interrupted',
   editsNotSaved: (photo: string | null, detail: string) => `could not save your edits to ${photo ?? 'the open photo'}: ${detail}`,
+  photoListNotSaved: (project: string, detail: string) => `could not save the photo list of project "${project}": ${detail}`,
+  /** `unsaved`: the sentences above, joined. */
+  leaveAgain: (unsaved: string) => `${unsaved} — do it again to leave the project without saving this`,
   noImageOpen: 'no image open',
   photoMissing: 'photo file is missing — relink from the filmstrip',
   quickProjectUnknown: 'quick project directory is not yet known (settings still loading)',
@@ -418,6 +421,8 @@ const ja: typeof en = {
   openFailed: (path) => `${path} を開けませんでした`,
   openInterrupted: 'この写真を開く処理が途中で止まりました',
   editsNotSaved: (photo, detail) => `${photo === null ? '開いている写真' : `${photo} `}の編集を保存できませんでした: ${detail}`,
+  photoListNotSaved: (project, detail) => `プロジェクト「${project}」の写真の一覧を保存できませんでした: ${detail}`,
+  leaveAgain: (unsaved) => `${unsaved}。もう一度同じ操作をすると、保存せずにプロジェクトを閉じます`,
   noImageOpen: '画像を開いていません',
   photoMissing: '写真のファイルが見つかりません。フィルムストリップの「再リンク…」で選び直してください',
   quickProjectUnknown: '設定の読み込みが終わっていないため、クイックプロジェクトのフォルダがまだ分かりません',

@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import { OpenSession, StaleOpenError } from './openSession';
 import { isLookBeingSaved, lookSavesSettled, lookTurn, queueLookSave } from './lookSaves';
+import { ProjectSaves, type ProjectSaveFailure } from './projectSaves';
 import {
   batchDestinationDirs,
   batchExportPhotoPaths,
@@ -2274,6 +2275,27 @@ function lookProjectDir(lookPath: string): string | null {
   return /^(.*)\/looks\/[^/]+$/.exec(lookPath)?.[1] ?? null;
 }
 
+/** Every write of a project.silverbox, and what has to be on disk before one is read (projectSaves.ts). */
+const projectSaves = new ProjectSaves(
+  (dir, text) => window.silverbox.writeProjectManifest(dir, text),
+  (failure) => useAppStore.setState({ projectNotice: { kind: 'error', message: photoListNotSaved(failure) } })
+);
+
+function photoListNotSaved({ dir, error }: ProjectSaveFailure): string {
+  const { project } = useAppStore.getState();
+  const name = project?.dir === dir ? project.name : (dir.split('/').filter((s) => s.length > 0).pop() ?? dir);
+  return uiText('notices').photoListNotSaved(name, errorText(error));
+}
+
+/** The manifest of `dir`, with every change made to it so far. */
+async function readManifest(dir: string): Promise<string | null> {
+  await projectSaves.flush(dir);
+  return window.silverbox.readProjectManifest(dir);
+}
+
+/** Playlists as they were just read from disk; the manifest subscriber takes each out when it first sees it. */
+const playlistsFromDisk = new WeakSet<ProjectPhoto[]>();
+
 /** Set while saveQuickProjectAs moves the look files; saveGraph waits for it, so that it writes to the new place. */
 let lookMove: Promise<void> | null = null;
 
@@ -4445,13 +4467,14 @@ export const useAppStore = create<AppState>((rawSet, get) => {
     }
     let manifest: ProjectManifest;
     try {
-      const text = await window.silverbox.readProjectManifest(dir);
+      const text = await readManifest(dir);
       manifest = text !== null ? parseProjectManifest(text) : defaultProjectManifest('Quick');
     } catch (err) {
       console.warn(`could not read/parse the quick project manifest at ${dir}, starting fresh:`, err);
       manifest = defaultProjectManifest('Quick');
     }
     const project: ActiveProject = { dir, name: manifest.name, photos: manifest.photos, unknown: manifest.unknown ?? null };
+    playlistsFromDisk.add(project.photos);
     set({ project, sharedLookTexts: {} }); // stage D: fresh per-project baseline cache, same reset openProjectByPath's own activation gets
     // Stage D semantic 1: arm the shared-looks watcher for THIS (quick or
     // resolved) project too — openProjectByPath isn't the only path that
@@ -4522,7 +4545,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
    * use of it).
    */
   const resolveCliProjectLook = async (photoPath: string, dir: string): Promise<{ lookPath: string; project: ActiveProject }> => {
-    const text = await window.silverbox.readProjectManifest(dir);
+    const text = await readManifest(dir);
     if (text === null) throw new Error(`no project.silverbox found at ${dir}`);
     const manifest = parseProjectManifest(text);
     const project: ActiveProject = { dir, name: manifest.name, photos: manifest.photos, unknown: manifest.unknown ?? null };
@@ -4776,45 +4799,92 @@ export const useAppStore = create<AppState>((rawSet, get) => {
     }
   };
 
-  /** flushPendingAutosave's failure, which would otherwise go unseen: `state`'s photo keeps an edit its file does not have. */
-  const reportUnsavedEdit = (state: AppState, err: unknown): void => {
-    const name = documentPhoto(state)?.source.fileName ?? null;
-    raiseNotice('projectNotice', {
-      kind: 'error',
-      message: uiText('notices').editsNotSaved(name, errorText(err)),
-    });
-  };
+  const unsavedEditText = (state: AppState, err: unknown): string =>
+    uiText('notices').editsNotSaved(documentPhoto(state)?.source.fileName ?? null, errorText(err));
 
-  /**
-   * Before the open photo is closed: save its pending edit. `session` is the
-   * one the caller just made, so an open still loading has been stopped and
-   * nothing will finish it. False when the edit could not be written: it is
-   * only in memory then, so its photo stays open (or comes back in place of
-   * the one that was loading), and the caller must not close it.
-   */
-  const saveBeforeClosing = async (session: OpenSession): Promise<boolean> => {
+  /** flushPendingAutosave's failure, which would otherwise go unseen: `state`'s photo keeps an edit its file does not have. */
+  const reportUnsavedEdit = (state: AppState, err: unknown): void =>
+    raiseNotice('projectNotice', { kind: 'error', message: unsavedEditText(state, err) });
+
+  /** Save the open photo's pending edit; what to tell the user when it could not be written, else null. */
+  const savePendingEdit = async (): Promise<string | null> => {
     const closing = get();
     try {
       await flushPendingAutosave(closing);
       cancelAutosaveTimer();
-      return true;
+      return null;
     } catch (err) {
-      reportUnsavedEdit(closing, err);
-      const { imageStatus, image, departingPhoto } = get();
-      if (session.stale() || imageStatus !== 'loading') return false;
-      if (image && departingPhoto) {
-        set({
-          imageStatus: 'ready',
-          imagePath: departingPhoto.imagePath,
-          fileName: departingPhoto.source.fileName,
-          departingPhoto: null,
-        });
-      } else {
-        // the photo before the loading one failed to open, so there is no picture to go back to
-        set({ imageStatus: 'error', imageError: uiText('notices').openInterrupted });
-      }
+      return unsavedEditText(closing, err);
+    }
+  };
+
+  /**
+   * The open photo is not closed after all. `session` is the one the caller
+   * made for it, so an open still loading has been stopped and nothing will
+   * finish it: the photo before it comes back in its place.
+   */
+  const keepOpenPhoto = (session: OpenSession): void => {
+    const { imageStatus, image, departingPhoto } = get();
+    if (session.stale() || imageStatus !== 'loading') return;
+    if (image && departingPhoto) {
+      set({
+        imageStatus: 'ready',
+        imagePath: departingPhoto.imagePath,
+        fileName: departingPhoto.source.fileName,
+        departingPhoto: null,
+      });
+    } else {
+      // the photo before the loading one failed to open, so there is no picture to go back to
+      set({ imageStatus: 'error', imageError: uiText('notices').openInterrupted });
+    }
+  };
+
+  /**
+   * Before the open photo is closed: save its pending edit. False when it
+   * could not be written: it is only in memory then, so its photo stays open,
+   * and the caller must not close it.
+   */
+  const saveBeforeClosing = async (session: OpenSession): Promise<boolean> => {
+    const unsaved = await savePendingEdit();
+    if (unsaved === null) return true;
+    raiseNotice('projectNotice', { kind: 'error', message: unsaved });
+    keepOpenPhoto(session);
+    return false;
+  };
+
+  /** Everything a refused leave would have lost, by reference: any change to it makes another set. */
+  const unsavedWork = (s: AppState): readonly unknown[] => [
+    s.project?.photos,
+    s.graph,
+    s.sidecarRating,
+    s.sidecarFlag,
+    s.sidecarUnknownFields,
+  ];
+  /** What the last refused leave named as unsaved; leaving again with the same gives it up. */
+  let refusedLeave: readonly unknown[] | null = null;
+
+  /**
+   * Before the project is left: save the open photo's pending edit and the
+   * playlist. False when one could not be written: the project stays, and the
+   * notice says that the same action again leaves without it. A project whose
+   * disk is gone for good can be left that way.
+   */
+  const saveBeforeLeaving = async (session: OpenSession): Promise<boolean> => {
+    const work = unsavedWork(get());
+    const dir = get().project?.dir;
+    const unsavedEdit = await savePendingEdit();
+    const unsavedLists = dir === undefined ? [] : await projectSaves.flush(dir);
+    const unsaved = [...(unsavedEdit === null ? [] : [unsavedEdit]), ...unsavedLists.map(photoListNotSaved)];
+    if (unsaved.length > 0 && !(refusedLeave && work.every((part, i) => part === refusedLeave![i]))) {
+      refusedLeave = work;
+      const t = uiText('notices');
+      raiseNotice('projectNotice', { kind: 'error', message: t.leaveAgain(unsaved.join(t.separator)) });
+      keepOpenPhoto(session);
       return false;
     }
+    refusedLeave = null;
+    if (dir !== undefined) projectSaves.discard(dir);
+    return true;
   };
 
   /** Close the open photo, and any open still loading, down to the empty state; the project stays. */
@@ -5830,7 +5900,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
       p.split('/').pop() === PROJECT_MANIFEST_NAME ? p.slice(0, -(PROJECT_MANIFEST_NAME.length + 1)) : p
     );
     const manifestTexts = await Promise.all(
-      projectDirCandidates.map((dir) => window.silverbox.readProjectManifest(dir).catch(() => null))
+      projectDirCandidates.map((dir) => readManifest(dir).catch(() => null))
     );
     const projectIndex = manifestTexts.findIndex((text) => text !== null);
     if (projectIndex !== -1) {
@@ -5880,7 +5950,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
     set({ projectNotice: null }); // a fresh attempt (including a retry) starts clean
     let text: string | null;
     try {
-      text = await window.silverbox.readProjectManifest(dir);
+      text = await readManifest(dir);
     } catch (err) {
       console.warn(`openProjectByPath: could not read a project manifest at ${dir}:`, err);
       raiseNotice('projectNotice', { kind: 'error', message: uiText('notices').projectOpenFailed(dir, errorText(err)) });
@@ -5930,13 +6000,14 @@ export const useAppStore = create<AppState>((rawSet, get) => {
     const session = new OpenSession(dir);
     // Handled (the notice says what happened): the drop handler must not go
     // on and open `dir` as a folder.
-    if (!(await saveBeforeClosing(session))) return true;
+    if (!(await saveBeforeLeaving(session))) return true;
     // The photo stopped above never finishes loading; close it when no other
     // open takes its place.
     const closeStoppedPhoto = async (): Promise<void> => {
       if (!session.stale() && get().imageStatus === 'loading') await closeOpenPhoto();
     };
     const project: ActiveProject = { dir, name: manifest.name, photos: manifest.photos, unknown: manifest.unknown ?? null };
+    playlistsFromDisk.add(project.photos);
     // sharedLookTexts is project-scoped (stage D's per-slug baseline cache) —
     // a fresh empty cache for the new project, same reset shared_Looks itself
     // already gets below.
@@ -5991,7 +6062,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
     // pending belongs here just as much. An open still loading is superseded:
     // it must not reopen a photo in the closed project.
     const session = new OpenSession('');
-    if (!(await saveBeforeClosing(session))) return;
+    if (!(await saveBeforeLeaving(session))) return;
     if (session.stale()) new OpenSession(''); // same for a photo clicked while that was written
     // Reset the per-session quick-project cache (ensureActiveProject's own
     // module-scope variable) — the NEXT photo open/drop that needs a quick
@@ -10973,6 +11044,8 @@ export const useAppStore = create<AppState>((rawSet, get) => {
       return { ok: false, message: uiText('notices').saveBeforeMoveFailed(errorText(err)) };
     }
     await Promise.all(lookNames.map((name) => lookSavesSettled(lookPrefix + name)));
+    // A list that cannot be written there does not stop the move: the new project gets it from memory.
+    await projectSaves.flush(project.dir);
     let moveResult: MoveProjectFilesResult;
     try {
       moveResult = await window.silverbox.moveProjectFiles(project.dir, destDir, lookNames);
@@ -11012,12 +11085,9 @@ export const useAppStore = create<AppState>((rawSet, get) => {
     const curLookName = curLookPath?.startsWith(lookPrefix) ? curLookPath.slice(lookPrefix.length) : null;
     const newLookPath = curLookName !== null && !failedNames.has(curLookName) ? `${destDir}/looks/${curLookName}` : null;
     set({ project: newProject, folderDir: destDir, ...(newLookPath ? { currentLookPath: newLookPath } : {}) });
-    endMove();
-    if (newLookPath) void window.silverbox.watchSidecar(newLookPath);
-    reopenStopped();
-    // Quick's OWN manifest is no longer covered by the debounced playlist-
-    // save subscriber (bottom of this file) once `project` points elsewhere
-    // — written here, immediately, rather than left stale on disk. Rows that
+    // Quick's OWN manifest is no longer covered by the playlist-save
+    // subscriber (bottom of this file) once `project` points elsewhere — its
+    // new content is handed over here, in the same step. Rows that
     // failed to move STAY on Quick's playlist (their look is still there) —
     // this is no longer always an empty manifest, see stayBehindPhotos above.
     const remainingQuick: ProjectManifest = {
@@ -11026,7 +11096,12 @@ export const useAppStore = create<AppState>((rawSet, get) => {
       photos: stayBehindPhotos,
       ...(project.unknown ? { unknown: project.unknown } : {}),
     };
-    await window.silverbox.writeProjectManifest(quickDir, serializeProjectManifest(remainingQuick));
+    projectSaves.put(project.dir, () => serializeProjectManifest(remainingQuick));
+    endMove();
+    if (newLookPath) void window.silverbox.watchSidecar(newLookPath);
+    reopenStopped();
+    // The new list first: the photos are never in neither manifest.
+    const unsavedLists = [...(await projectSaves.flush(destDir)), ...(await projectSaves.flush(project.dir))];
     // NG3 fix pack: shared refresh, see refreshPlaylistStatus's doc comment.
     await get().refreshPlaylistStatus();
     // Completion notice (NG2 fix pack lifecycle — see raiseNotice): a clean
@@ -11036,6 +11111,10 @@ export const useAppStore = create<AppState>((rawSet, get) => {
     // project-op completion already surfaces through (no new modal
     // framework) — this is also the fix for "surfaces nothing on failure".
     const t = uiText('notices');
+    if (unsavedLists.length > 0) {
+      raiseNotice('projectNotice', { kind: 'error', message: unsavedLists.map(photoListNotSaved).join(t.separator) });
+      return { ok: true };
+    }
     const parts = [t.movedCount(moveResult.moved)];
     if (moveResult.missingLook > 0) parts.push(t.noLookCount(moveResult.missingLook));
     if (moveResult.failed.length > 0) parts.push(t.failedCount(moveResult.failed.length));
@@ -11243,39 +11322,35 @@ if (typeof window !== 'undefined' && window.silverbox) {
 // per-photo LOOK autosave never touches `project.photos` at all, so it can
 // never accidentally trigger a manifest rewrite (see docs/brief-bank/
 // project-storage.md's "don't rewrite it on every look autosave").
-let projectSaveTimer: ReturnType<typeof setTimeout> | null = null;
 let lastSavedPhotos: ProjectPhoto[] | null = null;
 useAppStore.subscribe((state) => {
   const project = state.project;
   if (!project || project.photos === lastSavedPhotos) return;
   lastSavedPhotos = project.photos;
-  if (projectSaveTimer !== null) clearTimeout(projectSaveTimer);
-  projectSaveTimer = setTimeout(() => {
-    projectSaveTimer = null;
-    // Read fresh state at fire time (not a closed-over `project`) — same
-    // "no stale reference" discipline saveGraph's own autosave timer below
-    // follows via useAppStore.getState().
-    const p = useAppStore.getState().project;
-    if (!p) return;
-    // NG fix pack (path policy migration): every manifest rewrite is a free
-    // chance to bring an older row's `path` in line with the current policy
-    // (relative only when it's actually inside `p.dir`, absolute otherwise —
-    // see relativizeProjectPath's doc comment) — resolve-then-relativize is a
-    // no-op for a row already in the current shape, and turns a pre-migration
-    // `../../…` row absolute the next time this project is touched at all
-    // (doc-is-truth, harmless either way).
-    const photos = p.photos.map((row) => ({
-      ...row,
-      path: relativizeProjectPath(p.dir, resolveProjectPath(p.dir, row.path)),
-    }));
-    const manifest: ProjectManifest = {
-      schemaVersion: 1,
-      name: p.name,
-      photos,
-      ...(p.unknown ? { unknown: p.unknown } : {}),
-    };
-    void window.silverbox.writeProjectManifest(p.dir, serializeProjectManifest(manifest));
-  }, 300);
+  const changed = !playlistsFromDisk.delete(project.photos);
+  projectSaves.put(
+    project.dir,
+    () => {
+      // NG fix pack (path policy migration): every manifest rewrite is a free
+      // chance to bring an older row's `path` in line with the current policy
+      // (relative only when it's actually inside `project.dir`, absolute otherwise —
+      // see relativizeProjectPath's doc comment) — resolve-then-relativize is a
+      // no-op for a row already in the current shape, and turns a pre-migration
+      // `../../…` row absolute the next time this project is touched at all
+      // (doc-is-truth, harmless either way).
+      const photos = project.photos.map((row) => ({
+        ...row,
+        path: relativizeProjectPath(project.dir, resolveProjectPath(project.dir, row.path)),
+      }));
+      return serializeProjectManifest({
+        schemaVersion: 1,
+        name: project.name,
+        photos,
+        ...(project.unknown ? { unknown: project.unknown } : {}),
+      });
+    },
+    changed
+  );
 });
 
 // Title bar (project-storage migration): keeps document.title in sync with
