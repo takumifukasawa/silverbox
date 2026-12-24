@@ -909,7 +909,14 @@ carries one XMP property:
 - namespace URI `urn:silverbox:xmp:reproduction:1`, prefix `silverbox`;
 - property `silverbox:Reproduction`, whose text is one JSON object, at most
   2,000 bytes of UTF-8, keys in this order:
-  `{"appVersion":"0.0.1","lookHash":"<64 hex>","baselineExposureEV":0.5}`.
+  `{"appVersion":"0.0.1","lookHash":"<64 hex>","baselineExposureEV":0.5,"outputId":"out"}`.
+
+`outputId` is the `id` of the output node (§4) the file was rendered from,
+in the look `lookHash` is the hash of; the hash is the same for every output
+of a look. The key is optional: files written before it was added do not have
+it, and it is left out when the id is not 1–64 ASCII letters, digits, `-` and
+`_` (the app's own ids are `out` and `output-<n>`; a look written by hand may
+hold any string, which must not end up in every exported photo).
 
 It never carries file paths, photo names, user names or output names. A
 JPEG or PNG gets it as its own XMP packet (its camera information stays in

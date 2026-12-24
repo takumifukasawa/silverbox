@@ -121,9 +121,10 @@ function ExportWarnings({ warnings }: { warnings: string[] }) {
  * outputs" (every output node, one file each, suffixed with its name — see
  * appStore.ts's exportSelectedOutputs/suffixExportPath).
  *
- * Persistence is unchanged: quality/maxDim/metadata/colorSpace/sharpen/presets
- * still live in settings.export / settings.exportPresets, same seed-once-from-
- * settings pattern the old toolbar controls used.
+ * Persistence: the rows start from settings.export every time the dialog opens,
+ * and starting an export (not the LUT one) stores their values there
+ * (rememberExportDefaults); closing without one drops them. Presets live in
+ * settings.exportPresets.
  *
  * The rows edit the defaults, whichever output is chosen (docs/spec/
  * features-next.md B). What an output overrides is shown next to the row with
@@ -161,6 +162,7 @@ function SingleExportDialog({ form }: { form: ExportForm }) {
   const exportWarnings = useAppStore((s) => s.exportWarnings);
   const setExportOverrides = useAppStore((s) => s.setExportOverrides);
   const exportSelectedOutputs = useAppStore((s) => s.exportSelectedOutputs);
+  const rememberExportDefaults = useAppStore((s) => s.rememberExportDefaults);
   const exportLut = useAppStore((s) => s.exportLut);
   const exportLutInfo = useAppStore((s) => s.exportLutInfo);
   const imageStatus = useAppStore((s) => s.imageStatus);
@@ -185,7 +187,7 @@ function SingleExportDialog({ form }: { form: ExportForm }) {
       : undefined;
 
   const runExport = () => {
-    void exportSelectedOutputs(target || 'active', undefined, defaults);
+    void exportSelectedOutputs(target || 'active', undefined, defaults, () => rememberExportDefaults(defaults));
   };
 
   const runLutExport = () => {

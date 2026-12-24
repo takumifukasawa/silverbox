@@ -141,12 +141,13 @@ const recomputedLookHash = (lookPath) => {
   const doc = JSON.parse(readFileSync(lookPath, 'utf8'));
   return createHash('sha256').update(JSON.stringify({ schemaVersion: doc.schemaVersion, graph: doc.graph }), 'utf8').digest('hex');
 };
-/** The lookHash in a file's reproduction info (spec H), or null. */
-const fileLookHash = async (path) => {
+/** A file's reproduction info (spec H), or null. */
+const fileReproduction = async (path) => {
   const xmp = (await sharp(path).metadata()).xmp?.toString('utf8') ?? '';
   const m = /<silverbox:Reproduction>([^<]*)<\/silverbox:Reproduction>/.exec(xmp);
-  return m ? JSON.parse(m[1].replace(/&quot;/g, '"').replace(/&amp;/g, '&')).lookHash : null;
+  return m ? JSON.parse(m[1].replace(/&quot;/g, '"').replace(/&amp;/g, '&')) : null;
 };
+const fileLookHash = async (path) => (await fileReproduction(path))?.lookHash ?? null;
 const tempFilesIn = (dir) => readdirSync(dir).filter((n) => n.includes('.silverbox-tmp-'));
 /** Decoded pixels of two same-sized files: mean |a - b| and mean |a - (255 - b)| per channel byte. */
 const pixelDistance = async (a, b) => {
@@ -471,6 +472,9 @@ try {
   );
   {
     const [hMain, hWeb] = await Promise.all((r4p2?.outputs ?? []).map(fileLookHash));
+    const outputIds = (await Promise.all((r4p2?.outputs ?? []).map(fileReproduction))).map((r) => r?.outputId);
+    const idsInLook = JSON.parse(readFileSync(looks[P2], 'utf8')).graph.nodes.filter((n) => n.type === 'output').map((n) => n.id);
+    check('all outputs: each file names its own output node by id', idsInLook.length === 2 && JSON.stringify(outputIds) === JSON.stringify(idsInLook), { outputIds, idsInLook });
     check("all outputs: both files carry the photo's look hash", !!hMain && hMain === hWeb && hMain === recomputedLookHash(looks[P2]), {
       hMain,
       hWeb,

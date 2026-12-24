@@ -191,6 +191,7 @@ import {
   type MoveProjectFilesResult,
   type PhotoFlag,
   type PresetSummary,
+  type ExportSettingsShape,
   type ReproductionInfo,
   type Settings,
 } from '../../../shared/ipc';
@@ -1802,9 +1803,18 @@ interface AppState {
    * (unless `path` is pre-supplied, e.g. by a verify script). Per-output
    * `opts` here are the FALLBACKS (dialog controls / CLI flags) — a target
    * node's own `node.export` overrides win per field (resolveExportSettings,
-   * applied inside exportOnePath).
+   * applied inside exportOnePath). `onStart` is called once when the export
+   * starts, so not when the save dialog is cancelled.
    */
-  exportSelectedOutputs(target: 'active' | 'all' | string, path?: string, opts?: ExportOverrides): Promise<void>;
+  exportSelectedOutputs(target: 'active' | 'all' | string, path?: string, opts?: ExportOverrides, onStart?: () => void): Promise<void>;
+  /**
+   * Keep the export dialog's defaults in `settings.export`, where the dialog
+   * starts from the next time. The dialog calls it from `onStart`: values
+   * changed without exporting are not kept. A failed save is only logged, the
+   * export goes on. The CLI never reads `settings.export` (its defaults are
+   * cliArgs.ts's), so this cannot change what a CLI render writes.
+   */
+  rememberExportDefaults(values: ExportSettingsShape): void;
   /**
    * Headless CLI renderer's whole batch (main/index.ts's `--render` mode):
    * opens each image fresh (its own sidecar, or `job.preset` applied on the
@@ -4195,7 +4205,9 @@ export const useAppStore = create<AppState>((rawSet, get) => {
       maxDim: effective.maxDim ?? null,
       metadata,
       colorSpace,
-      ...(lookHashHex !== null ? { reproduction: { lookHash: lookHashHex, baselineExposureEV } } : {}),
+      ...(lookHashHex !== null
+        ? { reproduction: { lookHash: lookHashHex, baselineExposureEV, ...(targetNode ? { outputId: targetNode.id } : {}) } }
+        : {}),
       // Absent everywhere (no override, no dialog/CLI value) → 'none': main
       // never calls sharpen and the file is byte-identical to before (spec F1).
       sharpen: effective.sharpen ?? 'none',
@@ -9450,7 +9462,15 @@ export const useAppStore = create<AppState>((rawSet, get) => {
     set({ exportDialogOpen: open });
   },
 
-  async exportSelectedOutputs(target, path, opts) {
+  rememberExportDefaults(values) {
+    const stored = get().settings.export;
+    if ((Object.keys(values) as (keyof ExportSettingsShape)[]).every((key) => stored[key] === values[key])) return;
+    get()
+      .updateSettings({ export: values })
+      .catch((err) => console.warn('the export defaults were not saved:', err));
+  },
+
+  async exportSelectedOutputs(target, path, opts, onStart) {
     if (batchExportBlocks()) return;
     const { imagePath, fileName, graph, renderer, imageStatus, exportStatus, activeOutputId } = get();
     if (!imagePath || !fileName || !renderer || imageStatus !== 'ready' || exportStatus === 'working') return;
@@ -9476,6 +9496,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
     }
 
     set({ exportStatus: 'working', exportError: null, exportInfo: null, exportBatchInfo: null, exportWarnings: [] });
+    onStart?.();
     const exportWarnings: string[] = [];
     try {
       const paths: string[] = [];
@@ -9611,6 +9632,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
       batchExportToken = token;
       setExternalRunsSuspended(true);
       set({ batchExport: { running: true, total: photos.length, completed: 0, currentPath: null, cancelRequested: false, summary: null } });
+      opts.onStart?.();
       for (const path of photos) {
         // A7: cancel takes effect between photos only.
         if (get().batchExport?.cancelRequested) {

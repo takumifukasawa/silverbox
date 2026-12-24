@@ -130,3 +130,4 @@ spec は [../../spec/features-next-3.md](../../spec/features-next-3.md)。衝突
 - 2026-12-24: 画面の言語の切り替え（`docs/spec/i18n.md`、L01〜L08）を実装。設定画面の Language で「システム / English / 日本語」を選ぶ。Fable のレビュー 12 件のうち 10 件を修正し、2 件は `docs/tech-debt.md` に記録。新しい画面の文言は `src/renderer/i18n/` の辞書に日英の両方で書き、エンジンや main の英語の理由は `reasons.ts` に足す。画面を足したら `scripts/lib/i18nScreens/` にも足す（英語の直書きは `verify:i18n` が画面を見て見つける）。残り: 日本語・1440 px 幅で比較中のツールバーが 3 段になる（英語は 2 段）、macOS のファイル選択の窓の文言は実機で未確認。
 - 2026-12-24: 言語の切り替えまで入れた `cfe5e94` で `node scripts/run-verify.mjs`: `SUITE: PASS 100/100`（build: 41.9s, total wall time: 873.5s）。残りは利用者の確認（手触り、main への merge）と第 3 波。
 - 2026-12-24: 手触りの確認（グレインの比較画像の承認を含む）は後で行うことにして、先に main へ入れる（ユーザー決定）。`ROADMAP.md`、`docs/feature-gap-analysis.md`、`docs/handoff.md` を今の状態に更新。
+- 2026-12-24: ES を merge。書き出しを始めたときの設定を `settings.export` に残し、次に開いたときの値にする（書き出さずに閉じた変更は残さない）。再現情報に出力ノードの ID（`outputId`）を足した。

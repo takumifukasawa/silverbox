@@ -147,14 +147,13 @@ Display P3 export, reproduction info in exported files; blend modes; manual
 vertical / horizontal perspective correction that masks and spots follow;
 band-limited grain with Roughness; region sliders for the tone curve;
 dehaze that adapts to the photo; snapshots in the sidecar; a history panel;
-wipe compare; node editor multi-select, reroute nodes and an add menu; the
+wipe compare; soft proofing with a gamut warning (sRGB / Display P3); node editor multi-select, reroute nodes and an add menu; the
 UI rebuilt on vernia-ui; the interface in English and Japanese.
 
 ## In flight / agreed order
 
 Wave 3 ([docs/spec/features-next-3.md](docs/spec/features-next-3.md)):
-dragging on the photo to move HSL bands and curves, then soft proofing with
-a gamut warning (sRGB / P3 only). Waiting for a decision before they start:
+dragging on the photo to move HSL bands and curves. Waiting for a decision before they start:
 HDR gain-map export, AI masks, content-aware repair, how the denoise model
 is distributed.
 

@@ -123,11 +123,13 @@ never overridden per output.
 Reproduction info: under --metadata all (the default) every file — JPEG,
 PNG and TIFF — carries one JSON object in its XMP (namespace
 urn:silverbox:xmp:reproduction:1, property silverbox:Reproduction):
-{"appVersion","lookHash","baselineExposureEV"}. lookHash is the SHA-256 of
-the look the file was rendered from (docs/sidecar-spec.md "Look hash"); it
-never includes paths, photo names or output names. minimal and none carry
-none. If it cannot be embedded the file is still written, without it, and
-the result carries a warning.
+{"appVersion","lookHash","baselineExposureEV","outputId"}. lookHash is the
+SHA-256 of the look the file was rendered from (docs/sidecar-spec.md "Look
+hash"); outputId is the id of the output node in it, left out unless it is
+1-64 letters, digits, - and _. The JSON never includes paths, photo names or
+output names. --json reports the same object. minimal and none carry none.
+If it cannot be embedded the file is still written, without it, and the
+result carries a warning.
 
 Exit codes: 0 every file succeeded, 1 one or more files failed (the rest
 still render and are reported), 2 bad usage.

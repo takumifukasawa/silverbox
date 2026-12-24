@@ -26,8 +26,8 @@ The tables below keep the original reasoning. Closed since then: B&W mixer,
 auto tone, perspective correction (manual), region sliders of the tone curve,
 history panel, multi-select with apply-preset-to-selection, snapshots, blend
 modes, node bypass, wipe compare, scene-adaptive dehaze, sidecar visual diff,
-sidecar spec, reproducibility stamp, grain quality. In progress (wave 3):
-drag-on-image adjustment, soft proofing. Waiting for a decision: HDR gain map,
+sidecar spec, reproducibility stamp, grain quality, soft proofing. In
+progress (wave 3): drag-on-image adjustment. Waiting for a decision: HDR gain map,
 AI masks, content-aware repair. The current order is in
 [ROADMAP.md](../ROADMAP.md).
 

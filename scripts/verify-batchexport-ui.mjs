@@ -312,6 +312,7 @@ try {
   await chooseSegment(byId('batch-export-destination'), 'chosen');
   check('one folder, none chosen: Export is off', await byId('export-run-button').isDisabled(), null);
   await chooseFolder(readonly);
+  await byId('export-maxdim').fill('777'); // only in batches that do not start: never kept
   await byId('export-run-button').click();
   await byId('batch-export-problem').waitFor();
   let problem = await byId('batch-export-problem').innerText();
@@ -346,6 +347,13 @@ try {
   await byId('export-button').click();
   await dialog.waitFor();
   const out = folder('書き出し先');
+  const formatShown = () => readSegment(byId('batch-export-format'));
+  const storedExport = () => S(() => window.__debug.settingsState().export);
+  check(
+    'a batch that did not start keeps nothing: the dialog shows the stored defaults',
+    (await byId('export-maxdim').inputValue()) === '' && (await formatShown()) === 'jpeg' && (await storedExport()).maxDim === null,
+    [await byId('export-maxdim').inputValue(), await formatShown(), await storedExport()]
+  );
   await chooseFolder(out);
   await chooseSegment(byId('batch-export-format'), 'tiff');
   check(
@@ -388,6 +396,11 @@ try {
   await byId('export-button').click();
   await dialog.waitFor();
   check('the dialog is ready for the next export, with the last folder', (await title()) === 'Export 4 photos' && (await byId('batch-export-folder').textContent()) === out, await title());
+  check(
+    'it starts from the values of the batch, the format too',
+    (await byId('export-maxdim').inputValue()) === '500' && (await formatShown()) === 'tiff' && (await storedExport()).maxDim === 500 && (await storedExport()).format === 'tiff',
+    [await byId('export-maxdim').inputValue(), await formatShown(), await storedExport()]
+  );
   await page.keyboard.press('Escape');
   await dialog.waitFor({ state: 'detached' });
 

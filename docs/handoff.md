@@ -18,7 +18,7 @@
 | UI の vernia-ui への置き換え | main 済み。`src/renderer/ui/kit/` を使う | `docs/spec/vernia-ui.md`、`node scripts/check-ui-kit.mjs` |
 | 画面の言語（英語 / 日本語） | main 済み。文言は `src/renderer/i18n/` の辞書に両方書く | `docs/spec/i18n.md`、`npm run verify:i18n` |
 | 写真の切り替え中の編集の持ち主 | 修正して main 済み。`documentPhoto()` と `lookTurn()` を使う | `docs/learnings.md`（2026-12-24） |
-| ワイプ比較、スナップショット、履歴パネル、範囲別トーンカーブ、dehaze の適応、Adobe RGB | main 済み（第 3 波の前半） | `docs/spec/features-next-3.md` |
+| ワイプ比較、スナップショット、履歴パネル、範囲別トーンカーブ、dehaze の適応、Adobe RGB、ソフトプルーフ | main 済み（第 3 波） | `docs/spec/features-next-3.md` |
 | ベーストーン（決定 0001 + 0002） | main 済み。None / Reinhard / Sigmoid / AgX / AgX Punchy / ACES の 6 種すべて残す（2026-11-24 ユーザー決定） | `docs/plans/completed/base-tone-stage.md`、`npm run verify:basetone` |
 | Adobe Color (local) | Source の選択肢から非表示（フラグで戻せる） | `docs/decisions/0003-hide-acrlook-source.md` |
 | スポイトのルーペ（WB / ColorKey 共通） | main 済み・手触り OK | `src/renderer/ui/PixelLoupe.tsx`、`npm run verify:loupe` |
@@ -30,7 +30,7 @@
 ## NEXT（依存順。順序制約があれば明記）
 
 1. **手触りの確認**（ユーザー）。見る所: グレインの見た目、出力シャープの 3 段階の強さ、日本語の訳語、写真を続けて切り替えたときの編集、書き出し画面、ノードエディタの操作、遠近補正、dehaze。問題があれば main の上で直す。
-2. **第 3 波の残り**（別のセッション）。写真の上のドラッグでの調整、ソフトプルーフ。HDR、AI マスク、修復、ノイズ除去のモデルの配布はユーザーの判断待ち。
+2. **第 3 波の残り**（別のセッション）。写真の上のドラッグでの調整。HDR、AI マスク、修復、ノイズ除去のモデルの配布はユーザーの判断待ち。
 3. **MCP サーバー**（[決定 0008](decisions/0008-ai-access-mcp-first.md)）。共通パッケージを待つ。始める前にユーザーに確認する。
 4. **ランタイム依存と IPC**。レビュー（[architecture-audit.md](architecture-audit.md)）の P1 に沿って、Electron・sharp の更新検証、IPC 境界の強化、manifest 保存競合の再現・修正を進める。
 5. **store 分割**（[store-split](plans/active/store-split.md)）は準備段階。MCP サーバーと同じ場所を触るので、順番を先に決める。

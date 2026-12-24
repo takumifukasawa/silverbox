@@ -171,8 +171,8 @@ function SharpenRow({ value, disabled, onChange, override }: FieldRowProps<Expor
 }
 
 /**
- * The defaults the rows edit. Seeded from settings.export every time the dialog OPENS — a
- * settingsGet() round-trip may have landed while it was closed.
+ * The defaults the rows edit. Seeded from settings.export every time the dialog OPENS: what the
+ * last export started with (rememberExportDefaults), not what was changed and then closed.
  */
 export function useExportForm(open: boolean) {
   const saved = useAppStore((s) => s.settings.export);
