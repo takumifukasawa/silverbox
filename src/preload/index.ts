@@ -85,6 +85,17 @@ const api: SilverboxApi = {
     return () => ipcRenderer.removeListener(IPC.openPath, listener);
   },
   appReady: () => ipcRenderer.send(IPC.appReady),
+  onSaveBeforeClose: (callback) => {
+    ipcRenderer.on(IPC.saveBeforeClose, () => {
+      // a callback that throws must not keep the window open
+      callback().then(
+        (saved) => ipcRenderer.send(IPC.saveBeforeCloseDone, saved),
+        () => ipcRenderer.send(IPC.saveBeforeCloseDone, true)
+      );
+    });
+    ipcRenderer.send(IPC.saveBeforeCloseReady);
+  },
+  reportUnsavedWork: (unsaved) => ipcRenderer.send(IPC.unsavedWork, unsaved),
   checkGoldenImage: (req) => ipcRenderer.invoke(IPC.goldenCheck, req),
   diffRenderImages: (req) => ipcRenderer.invoke(IPC.diffRenderImages, req),
   runExternalTool: (req) => ipcRenderer.invoke(IPC.externalToolRun, req),

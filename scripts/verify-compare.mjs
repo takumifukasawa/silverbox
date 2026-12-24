@@ -275,6 +275,61 @@ try {
   await page.keyboard.press('Escape');
   await page.waitForFunction(() => window.__debug.compareState().mode === false, null, { timeout: 30_000 });
 
+  // -------------------------------------------------------------------
+  console.log('verify-compare (7. Escape on an open menu closes that menu and nothing else):');
+  await page.evaluate(() => window.__debug.selectNode('dev'));
+  // Compare and inspect mode turn each other off: inspect mode has its own case below.
+  const compareAndSelection = () =>
+    page.evaluate(() => {
+      const s = window.__storeForVerify.getState();
+      s.setCompareMode(true);
+      s.setFilmstripSelection(['/no/such/photo.jpg']);
+    });
+  await compareAndSelection();
+  const modes = () =>
+    page.evaluate(() => {
+      const s = window.__storeForVerify.getState();
+      return { compare: s.compareMode, selected: s.filmstripSelection.length, inspect: s.inspectNodeId };
+    });
+  const allOn = JSON.stringify({ compare: true, selected: 1, inspect: null });
+  const byId = (testId) => page.locator(`[data-testid="${testId}"]`);
+  for (const [name, button, list, click] of [
+    ['Base tone', 'base-tone-select', 'base-tone-list'],
+    ['Presets', 'presets-button', 'presets-menu'],
+    ['Snapshots', 'snapshots-button', 'snapshots-menu'],
+    ['Shared look', 'shared-look-button', 'shared-look-menu'],
+    ['Add node', 'add-node-button', 'add-node-menu'],
+    ['Open…', 'open-menu-toggle', 'open-menu'],
+    ['filmstrip photo', 'filmstrip-cell', 'filmstrip-cell-menu', { button: 'right' }],
+  ]) {
+    await byId(button).first().scrollIntoViewIfNeeded();
+    await byId(button).first().click(click);
+    await byId(list).waitFor({ timeout: 5_000 });
+    // held down: the repeats of the press that closed it do nothing either
+    await page.keyboard.down('Escape');
+    await page.keyboard.down('Escape');
+    await page.keyboard.up('Escape');
+    const open = await byId(list).count();
+    const after = await modes();
+    check(`${name}: the menu is closed; compare and the selection stay`, open === 0 && JSON.stringify(after) === allOn, { open, after });
+    // a menu that stayed open would cover the next one's button
+    if (open > 0) await page.locator('.add-node-menu-backdrop, .filmstrip-popup-backdrop').first().click();
+    await compareAndSelection();
+  }
+  await byId('snapshots-button').click();
+  await byId('snapshot-name').click();
+  await page.keyboard.press('Escape');
+  check('also from the text field of a menu', (await byId('snapshots-menu').count()) === 0 && JSON.stringify(await modes()) === allOn, await modes());
+  await page.keyboard.press('Escape');
+  check('with no menu open, Escape leaves both as before', JSON.stringify(await modes()) === JSON.stringify({ compare: false, selected: 0, inspect: null }), await modes());
+
+  await page.evaluate(() => window.__storeForVerify.getState().setInspectNode('dev'));
+  await byId('base-tone-select').click();
+  await page.keyboard.press('Escape');
+  check('inspect mode stays too', (await byId('base-tone-list').count()) === 0 && (await modes()).inspect === 'dev', await modes());
+  await page.keyboard.press('Escape');
+  check('and ends with the next Escape', (await modes()).inspect === null, await modes());
+
   check('no page errors across the compare verify checks', pageErrors.length === 0, pageErrors);
 } finally {
   await app.close();

@@ -12,7 +12,7 @@ import {
 } from '../engine/graph/graphDoc';
 import { stripSpatialDevelopParams } from '../engine/graph/developNode';
 import { keepInWindow } from './keepInWindow';
-import { Button, Select } from './kit';
+import { Button, Select, useMenuEscape } from './kit';
 import { overridesBadge } from './nodeText';
 import { useText } from '../i18n';
 
@@ -200,6 +200,7 @@ function FilmstripCell({
   // direction it opened, since clipping applies to the ancestor's bounding
   // box on every side, not just the one the popup happened to overflow past.
   const [menuPos, setMenuPos] = useState<{ x: number; y: number } | null>(null);
+  useMenuEscape(menuPos !== null, () => setMenuPos(null));
   // Virtual-copy count badge popover (docs/brief-bank/virtual-copy.md) — same
   // fixed-position-anchored-to-the-pointer pattern as `menuPos` above, kept
   // as its own state since the two can't both be open (Remove's context menu

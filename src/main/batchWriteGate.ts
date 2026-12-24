@@ -4,16 +4,31 @@
  * placed is held until that write finishes, so the close never cuts a file
  * in half. Only the write in flight is waited for — once a close is pending,
  * `begin()` refuses new writes, so the rest of the batch is not exported on
- * the way out. Pure bookkeeping; main/index.ts wires it to the window's
- * `close` event and the exportEncode handler.
+ * the way out. Pure bookkeeping; closeGate.ts asks it when the window closes,
+ * main/index.ts wires it to the exportEncode handler.
  */
 export class BatchWriteGate {
   private inFlight = 0;
   private waiters: (() => void)[] = [];
+  private held = false;
+
+  /** True when no batch file is being written. */
+  get idle(): boolean {
+    return this.inFlight === 0;
+  }
+
+  /** From here to `release()` no new write starts, whether or not one is in flight. */
+  hold(): void {
+    this.held = true;
+  }
+
+  release(): void {
+    this.held = false;
+  }
 
   /** Call before a batch write starts. Throws while a close is waiting. */
   begin(): void {
-    if (this.waiters.length > 0) throw new Error('the window is closing — batch export stopped');
+    if (this.held || this.waiters.length > 0) throw new Error('the window is closing — batch export stopped');
     this.inFlight++;
   }
 

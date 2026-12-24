@@ -101,7 +101,7 @@ per era, not only ms1-era).
 | 優先度 | 所見と根拠 | 対応と受け入れ条件 |
 |---|---|---|
 | P1・修正済み | `src/main/settings.ts` の並行した初回更新で片方が失われ、書き込み失敗時も未保存の設定がキャッシュに出ていた | 初期化を共有し、更新を直列化。最初の並行更新で両方を保持し、書き込み失敗後も最後に保存した値を読み出せることを unit test で確認 |
-| P1 | `appStore.ts` の manifest 保存は単一の debounce をプロジェクト間で共有する。切り替えが先に来ると前の playlist 編集が保存されない経路があり、既に発行した保存と Quick project 移行も競合しうる。書き込み Promise の失敗通知もない | ディレクトリ別の保存キューと flush を設ける。A→B 切り替え、Quick 移行、失敗・再試行を制御した遅延で再現する |
+| P1・修正済み | `appStore.ts` の manifest 保存は単一の debounce をプロジェクト間で共有していた。切り替えが先に来ると前の playlist 編集が保存されず、既に発行した保存と Quick project 移行も競合した。書き込みの失敗も通知されなかった | ディレクトリ別の保存キューと flush（`src/renderer/store/projectSaves.ts`）を設けた。A→B 切り替え、Quick 移行、失敗・再試行を、書き込みの完了を手で遅らせる unit test（`appStore.projectSave.test.ts`）で確認 |
 | P1 | `main/index.ts` の IPC はファイル読み込みを任意パスに許し、外部プロセスの起動確認は renderer 側にある。preload は `sandbox: false` で、main window に明示的なナビゲーション制限と popup 拒否が見当たらない。CSP と context isolation は有効 | main が選択済みパスと実行許可を保持し、送信元 frame と入力サイズを検証する。読み込み、CLI、D&D、外部ツールの既存操作を回帰テストで固定し、未承認操作が main で拒否されることを確認する |
 | P1 | 2026-12-10 の `npm audit` は 33 package（critical 3、high 15、moderate 15）を報告。Electron 43.1.0 と sharp 0.35.3 は high。critical は Vitest、tinypool、cross-spawn の開発依存経路。Electron は devDependencies にあっても製品ランタイム | まず Electron と sharp を更新候補にし、macOS package と encode/decode を検証する。開発依存の更新は CI と verify runner を通してから取り込む。advisory と実際に到達するコードは個別に照合する |
 | P2 | `engine/gpu/renderClient.ts` の worker RPC は pending を reply で解決する。worker の異常終了時に保留を reject する経路が見当たらず、export 等が待ち続ける可能性がある。decode 側は既存 pending を reject するが worker は保持する | worker の終了・`messageerror`・同期送信エラーをテストし、保留から解放して再初期化またはエラー表示に到達させる |

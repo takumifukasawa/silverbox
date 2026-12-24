@@ -15,7 +15,7 @@ const testFlags = { isTest: false, lensProfileAutoDefault: false, baseCurveDefau
 /** Overridable preload stubs, cleared by resetBatchTestState. */
 export const api: Record<string, unknown> = {};
 (globalThis as unknown as { window: unknown }).window = {
-  silverbox: new Proxy({ testFlags } as Record<string, unknown>, {
+  silverbox: new Proxy({ testFlags, reportUnsavedWork: () => {} } as Record<string, unknown>, {
     get: (target, key) => {
       if (key in api) return api[key as string];
       if (key in target) return target[key as string];

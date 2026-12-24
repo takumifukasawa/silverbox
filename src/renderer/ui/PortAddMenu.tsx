@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, type RefObject } from 'react';
 import type { AddableKind } from '../engine/graph/graphDoc';
 import { addKindLabel } from './labels';
-import { Button } from './kit';
+import { Button, useMenuEscape } from './kit';
 import { useText } from '../i18n';
 
 const WINDOW_MARGIN = 8;
@@ -10,7 +10,7 @@ const WINDOW_MARGIN = 8;
  * The add menu a wire dropped on empty space opens (docs/spec/features-next.md
  * D4), at the pointer and kept inside the window. The backdrop takes the
  * outside press, so that press closes the menu and does nothing else. Keys
- * come through portAddMenuKey.
+ * come through portAddMenuKey, except Escape (useMenuEscape).
  */
 export function PortAddMenu({
   at,
@@ -28,6 +28,7 @@ export function PortAddMenu({
 }) {
   const t = useText('menus');
   const firstRef = useRef<HTMLButtonElement>(null);
+  useMenuEscape(true, onClose);
   useLayoutEffect(() => {
     const list = listRef.current;
     if (!list) return;
@@ -76,7 +77,7 @@ export function PortAddMenu({
 export function portAddMenuKey(ev: KeyboardEvent, list: HTMLElement | null, onClose: () => void): void {
   if (ev.metaKey || ev.ctrlKey || ev.altKey) return;
   ev.stopImmediatePropagation();
-  if (ev.key === 'Escape' || ev.key === 'Tab') {
+  if (ev.key === 'Tab') {
     ev.preventDefault();
     onClose();
     return;

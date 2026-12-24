@@ -19,7 +19,7 @@ import { addKindLabel } from './labels';
 import { useText } from '../i18n';
 import { isRemovableNode } from '../store/nodeEdits';
 import { useNodeSelection } from './nodeSelectionStore';
-import { Button, IconButton, Segmented, Select } from './kit';
+import { Button, IconButton, Segmented, Select, useMenuEscape } from './kit';
 import { useCompareViewStore } from '../store/compareViewStore';
 import { CaretIcon, CrossIcon, FlagIcon, RedoIcon, StarClearIcon, StarIcon, UndoIcon } from './toolbarIcons';
 
@@ -43,6 +43,7 @@ function AddNodeMenu() {
   const duplicateOutput = useAppStore((s) => s.duplicateOutput);
   const addLutNodeFromDialog = useAppStore((s) => s.addLutNodeFromDialog);
   const [open, setOpen] = useState(false);
+  useMenuEscape(open, () => setOpen(false));
   const kinds: AddableKind[] = [
     CUSTOM_KIND,
     BLEND_KIND,
@@ -137,6 +138,7 @@ function OpenMenu() {
   const project = useAppStore((s) => s.project);
   const quickSessionDir = useAppStore((s) => s.quickSessionDir);
   const [open, setOpen] = useState(false);
+  useMenuEscape(open, () => setOpen(false));
   const busy = imageStatus === 'loading';
   // "Save as project…" (Quick project → real project, MOVE — see
   // saveQuickProjectAs's own doc comment) only makes sense while the ACTIVE

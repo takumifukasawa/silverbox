@@ -15,5 +15,5 @@ export { ParamRow, type ParamDef, type ParamRowProps } from './ParamRow';
 export { Section, type SectionProps } from './Section';
 export { Dialog, DialogRow, type DialogProps, type DialogRowProps } from './Dialog';
 export { controlOwnsKey } from './keys';
-export { installModalKeys, modalBlocksShortcut } from './modal';
+export { installModalKeys, modalBlocksShortcut, useMenuEscape } from './modal';
 export { applySilverboxTheme } from './theme';
