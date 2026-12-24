@@ -29,6 +29,11 @@ type OpenDialog = { box: HTMLElement; options: () => ModalOptions };
 type OpenMenu = { close: () => void };
 
 const openLayers: (OpenDialog | OpenMenu)[] = [];
+/** Puts a dialog or a menu on top; returns what takes it out again. The hooks below call it. */
+export function pushLayer(layer: OpenDialog | OpenMenu): () => void {
+  openLayers.push(layer);
+  return () => void openLayers.splice(openLayers.indexOf(layer), 1);
+}
 const topDialog = (): OpenDialog | undefined => openLayers.filter((layer) => 'box' in layer).at(-1);
 /** The Escape that closed a dialog or a menu is still held down: its repeats must not reach the app. */
 let escapeHeld = false;
@@ -39,11 +44,7 @@ export function useModalKeys(boxRef: RefObject<HTMLElement | null>, options: Mod
   latest.current = options;
   useLayoutEffect(() => {
     if (!boxRef.current) return;
-    const entry: OpenDialog = { box: boxRef.current, options: () => latest.current };
-    openLayers.push(entry);
-    return () => {
-      openLayers.splice(openLayers.indexOf(entry), 1);
-    };
+    return pushLayer({ box: boxRef.current, options: () => latest.current });
   }, [boxRef]);
 }
 
@@ -53,11 +54,7 @@ export function useMenuEscape(open: boolean, close: () => void): void {
   latest.current = close;
   useLayoutEffect(() => {
     if (!open) return;
-    const entry: OpenMenu = { close: () => latest.current() };
-    openLayers.push(entry);
-    return () => {
-      openLayers.splice(openLayers.indexOf(entry), 1);
-    };
+    return pushLayer({ close: () => latest.current() });
   }, [open]);
 }
 

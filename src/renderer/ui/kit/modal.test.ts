@@ -1,6 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { KeyTarget } from './keys';
-import { modalKeyAction } from './modal';
+import { installModalKeys, modalKeyAction, pushLayer } from './modal';
 
 const target = (tagName: string, inNumberField = false): KeyTarget => ({
   tagName,
@@ -40,5 +40,89 @@ describe('modalKeyAction', () => {
     expect(modalKeyAction(key('s', { metaKey: true }), false, true)).toBe('pass');
     for (const k of ['z', 's']) expect(modalKeyAction(key(k, { metaKey: true }), false, false), k).toBe('block');
     expect(modalKeyAction(key('z'), false, true)).toBe('block');
+  });
+});
+
+describe('the stack of open dialogs and menus', () => {
+  let press: (k: string, over?: object) => { stopped: boolean };
+  let uninstall: () => void;
+  const removers: (() => void)[] = [];
+  const open = (layer: Parameters<typeof pushLayer>[0]): (() => void) => {
+    const remove = pushLayer(layer);
+    removers.push(remove);
+    return remove;
+  };
+  const dialog = (onEscape: () => void) => ({
+    box: { contains: () => false } as unknown as HTMLElement,
+    options: () => ({ onEscape }),
+  });
+
+  beforeEach(() => {
+    let listener!: (ev: unknown) => void;
+    vi.stubGlobal('window', {
+      addEventListener: (_type: string, l: typeof listener) => (listener = l),
+      removeEventListener: () => {},
+    });
+    uninstall = installModalKeys();
+    press = (k, over = {}) => {
+      const ev = { ...key(k), repeat: false, isComposing: false, preventDefault: () => {}, stopped: false, ...over };
+      listener({ ...ev, stopImmediatePropagation: () => (ev.stopped = true) });
+      return ev;
+    };
+  });
+  afterEach(() => {
+    removers.splice(0).forEach((remove) => remove());
+    press('a'); // forgets a held Escape
+    uninstall();
+    vi.unstubAllGlobals();
+  });
+
+  it('Escape closes the menu and goes no further; every other key is the app\'s', () => {
+    const close = vi.fn();
+    const remove = open({ close });
+    expect(press('a').stopped).toBe(false);
+    expect(press('Escape').stopped).toBe(true);
+    expect(close).toHaveBeenCalledTimes(1);
+    remove();
+    expect(press('Escape', { repeat: true }).stopped).toBe(true); // still held down
+    expect(press('Escape').stopped).toBe(false);
+    expect(close).toHaveBeenCalledTimes(1);
+  });
+
+  it('Escape reaches only the last one opened: a dialog over a menu, a menu over a dialog', () => {
+    const closed: string[] = [];
+    const removeMenu = open({ close: () => closed.push('menu') });
+    const removeDialog = open(dialog(() => closed.push('dialog')));
+    press('Escape');
+    expect(closed).toEqual(['dialog']);
+    removeDialog();
+    press('Escape');
+    expect(closed).toEqual(['dialog', 'menu']);
+    removeMenu();
+
+    open(dialog(() => closed.push('dialog 2')));
+    const removeMenu2 = open({ close: () => closed.push('menu 2') });
+    press('Escape');
+    expect(closed.at(-1)).toBe('menu 2');
+    expect(press('a').stopped).toBe(true); // the dialog under the menu still keeps the keys from the app
+    removeMenu2();
+    press('Escape');
+    expect(closed.at(-1)).toBe('dialog 2');
+  });
+
+  it('a layer that closes out of order leaves the others in place', () => {
+    const closed: string[] = [];
+    const removeFirst = open({ close: () => closed.push('first') });
+    open({ close: () => closed.push('second') });
+    removeFirst();
+    press('Escape');
+    expect(closed).toEqual(['second']);
+  });
+
+  it('an Escape that ends an input-method composition closes no menu', () => {
+    const close = vi.fn();
+    open({ close });
+    expect(press('Escape', { isComposing: true }).stopped).toBe(false);
+    expect(close).not.toHaveBeenCalled();
   });
 });
