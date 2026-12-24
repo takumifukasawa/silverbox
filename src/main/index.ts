@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Menu, type IpcMainEvent, type WebContents } from 'electron';
 import { mkdirSync, watch, type FSWatcher } from 'node:fs';
 import { copyFile, mkdir, mkdtemp, open, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
@@ -39,6 +39,7 @@ import { denoiseRunCount, runDenoise } from './denoise';
 import { externalToolSpawnCount, runExternalTool } from './externalTool';
 import { checkGoldenImage } from './goldenRender';
 import { BatchWriteGate } from './batchWriteGate';
+import { askToSave, CloseGate, PendingWrites, type SavePort } from './closeGate';
 import { encodeExport, type EncodeHooks } from './imageExport';
 import { checkDirWritable, isExportTempName } from './noOverwrite';
 import { encodeLutExport } from './lutExport';
@@ -239,9 +240,15 @@ let mainWindow: BrowserWindow | null = null;
 /**
  * Batch export close gate (docs/spec/features-next.md A13): a window close or
  * quit that arrives while a batch file is being written waits for that file,
- * then goes through (see createWindow's `close` handler).
+ * then goes through (closeGate.ts, wired in createWindow).
  */
 const batchWriteGate = new BatchWriteGate();
+/** The writes a closing window waits for: every document and settings write, whoever asked for it. */
+const pendingWrites = new PendingWrites();
+/** Windows whose page has said it answers `saveBeforeClose`. */
+const savesBeforeClose = new WeakSet<WebContents>();
+/** What each page last said about having something to save; a page that has said nothing is asked. */
+const hasUnsavedWork = new WeakMap<WebContents, boolean>();
 /**
  * Set by `before-quit` (⌘Q): lets a held close know it was part of a quit —
  * cancelling the close cancels the quit too, so it has to be re-issued.
@@ -436,7 +443,15 @@ function armLibraryWatch(dir: string): void {
   }
 }
 
+/** ipcMain.handle for a handler that writes a document or the settings: a closing window waits for it. */
+function handleWrite(channel: string, handler: Parameters<typeof ipcMain.handle>[1]): void {
+  ipcMain.handle(channel, (ev, ...args) => pendingWrites.track(Promise.resolve(handler(ev, ...args))));
+}
+
 function registerIpc(): void {
+  ipcMain.on(IPC.saveBeforeCloseReady, (ev) => void savesBeforeClose.add(ev.sender));
+  ipcMain.on(IPC.unsavedWork, (ev, unsaved: unknown) => void hasUnsavedWork.set(ev.sender, unsaved !== false));
+
   // CLI tooling parity (project-storage.md stage 2): a warning that isn't
   // any one file's structured result (currently just "--project playlist
   // fallback") — always to stderr, independent of --json (see IPC.cliWarn's
@@ -611,7 +626,7 @@ function registerIpc(): void {
     }
   });
 
-  ipcMain.handle(IPC.writeSidecar, async (_ev, path: unknown, content: unknown): Promise<void> => {
+  handleWrite(IPC.writeSidecar, async (_ev, path: unknown, content: unknown): Promise<void> => {
     if (typeof content !== 'string') throw new Error('writeSidecar: content must be a string');
     const target = assertSidecarPath(path, 'write');
     // A brand-new project's looks/ directory may not exist yet by the time
@@ -652,7 +667,7 @@ function registerIpc(): void {
     }
   });
 
-  ipcMain.handle(IPC.projectWrite, async (_ev, dir: unknown, content: unknown): Promise<void> => {
+  handleWrite(IPC.projectWrite, async (_ev, dir: unknown, content: unknown): Promise<void> => {
     if (typeof dir !== 'string') throw new Error('writeProjectManifest: dir must be a string');
     if (typeof content !== 'string') throw new Error('writeProjectManifest: content must be a string');
     // Ensure the project's own shape exists before writing — this is what
@@ -846,7 +861,7 @@ function registerIpc(): void {
   // independent attempt and outcome (`moved` / `missingLook` / `failed` —
   // see MoveProjectFilesResult's doc comment); one look's problem never
   // stops any other look's move.
-  ipcMain.handle(
+  handleWrite(
     IPC.moveProjectFiles,
     async (_ev, srcDir: unknown, destDir: unknown, lookNames: unknown): Promise<MoveProjectFilesResult> => {
       if (typeof srcDir !== 'string' || typeof destDir !== 'string') {
@@ -982,7 +997,7 @@ function registerIpc(): void {
 
   ipcMain.handle(IPC.settingsGet, async (): Promise<Settings> => readSettings());
 
-  ipcMain.handle(IPC.settingsUpdate, async (_ev, partial: unknown): Promise<Settings> => {
+  handleWrite(IPC.settingsUpdate, async (_ev, partial: unknown): Promise<Settings> => {
     if (typeof partial !== 'object' || partial === null) {
       throw new Error('settingsUpdate: partial must be an object');
     }
@@ -1003,11 +1018,11 @@ function registerIpc(): void {
 
   ipcMain.handle(IPC.presetRead, async (_ev, slug: unknown): Promise<string | null> => readPreset(slug));
 
-  ipcMain.handle(IPC.presetWrite, async (_ev, slug: unknown, content: unknown): Promise<void> => {
+  handleWrite(IPC.presetWrite, async (_ev, slug: unknown, content: unknown): Promise<void> => {
     await writePreset(slug, content);
   });
 
-  ipcMain.handle(IPC.presetDelete, async (_ev, slug: unknown): Promise<void> => {
+  handleWrite(IPC.presetDelete, async (_ev, slug: unknown): Promise<void> => {
     await deletePreset(slug);
   });
 
@@ -1019,11 +1034,11 @@ function registerIpc(): void {
     readSharedLook(projectDir, slug)
   );
 
-  ipcMain.handle(IPC.sharedLookWrite, async (_ev, projectDir: unknown, slug: unknown, content: unknown): Promise<void> => {
+  handleWrite(IPC.sharedLookWrite, async (_ev, projectDir: unknown, slug: unknown, content: unknown): Promise<void> => {
     await writeSharedLook(projectDir, slug, content);
   });
 
-  ipcMain.handle(IPC.sharedLookDelete, async (_ev, projectDir: unknown, slug: unknown): Promise<void> => {
+  handleWrite(IPC.sharedLookDelete, async (_ev, projectDir: unknown, slug: unknown): Promise<void> => {
     await deleteSharedLook(projectDir, slug);
   });
 
@@ -1042,11 +1057,11 @@ function registerIpc(): void {
     readRepairSheet(projectDir, slug)
   );
 
-  ipcMain.handle(IPC.repairSheetWrite, async (_ev, projectDir: unknown, slug: unknown, content: unknown): Promise<void> => {
+  handleWrite(IPC.repairSheetWrite, async (_ev, projectDir: unknown, slug: unknown, content: unknown): Promise<void> => {
     await writeRepairSheet(projectDir, slug, content);
   });
 
-  ipcMain.handle(IPC.repairSheetDelete, async (_ev, projectDir: unknown, slug: unknown): Promise<void> => {
+  handleWrite(IPC.repairSheetDelete, async (_ev, projectDir: unknown, slug: unknown): Promise<void> => {
     await deleteRepairSheet(projectDir, slug);
   });
 
@@ -1153,6 +1168,25 @@ if (isCliRenderMode) {
 const testUserData = process.env['SILVERBOX_USER_DATA'];
 if (testMode && testUserData) app.setPath('userData', testUserData);
 
+function savePort(win: BrowserWindow): SavePort {
+  return {
+    canAnswer: () => !win.isDestroyed() && savesBeforeClose.has(win.webContents) && !win.webContents.isCrashed(),
+    send: () => win.webContents.send(IPC.saveBeforeClose),
+    onAnswer: (callback) => {
+      const listener = (ev: IpcMainEvent, saved: unknown): void => {
+        if (!win.isDestroyed() && ev.sender === win.webContents) callback(saved !== false);
+      };
+      ipcMain.on(IPC.saveBeforeCloseDone, listener);
+      return () => ipcMain.removeListener(IPC.saveBeforeCloseDone, listener);
+    },
+    onGone: (callback) => {
+      const { webContents } = win;
+      webContents.once('render-process-gone', callback);
+      return () => webContents.removeListener('render-process-gone', callback);
+    },
+  };
+}
+
 function createWindow(): BrowserWindow {
   const win = new BrowserWindow({
     width: 1440,
@@ -1168,24 +1202,29 @@ function createWindow(): BrowserWindow {
     },
   });
   mainWindow = win;
-  // Whether the close being held came from a quit: preventing the close
-  // cancels the quit too, so closeWhenIdle re-issues the quit itself.
-  let quitHeld = false;
-  const closeWhenIdle = (): void => {
-    if (quitHeld) {
-      quitHeld = false;
-      app.quit();
-    } else if (!win.isDestroyed()) {
-      win.close();
-    }
-  };
+  const closeGate = new CloseGate({
+    batch: batchWriteGate,
+    nothingToSave: () => hasUnsavedWork.get(win.webContents) === false && pendingWrites.idle,
+    save: () => askToSave(savePort(win), pendingWrites),
+    redo: (quit) => {
+      if (quit) app.quit();
+      else if (!win.isDestroyed()) win.close();
+    },
+    refused: () => {
+      // the notice in the window says why it is still there
+      if (headless || win.isDestroyed()) return;
+      if (win.isMinimized()) win.restore();
+      win.show();
+    },
+  });
   win.on('close', (event) => {
-    if (batchWriteGate.requestClose(closeWhenIdle)) return;
+    // a CLI run has no edits, and ends through app.exit
+    if (isCliRenderMode || closeGate.request(quitRequested)) return;
     event.preventDefault();
-    quitHeld = quitHeld || quitRequested;
     quitRequested = false;
   });
   win.on('closed', () => {
+    closeGate.closed();
     teardownSidecarWatch();
     teardownSharedLooksWatch();
     if (mainWindow === win) mainWindow = null;

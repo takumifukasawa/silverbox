@@ -66,7 +66,7 @@ import { ToneCurveEditor } from './ToneCurveEditor';
 import { useText, type Texts } from '../i18n';
 import { optionLabel } from './labels';
 import { showAcrLookOption } from './profileSourceOptions';
-import { Button, Checkbox, IconButton, ParamField, ParamRow, Row, Section, Segmented, Select, TextField, type ParamDef } from './kit';
+import { Button, Checkbox, IconButton, ParamField, ParamRow, Row, Section, Segmented, Select, TextField, useMenuEscape, type ParamDef } from './kit';
 
 /**
  * A node parameter as a kit ParamRow (label + number field; double-click resets). Commits through
@@ -381,6 +381,7 @@ function BaseToneSelect({ nodeId, profile }: { nodeId: string; profile: ProfileP
     setOpen(false);
     previewBaseTone(null);
   };
+  useMenuEscape(open, close);
   useEffect(() => () => previewBaseTone(null), [previewBaseTone]);
   const hover = (id: BaseToneId) => {
     setActive(id);
@@ -400,10 +401,7 @@ function BaseToneSelect({ nodeId, profile }: { nodeId: string; profile: ProfileP
       return;
     }
     const i = BASE_TONE_IDS.indexOf(active);
-    if (ev.key === 'Escape') {
-      ev.preventDefault();
-      close();
-    } else if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') {
+    if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') {
       ev.preventDefault();
       const n = BASE_TONE_IDS.length;
       hover(BASE_TONE_IDS[(i + (ev.key === 'ArrowDown' ? 1 : n - 1)) % n]!);

@@ -3,7 +3,7 @@ import { useAppStore } from '../store/appStore';
 import { parsePresetFile, type ParsedPreset } from '../engine/graph/presetDoc';
 import { FamilyScopeDialog } from './FamilyScopeDialog';
 import { keepInWindow } from './keepInWindow';
-import { Button, TextField } from './kit';
+import { Button, TextField, useMenuEscape } from './kit';
 import { CaretIcon } from './toolbarIcons';
 import { useText } from '../i18n';
 
@@ -96,6 +96,7 @@ export function PresetsMenu() {
   // (no dialog) — it deliberately reuses whatever scope the preset already
   // had, see appStore.ts's savePreset doc comment.
   const [saveScopeOpen, setSaveScopeOpen] = useState(false);
+  useMenuEscape(open, () => setOpen(false));
 
   // Parsed-PRESET cache (not just its `.look`), per menu OPEN (brief: "parse
   // the preset file lazily + cache per open of the menu") — a preset file
@@ -119,8 +120,8 @@ export function PresetsMenu() {
   }, [presets, selected]);
 
   // Opening resets the cache (fresh presets may have been saved/deleted since
-  // the last open); closing — by any path (backdrop click, Apply, Escape via
-  // the menu's own toggle) — clears any lingering preview so the canvas never
+  // the last open); closing — by any path (backdrop click, Escape, the menu's
+  // own toggle) — clears any lingering preview so the canvas never
   // shows a look the user can no longer see the menu for.
   useEffect(() => {
     if (open) {

@@ -127,6 +127,20 @@ export const IPC = {
    * hold-until-ready shape `cliReady` already uses for the CLI job push.
    */
   appReady: 'app:ready',
+  /**
+   * Main → renderer: the window is about to close, save what autosave has not
+   * written yet and answer with `saveBeforeCloseDone` (false = something could
+   * not be saved, keep the window). Asked only after `saveBeforeCloseReady`.
+   */
+  saveBeforeClose: 'app:saveBeforeClose',
+  saveBeforeCloseDone: 'app:saveBeforeCloseDone',
+  saveBeforeCloseReady: 'app:saveBeforeCloseReady',
+  /**
+   * Renderer → main: whether `saveBeforeClose` would find something to save,
+   * sent at the start and when it changes. After `false` the window closes
+   * without being asked, so that a shutdown or logout is not cancelled.
+   */
+  unsavedWork: 'app:unsavedWork',
   // Golden renders (`--check`/`--update` — see main/goldenRender.ts): the
   // renderer's job is producing pixels (same as any CLI render); main's job
   // is encoding, comparing against the golden PNG on disk, and reporting —
@@ -619,6 +633,10 @@ export interface SilverboxApi {
   onOpenPath(callback: (path: string) => void): () => void;
   /** Tell main the renderer is mounted and ready to receive an `openPath` push (flushes one queued from before the window finished loading). */
   appReady(): void;
+  /** Register what runs before the window closes; the window stays when it resolves to false. */
+  onSaveBeforeClose(callback: () => Promise<boolean>): void;
+  /** Tell main whether a close has something to save (IPC.unsavedWork). */
+  reportUnsavedWork(unsaved: boolean): void;
   /**
    * Golden-render check/update for one image (`--check`/`--update` — see
    * main/goldenRender.ts): hands main the full-resolution rendered pixels

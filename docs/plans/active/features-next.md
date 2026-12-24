@@ -132,3 +132,5 @@ spec は [../../spec/features-next-3.md](../../spec/features-next-3.md)。衝突
 - 2026-12-24: 手触りの確認（グレインの比較画像の承認を含む）は後で行うことにして、先に main へ入れる（ユーザー決定）。`ROADMAP.md`、`docs/feature-gap-analysis.md`、`docs/handoff.md` を今の状態に更新。
 - 2026-12-24: ES を merge。書き出しを始めたときの設定を `settings.export` に残し、次に開いたときの値にする（書き出さずに閉じた変更は残さない）。再現情報に出力ノードの ID（`outputId`）を足した。
 - 2026-12-24: `f7bbe39` で全検査: `SUITE: PASS 101/101 (1 flaky)`（total wall time: 767.4s）。1 回落ちた `exportsettings` は画面側の問題で、書き出し画面を開いた直後の一瞬、前回捨てた値が見えていた。値を表示前に入れるよう直し、書き出し画面の検査を回し直した。
+- 2026-12-24: SV を merge。プロジェクトの一覧の保存をディレクトリごとの順番待ちにし（`src/renderer/store/projectSaves.ts`）、切り替えの直前の変更が消えないようにした。窓を閉じる・終了するときは先に保存する（`src/main/closeGate.ts`。未保存が無ければすぐ閉じる、応答が 5 秒無ければ閉じる）。Esc は開いている一覧だけを閉じる（`useMenuEscape`）。Fable のレビュー 9 件（中 1・低 8）のうち 8 件を修正し、1 件は `docs/tech-debt.md` に記録。後で保存されるものを足すときは `closeWouldSave` に、文書や設定を書く IPC は `handleWrite` で足す。未確認: macOS の実際のシャットダウンとログアウト。
+- 2026-12-24: SV まで入れた `e778689` で全検査: `SUITE: PASS 101/101`（total wall time: 672.6s）。

@@ -49,3 +49,15 @@
   wrong photo's look file, or lost. Each edit now stays with its own photo.
 - While a photo was loading, an external command confirmed for that photo could
   run for the previous one without asking.
+- Photos added or removed just before opening another project, or starting a new
+  one, were missing from the project's list on disk; two saves of one list could
+  also land in the wrong order. A list that cannot be written is now reported and
+  tried again, and leaving its project asks for the same action once more.
+- Quitting, or closing the window, lost what had been changed in the last second
+  before it. The window now closes after those changes are saved. When something
+  cannot be saved it stays open and says what; closing again without another
+  change discards it. With nothing to save it closes at once.
+  With autosave off, unsaved edits are still discarded without a question.
+- Escape on an open menu or list (Base tone, Presets, Snapshots, Shared look, Add
+  node, the ▾ next to Open, a filmstrip photo's menu) closes only that menu. It
+  used to leave compare, the filmstrip selection and inspect mode instead.
