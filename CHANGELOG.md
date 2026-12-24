@@ -53,3 +53,7 @@
   one, were missing from the project's list on disk; two saves of one list could
   also land in the wrong order. A list that cannot be written is now reported and
   tried again, and leaving its project asks for the same action once more.
+- Quitting, or closing the window, lost what had been changed in the last second
+  before it. The window now closes after those changes are saved. When something
+  cannot be saved it stays open once and says what; closing again discards it.
+  With autosave off, unsaved edits are still discarded without a question.

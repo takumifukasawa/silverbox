@@ -100,6 +100,7 @@ const onDisk = (dir: string) => names(manifests.get(dir)!);
 const inMemory = () => st().project?.photos.map((p) => p.path.split('/').pop());
 const notice = () => st().projectNotice;
 const setEv = (ev: number) => st().updateNodeParam('dev', 'basic.ev', ev);
+const openEvIs = (ev: number) => st().graph.nodes.some((n) => n.kind === DEVELOP_KIND && n.develop?.basic.ev === ev);
 const diskEv = (p: string, dir = '/p1') =>
   parseGraphDoc(files.get(look(p, dir))!).graph.nodes.find((n) => n.kind === DEVELOP_KIND)?.develop?.basic.ev;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -295,5 +296,81 @@ describe('a manifest that cannot be written', () => {
     expect(notice()).toBeNull();
     await st().openProjectByPath('/p2');
     expect(st().project?.dir).toBe('/p2');
+  });
+});
+
+describe('closing the window', () => {
+  const close = () => st().saveBeforeClose();
+
+  it('saves an edit, a rating, a flag and a snapshot made within the debounce, and the playlist', async () => {
+    setEv(4);
+    await st().setRating(3);
+    await st().setFlag(look(A), 'pick');
+    expect(st().saveSnapshot('S')).toEqual({ ok: true });
+    await st().removeFromProject([B]);
+    expect(await close()).toBe(true);
+    const doc = parseGraphDoc(files.get(look(A))!);
+    expect(diskEv(A)).toBe(4);
+    expect(doc).toMatchObject({ rating: 3, flag: 'pick' });
+    expect(files.get(look(A))).toContain('"S"');
+    expect(onDisk('/p1')).toEqual(['a.jpg', 'c.jpg']);
+    expect(st().graphDirty).toBe(false);
+  });
+
+  it('waits for saves under way: the open look, an edit made meanwhile, and other looks', async () => {
+    holdFirst(look(A));
+    setEv(4);
+    void st().saveGraph();
+    await settle();
+    setEv(5);
+    holdFirst(look(C));
+    void st().setRating(2, look(C));
+    let answer: boolean | null = null;
+    const closing = close().then((saved) => (answer = saved));
+    await settle();
+    release(look(A));
+    await settle();
+    expect(answer).toBeNull();
+    release(look(C));
+    await closing;
+    expect(answer).toBe(true);
+    expect(diskEv(A)).toBe(5);
+    expect(parseGraphDoc(files.get(look(C))!).rating).toBe(2);
+  });
+
+  it('autosave off: the edit is not written, and nothing is asked', async () => {
+    useAppStore.setState({ settings: { ...DEFAULT_SETTINGS, autosaveSidecar: false } });
+    setEv(4);
+    expect(await close()).toBe(true);
+    expect(diskEv(A)).toBe(0);
+    expect(notice()).toBeNull();
+  });
+
+  it('does not write a project that was only opened', async () => {
+    await st().openProjectByPath('/p2');
+    expect(await close()).toBe(true);
+    expect(writes).toEqual([]);
+  });
+
+  it('what cannot be saved keeps the window and is named; the next close goes through', async () => {
+    failWrites.add(look(A)).add('/p1');
+    setEv(4);
+    await st().removeFromProject([B]);
+    expect(await close()).toBe(false);
+    expect(notice()).toMatchObject({ kind: 'error', message: expect.stringMatching(/^not saved: a\.jpg, the list of "P1" — close again.*a\.jpg.*disk full.*P1.*no such volume/) });
+    expect(openEvIs(4)).toBe(true);
+    expect(await close()).toBe(true);
+  });
+
+  it('counts a photo left just before, whose save fails while the window closes', async () => {
+    holdFirst(look(A));
+    failWrites.add(look(A));
+    setEv(4);
+    await st().openImageByPath(B, { keepFolderContext: true });
+    const closing = close();
+    await settle();
+    release(look(A));
+    expect(await closing).toBe(false);
+    expect(notice()?.message).toMatch(/^not saved: a\.jpg — close again.*disk full/);
   });
 });

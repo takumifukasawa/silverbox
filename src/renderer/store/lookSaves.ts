@@ -52,6 +52,27 @@ export async function lookSavesSettled(lookPath: string): Promise<void> {
   while (lookSaves.has(lookPath)) await lookSaves.get(lookPath)!.catch(() => undefined);
 }
 
+/**
+ * Resolves once no look is being written, or about to be: an action that
+ * writes several looks asks for the next one when it has the one before.
+ * Returns why, for each look whose last save failed meanwhile.
+ */
+export async function allLookSavesSettled(): Promise<Map<string, unknown>> {
+  const failed = new Map<string, unknown>();
+  while (lookSaves.size > 0) {
+    await Promise.all(
+      [...lookSaves].map(([lookPath, run]) =>
+        run.then(
+          () => void failed.delete(lookPath),
+          (err: unknown) => void failed.set(lookPath, err)
+        )
+      )
+    );
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  }
+  return failed;
+}
+
 export function isLookBeingSaved(lookPath: string): boolean {
   return lookSaves.has(lookPath);
 }

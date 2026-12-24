@@ -32,9 +32,15 @@
  *     (8b), without leaking the flushed photo's bookkeeping onto whichever
  *     photo the switch landed on (8a); a rapid A→B→A round trip preserves
  *     both edits (8c).
+ *  9. A same-photo reopen discards an unsaved edit and keeps a saved one.
+ * 10. A playlist change made right before a project switch is in the old
+ *     project's manifest.
+ * 11. A quit and a window close save what the debounces still hold; an edit
+ *     that cannot be saved keeps the window for one more close; a crashed
+ *     window closes at once.
  */
 import { execFileSync } from 'node:child_process';
-import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -452,8 +458,131 @@ try {
     evOf(onDiskAfterDiscard) === 0.5,
     onDiskAfterDiscard
   );
+
+  // === 10. A playlist change made right before a project switch is on disk ===
+  console.log('verify-project (10. a playlist change, then another project at once — inside the 300ms manifest debounce):');
+  const listed = (dir) => JSON.parse(readFileSync(join(dir, 'project.silverbox'), 'utf8')).photos.map((p) => p.look);
+  check('the photo to remove is on the list on disk', listed(quickProjectDir).includes(`${basename(JPG_PATH)}.json`), listed(quickProjectDir));
+  await page.evaluate(
+    ([photo, dir]) => {
+      void (async () => {
+        const s = window.__storeForVerify.getState();
+        await s.removeFromProject([photo]);
+        await s.openProjectByPath(dir);
+      })();
+    },
+    [JPG_PATH, flushProjBDir]
+  );
+  await page.waitForFunction((p) => window.__debug?.projectState().dir === p, flushProjBDir, { timeout: 15_000 });
+  check('the list on disk no longer has it', !listed(quickProjectDir).includes(`${basename(JPG_PATH)}.json`), listed(quickProjectDir));
+  check("the other project's list is its own", listed(flushProjBDir).join() === 'flushB.ARW.json', listed(flushProjBDir));
 } finally {
   await app.close();
+}
+
+// === 11. Closing the window or quitting saves what the debounces still hold ===
+console.log('verify-project (11. edits made right before a quit or a window close):');
+{
+  const evOnDisk = () => JSON.parse(readFileSync(lookPathFor(ARW_PATH), 'utf8')).graph.nodes.find((n) => n.id === 'dev')?.develop?.basic?.ev;
+  const listOnDisk = () => JSON.parse(readFileSync(manifestPath(), 'utf8')).photos.map((p) => p.look);
+  const launch = () => electron.launch({ args: [projectRoot], env: { ...process.env, SILVERBOX_USER_DATA: userDataDir } });
+  const openQuick = async (page) => {
+    await page.waitForSelector('.app-layout', { timeout: 15_000 });
+    await page.evaluate((d) => void window.__openProjectByPath(d), quickProjectDir);
+    await page.waitForFunction(
+      (p) => window.__debug?.folderState().currentPath === p && window.__debug.imageState().status === 'ready',
+      ARW_PATH,
+      { timeout: 120_000 }
+    );
+  };
+  const shownEv = (page) => page.evaluate(() => window.__debug.graphState().nodes.find((n) => n.id === 'dev')?.develop?.basic?.ev);
+  const setEv = (page, ev) => page.evaluate((v) => window.__debug.updateNodeParam('dev', 'basic.ev', v), ev);
+  const closeWindow = (app) => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.close());
+  const windows = (app) => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length);
+  /** Milliseconds until the window is gone, or null when it is still there after `limit`. */
+  const untilClosed = async (app, limit) => {
+    const start = Date.now();
+    while (Date.now() - start < limit) {
+      if ((await windows(app)) === 0) return Date.now() - start;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    return null;
+  };
+
+  const app2 = await launch();
+  let quitMs = null;
+  try {
+    const page = await app2.firstWindow();
+    await openQuick(page);
+    await page.evaluate(
+      ([photo]) => {
+        const s = window.__storeForVerify.getState();
+        window.__debug.updateNodeParam('dev', 'basic.ev', 1.9);
+        void s.setRating(4);
+        s.saveSnapshot('Before the quit');
+        void s.updateSettings({ previewLongEdge: 2048 });
+        // the same step the filmstrip's Remove takes, without its await
+        window.__storeForVerify.setState({ project: { ...s.project, photos: s.project.photos.filter((p) => !p.path.endsWith(photo)) } });
+      },
+      ['legacy.ARW']
+    );
+  } finally {
+    const start = Date.now();
+    await app2.close();
+    quitMs = Date.now() - start;
+  }
+  check(`the quit does not wait for a timeout (${quitMs} ms)`, quitMs < 5_000, quitMs);
+  const quitDoc = JSON.parse(readFileSync(lookPathFor(ARW_PATH), 'utf8'));
+  check('the edit, the rating and the snapshot are in the look', evOnDisk() === 1.9 && quitDoc.rating === 4 && quitDoc.snapshots?.[0]?.name === 'Before the quit', quitDoc);
+  check('the playlist change is in the manifest', !listOnDisk().includes('legacy.ARW.json') && listOnDisk().includes(`${basename(ARW_PATH)}.json`), listOnDisk());
+  const settingsOnDisk = JSON.parse(readFileSync(join(userDataDir, 'settings.json'), 'utf8'));
+  check('the setting is in settings.json', settingsOnDisk.previewLongEdge === 2048, settingsOnDisk.previewLongEdge);
+
+  const app3 = await launch();
+  const looksDir = join(quickProjectDir, 'looks');
+  try {
+    let page = await app3.firstWindow();
+    await openQuick(page);
+    check('after a relaunch the edit is there', (await shownEv(page)) === 1.9, await shownEv(page));
+
+    await setEv(page, 2.1);
+    await closeWindow(app3);
+    check('the window closes', (await untilClosed(app3, 5_000)) !== null, null);
+    check('and the edit made right before it is on disk', evOnDisk() === 2.1, evOnDisk());
+
+    // macOS keeps the app; its next window goes through the same steps
+    const reopenWindow = async () => {
+      const [next] = await Promise.all([app3.waitForEvent('window'), app3.evaluate(({ app }) => void app.emit('activate'))]);
+      await openQuick(next);
+      return next;
+    };
+    page = await reopenWindow();
+    chmodSync(looksDir, 0o555);
+    await setEv(page, 3);
+    await closeWindow(app3);
+    await page.waitForSelector('[data-testid="project-notice"]', { timeout: 5_000 });
+    const text = await page.locator('[data-testid="project-notice"]').textContent();
+    check('an edit that cannot be saved keeps the window, and the notice says so', (await windows(app3)) === 1 && text.includes(basename(ARW_PATH)) && text.includes('close again'), text);
+    await closeWindow(app3);
+    check('closing again goes through', (await untilClosed(app3, 5_000)) !== null, null);
+    chmodSync(looksDir, 0o755);
+    check('without the edit', evOnDisk() === 2.1, evOnDisk());
+
+    page = await reopenWindow();
+    await app3.evaluate(({ BrowserWindow }) => {
+      const { webContents } = BrowserWindow.getAllWindows()[0];
+      return new Promise((resolve) => {
+        webContents.once('render-process-gone', () => resolve());
+        webContents.forcefullyCrashRenderer();
+      });
+    });
+    await closeWindow(app3);
+    const crashedMs = await untilClosed(app3, 8_000);
+    check('a crashed window closes at once', crashedMs !== null && crashedMs < 2_000, crashedMs);
+  } finally {
+    chmodSync(looksDir, 0o755);
+    await app3.close().catch(() => {});
+  }
 }
 
 if (ownUserData) rmSync(userDataDir, { recursive: true, force: true });

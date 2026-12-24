@@ -23,6 +23,7 @@
 | アプリ設定の更新は順に永続化し、成功した値をキャッシュする | main の設定更新キューと `settings.test.ts` |
 | sidecar と project manifest の置換は同一ファイルシステムで atomic rename する | 各 main handler |
 | 1 つの look、1 つの manifest への書き込みは頼んだ順に 1 つずつ行い、最後の内容が残る | `store/lookSaves.ts`、`store/projectSaves.ts` と unit test。store の外から `writeSidecar` / `writeProjectManifest` を呼ばない |
+| ウィンドウは、書き出し中のファイルと未保存の編集を保存してから閉じる。renderer が答えないときは 5 秒で閉じる | `main/closeGate.ts` と unit test、`verify:project` の 11。文書や設定を書く IPC は `handleWrite` で登録する（閉じる前に完了を待つ対象になる） |
 | kit の外で生の `<button>` / `<input>` / `<select>` と vernia-ui の import を使わず、`tokens.css` と `kit/theme.ts` の外に色を書かない | `scripts/check-ui-kit.mjs`（fast 検査）。意図した例外だけを `EXCEPTIONS` に理由付きで書く |
 | 画面のコードに訳を通さない日本語を書かない。英語と日本語の辞書は同じ形にする | `scripts/check-i18n.mjs`（fast 検査）と TypeScript の型検査。画面に出る結果は `verify:i18n` |
 | store 分割後の slice 同士に直接依存を作らない | 作業ブランチの `scripts/check-store-slices.sh`。分割計画は [store-split](plans/active/store-split.md) |

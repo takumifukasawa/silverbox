@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import { OpenSession, StaleOpenError } from './openSession';
-import { isLookBeingSaved, lookSavesSettled, lookTurn, queueLookSave } from './lookSaves';
+import { allLookSavesSettled, isLookBeingSaved, lookSavesSettled, lookTurn, queueLookSave } from './lookSaves';
 import { ProjectSaves, type ProjectSaveFailure } from './projectSaves';
 import {
   batchDestinationDirs,
@@ -1787,6 +1787,12 @@ interface AppState {
   /** Write the graph to the image's sidecar (`<image>.silverbox.json`). */
   saveGraph(): Promise<void>;
   /**
+   * Before the window closes: write what autosave would have written, and wait
+   * for every save under way. False when something could not be saved; the
+   * notice names it, and the next call lets the window go without it.
+   */
+  saveBeforeClose(): Promise<boolean>;
+  /**
    * Develop at full resolution and write .jpg/.png (dialog when no path).
    * Exports the ACTIVE output (`opts.outputId` overrides it) — the single-
    * file path every verify script's `exportImageTo`/toolbar "Export…" used
@@ -2281,11 +2287,36 @@ const projectSaves = new ProjectSaves(
   (failure) => useAppStore.setState({ projectNotice: { kind: 'error', message: photoListNotSaved(failure) } })
 );
 
-function photoListNotSaved({ dir, error }: ProjectSaveFailure): string {
+function projectNameOf(dir: string): string {
   const { project } = useAppStore.getState();
-  const name = project?.dir === dir ? project.name : (dir.split('/').filter((s) => s.length > 0).pop() ?? dir);
-  return uiText('notices').photoListNotSaved(name, errorText(error));
+  return project?.dir === dir ? project.name : (dir.split('/').filter((s) => s.length > 0).pop() ?? dir);
 }
+
+function photoListNotSaved({ dir, error }: ProjectSaveFailure): string {
+  return uiText('notices').photoListNotSaved(projectNameOf(dir), errorText(error));
+}
+
+/** Something a close or a project switch would lose: its name, and the sentence saying why it is not saved. */
+interface Unsaved {
+  what: string;
+  why: string;
+}
+
+const unsavedPhoto = (name: string | null, err: unknown): Unsaved => {
+  const why = uiText('notices').editsNotSaved(name, errorText(err));
+  return { what: name ?? '?', why };
+};
+
+const unsavedList = (failure: ProjectSaveFailure): Unsaved => ({
+  what: uiText('notices').photoListOf(projectNameOf(failure.dir)),
+  why: photoListNotSaved(failure),
+});
+
+/** The two arguments of the notices `leaveAgain` and `closeAgain`. */
+const joinUnsaved = (unsaved: Unsaved[]): [what: string, why: string] => {
+  const { separator } = uiText('notices');
+  return [unsaved.map((u) => u.what).join(separator), unsaved.map((u) => u.why).join(separator)];
+};
 
 /** The manifest of `dir`, with every change made to it so far. */
 async function readManifest(dir: string): Promise<string | null> {
@@ -4799,22 +4830,19 @@ export const useAppStore = create<AppState>((rawSet, get) => {
     }
   };
 
-  const unsavedEditText = (state: AppState, err: unknown): string =>
-    uiText('notices').editsNotSaved(documentPhoto(state)?.source.fileName ?? null, errorText(err));
-
   /** flushPendingAutosave's failure, which would otherwise go unseen: `state`'s photo keeps an edit its file does not have. */
   const reportUnsavedEdit = (state: AppState, err: unknown): void =>
-    raiseNotice('projectNotice', { kind: 'error', message: unsavedEditText(state, err) });
+    raiseNotice('projectNotice', { kind: 'error', message: unsavedPhoto(documentPhoto(state)?.source.fileName ?? null, err).why });
 
-  /** Save the open photo's pending edit; what to tell the user when it could not be written, else null. */
-  const savePendingEdit = async (): Promise<string | null> => {
+  /** Save the open photo's pending edit; null once it is written. */
+  const savePendingEdit = async (): Promise<Unsaved | null> => {
     const closing = get();
     try {
       await flushPendingAutosave(closing);
       cancelAutosaveTimer();
       return null;
     } catch (err) {
-      return unsavedEditText(closing, err);
+      return unsavedPhoto(documentPhoto(closing)?.source.fileName ?? null, err);
     }
   };
 
@@ -4847,7 +4875,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
   const saveBeforeClosing = async (session: OpenSession): Promise<boolean> => {
     const unsaved = await savePendingEdit();
     if (unsaved === null) return true;
-    raiseNotice('projectNotice', { kind: 'error', message: unsaved });
+    raiseNotice('projectNotice', { kind: 'error', message: unsaved.why });
     keepOpenPhoto(session);
     return false;
   };
@@ -4874,11 +4902,10 @@ export const useAppStore = create<AppState>((rawSet, get) => {
     const dir = get().project?.dir;
     const unsavedEdit = await savePendingEdit();
     const unsavedLists = dir === undefined ? [] : await projectSaves.flush(dir);
-    const unsaved = [...(unsavedEdit === null ? [] : [unsavedEdit]), ...unsavedLists.map(photoListNotSaved)];
+    const unsaved = [...(unsavedEdit === null ? [] : [unsavedEdit]), ...unsavedLists.map(unsavedList)];
     if (unsaved.length > 0 && !(refusedLeave && work.every((part, i) => part === refusedLeave![i]))) {
       refusedLeave = work;
-      const t = uiText('notices');
-      raiseNotice('projectNotice', { kind: 'error', message: t.leaveAgain(unsaved.join(t.separator)) });
+      raiseNotice('projectNotice', { kind: 'error', message: uiText('notices').leaveAgain(...joinUnsaved(unsaved)) });
       keepOpenPhoto(session);
       return false;
     }
@@ -4886,6 +4913,9 @@ export const useAppStore = create<AppState>((rawSet, get) => {
     if (dir !== undefined) projectSaves.discard(dir);
     return true;
   };
+
+  /** The last close of the window was refused over unsaved work; the next one goes through. */
+  let closeRefused = false;
 
   /** Close the open photo, and any open still loading, down to the empty state; the project stays. */
   const closeOpenPhoto = async (): Promise<void> => {
@@ -10809,6 +10839,30 @@ export const useAppStore = create<AppState>((rawSet, get) => {
     });
   },
 
+  async saveBeforeClose() {
+    if (lookMove) await lookMove;
+    const unsaved: Unsaved[] = [];
+    // again for an edit made while the one before was being written
+    for (let saved: readonly unknown[] = []; unsaved.length === 0; ) {
+      const work = unsavedWork(get());
+      if (work.every((part, i) => part === saved[i])) break;
+      saved = work;
+      const unsavedEdit = await savePendingEdit();
+      if (unsavedEdit !== null) unsaved.push(unsavedEdit);
+      for (const [lookPath, err] of await allLookSavesSettled()) {
+        unsaved.push(unsavedPhoto(lookPath.split('/').pop()!.replace(/\.json$/, ''), err));
+      }
+    }
+    unsaved.push(...(await projectSaves.flush()).map(unsavedList));
+    if (unsaved.length === 0 || closeRefused) {
+      closeRefused = false;
+      return true;
+    }
+    closeRefused = true;
+    raiseNotice('projectNotice', { kind: 'error', message: uiText('notices').closeAgain(...joinUnsaved(unsaved)) });
+    return false;
+  },
+
   async importLegacySidecar() {
     if (batchExportBlocks()) return;
     const { legacySidecarImportNotice, imagePath, image, project } = get();
@@ -11286,6 +11340,7 @@ if (typeof window !== 'undefined' && window.silverbox) {
   void window.silverbox.presetsList().then((presets) => {
     useAppStore.setState({ presets });
   });
+  window.silverbox.onSaveBeforeClose(() => useAppStore.getState().saveBeforeClose());
   // Sidecar hot-reload (the AI-editing loop): one subscription for the whole
   // app lifetime — main re-arms its OWN watcher per image (see
   // openImageByPath's watchSidecar call), so this listener never needs to be
